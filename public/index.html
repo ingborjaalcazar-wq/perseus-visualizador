@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Perseus — Acceso</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; min-height: 100%; background: #0a0a0a; color: #e9e9ec;
+    font-family: 'Segoe UI', system-ui, sans-serif; }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 48px 20px 64px; }
+  h1 { color: #c9822c; letter-spacing: .3em; font-size: 30px; margin: 0 0 4px; text-align: center; }
+  .sub { text-align: center; color: #9a9aa2; font-size: 14px; margin: 0 0 28px; }
+  .card { background: #141416; border: 1px solid #2a2a2e; border-radius: 10px; padding: 24px; margin-bottom: 20px; }
+  .card h2 { margin: 0 0 16px; font-size: 18px; color: #e9e9ec; }
+  label { display: block; font-size: 13px; color: #b9b9c0; margin: 12px 0 4px; }
+  input[type=text], input[type=password] { width: 100%; padding: 10px 12px; border-radius: 6px;
+    border: 1px solid #3a3a40; background: #0f0f11; color: #e9e9ec; font-size: 15px; }
+  input:focus { outline: none; border-color: #c9822c; }
+  button { background: #c9822c; color: #111; border: 0; border-radius: 6px; padding: 11px 18px;
+    font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 18px; }
+  button.secondary { background: transparent; color: #c9822c; border: 1px solid #c9822c; }
+  button.danger { background: transparent; color: #e5484d; border: 1px solid #e5484d; }
+  button:disabled { opacity: .5; cursor: default; }
+  .msg { margin-top: 14px; font-size: 14px; min-height: 20px; }
+  .msg.err { color: #ff8589; }
+  .msg.ok { color: #7dd87d; }
+  .hint { font-size: 13px; color: #9a9aa2; margin-top: 10px; line-height: 1.5; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #2a2a2e; }
+  th { color: #9a9aa2; font-weight: 600; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #2a2a2e; }
+  .badge.admin { background: #c9822c; color: #111; }
+  .badge.off { background: #3a1518; color: #ff8589; }
+  .mini { font-size: 13px; padding: 5px 10px; margin: 0 4px 0 0; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>PERSEUS</h1>
+  <p class="sub">Análisis de Parámetros Operativos</p>
+
+  <!-- Configuración inicial: primera cuenta (admin) -->
+  <section id="setup-card" class="card hidden">
+    <h2>Configuración inicial</h2>
+    <p class="hint">Todavía no hay cuentas. Crea la primera cuenta de administrador con el token de configuración del servidor.</p>
+    <form id="setup-form">
+      <label for="su-user">Usuario del administrador</label>
+      <input id="su-user" type="text" autocomplete="username" required minlength="3">
+      <label for="su-name">Nombre visible</label>
+      <input id="su-name" type="text" autocomplete="name" required>
+      <label for="su-pass">Contraseña (mínimo 8 caracteres)</label>
+      <input id="su-pass" type="password" autocomplete="new-password" required minlength="8">
+      <label for="su-token">Token de configuración</label>
+      <input id="su-token" type="password" autocomplete="off" required>
+      <button type="submit">Crear administrador y entrar</button>
+      <div id="setup-msg" class="msg"></div>
+    </form>
+  </section>
+
+  <!-- Inicio de sesión -->
+  <section id="login-card" class="card hidden">
+    <h2>Inicia sesión</h2>
+    <form id="login-form">
+      <label for="li-user">Usuario</label>
+      <input id="li-user" type="text" autocomplete="username" required>
+      <label for="li-pass">Contraseña</label>
+      <input id="li-pass" type="password" autocomplete="current-password" required>
+      <button type="submit">Entrar</button>
+      <div id="login-msg" class="msg"></div>
+    </form>
+    <p class="hint">Acceso solo para el grupo cerrado. Si no tienes cuenta, pídele al administrador que te cree una.</p>
+  </section>
+
+  <!-- Panel tras iniciar sesión -->
+  <section id="app-card" class="card hidden">
+    <h2 id="welcome"></h2>
+    <div class="row">
+      <button id="open-viewer" type="button">Abrir visor</button>
+      <button id="logout-btn" type="button" class="secondary">Cerrar sesión</button>
+    </div>
+    <div id="app-msg" class="msg"></div>
+
+    <h2 style="margin-top:28px">Cambiar mi contraseña</h2>
+    <form id="change-form">
+      <label for="cp-current">Contraseña actual</label>
+      <input id="cp-current" type="password" autocomplete="current-password" required>
+      <label for="cp-new">Contraseña nueva (mínimo 8 caracteres)</label>
+      <input id="cp-new" type="password" autocomplete="new-password" required minlength="8">
+      <label for="cp-confirm">Confirmar contraseña nueva</label>
+      <input id="cp-confirm" type="password" autocomplete="new-password" required minlength="8">
+      <button type="submit">Actualizar contraseña</button>
+      <div id="change-msg" class="msg"></div>
+    </form>
+  </section>
+
+  <!-- Administración de usuarios (solo admin) -->
+  <section id="admin-card" class="card hidden">
+    <h2>Usuarios</h2>
+    <form id="create-form">
+      <label for="cu-user">Usuario</label>
+      <input id="cu-user" type="text" autocomplete="off" required minlength="3">
+      <label for="cu-name">Nombre visible</label>
+      <input id="cu-name" type="text" autocomplete="off" required>
+      <label for="cu-pass">Contraseña inicial (mínimo 8 caracteres)</label>
+      <input id="cu-pass" type="password" autocomplete="new-password" required minlength="8">
+      <button type="submit">Crear usuario</button>
+      <div id="create-msg" class="msg"></div>
+    </form>
+    <table>
+      <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <tbody id="users-body"></tbody>
+    </table>
+    <div id="admin-msg" class="msg"></div>
+  </section>
+</div>
+
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+let me = null;
+
+function showMsg(el, text, ok) {
+  el.textContent = text || '';
+  el.className = 'msg' + (text ? (ok ? ' ok' : ' err') : '');
+}
+
+async function api(path, method, body) {
+  const res = await fetch(path, {
+    method: method || 'GET',
+    headers: { 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (_) { /* sin cuerpo JSON */ }
+  if (!res.ok) throw new Error((data && data.error) || ('Error ' + res.status));
+  return data;
+}
+
+function render(status) {
+  $('setup-card').classList.toggle('hidden', !status.setupNeeded);
+  $('login-card').classList.toggle('hidden', status.setupNeeded || status.loggedIn);
+  $('app-card').classList.toggle('hidden', !status.loggedIn);
+  $('admin-card').classList.toggle('hidden', !status.loggedIn || !status.user || status.user.role !== 'admin');
+  if (status.loggedIn && status.user) {
+    me = status.user;
+    $('welcome').textContent = 'Hola, ' + (status.user.display_name || status.user.username);
+    if (status.user.role === 'admin') loadUsers();
+  }
+}
+
+async function refresh() {
+  try {
+    render(await api('/api/status'));
+  } catch (e) {
+    showMsg($('login-msg'), 'No se pudo contactar al servidor: ' + e.message);
+    $('login-card').classList.remove('hidden');
+  }
+}
+
+async function loadUsers() {
+  try {
+    const data = await api('/api/admin/users');
+    const tb = $('users-body');
+    tb.innerHTML = '';
+    for (const u of data.users) {
+      const tr = document.createElement('tr');
+      const isMe = me && u.id === me.id;
+      tr.innerHTML =
+        '<td>' + esc(u.username) + '</td>' +
+        '<td>' + esc(u.display_name) + '</td>' +
+        '<td><span class="badge' + (u.role === 'admin' ? ' admin' : '') + '">' + esc(u.role) + '</span></td>' +
+        '<td>' + (u.active ? 'Activo' : '<span class="badge off">Inactivo</span>') + '</td>' +
+        '<td></td>';
+      const td = tr.lastElementChild;
+      if (u.role !== 'admin' && !isMe) {
+        const reset = document.createElement('button');
+        reset.type = 'button'; reset.className = 'mini secondary'; reset.textContent = 'Restablecer contraseña';
+        reset.onclick = async () => {
+          const pw = prompt('Contraseña nueva para ' + u.username + ' (mínimo 8 caracteres):');
+          if (pw === null) return;
+          try {
+            await api('/api/admin/users/' + u.id + '/reset-password', 'POST', { password: pw });
+            showMsg($('admin-msg'), 'Contraseña de ' + u.username + ' restablecida.', true);
+          } catch (e) { showMsg($('admin-msg'), e.message); }
+        };
+        td.appendChild(reset);
+      }
+      if (!isMe) {
+        const tog = document.createElement('button');
+        tog.type = 'button'; tog.className = 'mini ' + (u.active ? 'danger' : 'secondary');
+        tog.textContent = u.active ? 'Desactivar' : 'Reactivar';
+        tog.onclick = async () => {
+          try {
+            await api('/api/admin/users/' + u.id + (u.active ? '/deactivate' : '/activate'), 'POST');
+            showMsg($('admin-msg'), 'Usuario ' + u.username + (u.active ? ' desactivado.' : ' reactivado.'), true);
+            loadUsers();
+          } catch (e) { showMsg($('admin-msg'), e.message); }
+        };
+        td.appendChild(tog);
+      }
+      tb.appendChild(tr);
+    }
+  } catch (e) {
+    showMsg($('admin-msg'), e.message);
+  }
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+$('setup-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const btn = ev.target.querySelector('button');
+  btn.disabled = true;
+  try {
+    const data = await api('/api/setup', 'POST', {
+      username: $('su-user').value.trim(),
+      displayName: $('su-name').value.trim(),
+      password: $('su-pass').value,
+      setupToken: $('su-token').value,
+    });
+    showMsg($('setup-msg'), 'Administrador creado. Bienvenido.', true);
+    render({ setupNeeded: false, loggedIn: true, user: data.user });
+  } catch (e) { showMsg($('setup-msg'), e.message); }
+  btn.disabled = false;
+});
+
+$('login-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const btn = ev.target.querySelector('button');
+  btn.disabled = true;
+  try {
+    const data = await api('/api/auth/login', 'POST', {
+      username: $('li-user').value.trim(),
+      password: $('li-pass').value,
+    });
+    render({ setupNeeded: false, loggedIn: true, user: data.user });
+  } catch (e) { showMsg($('login-msg'), e.message); }
+  btn.disabled = false;
+});
+
+$('change-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const btn = ev.target.querySelector('button');
+  btn.disabled = true;
+  try {
+    const data = await api('/api/auth/change-password', 'POST', {
+      currentPassword: $('cp-current').value,
+      newPassword: $('cp-new').value,
+      confirm: $('cp-confirm').value,
+    });
+    showMsg($('change-msg'), data.message || 'Contraseña actualizada.', true);
+    ev.target.reset();
+  } catch (e) { showMsg($('change-msg'), e.message); }
+  btn.disabled = false;
+});
+
+$('create-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const btn = ev.target.querySelector('button');
+  btn.disabled = true;
+  try {
+    const data = await api('/api/admin/users', 'POST', {
+      username: $('cu-user').value.trim(),
+      displayName: $('cu-name').value.trim(),
+      password: $('cu-pass').value,
+    });
+    showMsg($('create-msg'), 'Usuario ' + data.user.username + ' creado.', true);
+    ev.target.reset();
+    loadUsers();
+  } catch (e) { showMsg($('create-msg'), e.message); }
+  btn.disabled = false;
+});
+
+$('logout-btn').addEventListener('click', async () => {
+  try { await api('/api/auth/logout', 'POST'); } catch (_) { /* igual se sale */ }
+  me = null;
+  $('login-form').reset();
+  refresh();
+});
+
+$('open-viewer').addEventListener('click', () => { location.href = '/viewer'; });
+
+refresh();
+</script>
+</body>
+</html>

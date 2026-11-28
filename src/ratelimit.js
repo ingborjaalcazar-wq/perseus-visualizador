@@ -1,0 +1,76 @@
+/**
+ * Limitador de intentos fallidos para los endpoints de autenticación, sin
+ * dependencias externas: máximo 5 intentos fallidos en 15 minutos por IP y
+ * por cuenta. Los intentos exitosos limpian el contador. Requiere
+ * app.set('trust proxy', 1) para que req.ip sea la IP real detrás de Render.
+ *
+ * Nota: el límite es por proceso (una sola instancia en Render Free). Si el
+ * servicio se reinicia, los contadores se pierden: es un freno contra fuerza
+ * bruta, no un bloqueo permanente. Mismo patrón que el sistema de apuestas.
+ */
+'use strict';
+
+const WINDOW_MS = 15 * 60 * 1000;
+const MAX_FAILED = 5;
+
+const buckets = new Map(); // clave -> [timestamps de fallos]
+
+function prune(key, now) {
+  const list = (buckets.get(key) || []).filter((t) => now - t < WINDOW_MS);
+  if (list.length) buckets.set(key, list);
+  else buckets.delete(key);
+  return list;
+}
+
+function recordFailure(key) {
+  const now = Date.now();
+  const list = prune(key, now);
+  list.push(now);
+  buckets.set(key, list);
+}
+
+function isBlocked(key) {
+  return prune(key, Date.now()).length >= MAX_FAILED;
+}
+
+function accountKey(req) {
+  const raw = req.body && (typeof req.body.username === 'string'
+    ? req.body.username
+    : req.body.name);
+  const name = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return name ? `acct:${name}` : null;
+}
+
+function authLimiter(req, res, next) {
+  const ipKey = `ip:${req.ip || 'sin-ip'}`;
+  const acct = accountKey(req);
+  if (isBlocked(ipKey) || (acct && isBlocked(acct))) {
+    return res.status(429).json({ error: 'Demasiados intentos fallidos. Espera 15 minutos antes de intentarlo de nuevo.' });
+  }
+  res.on('finish', () => {
+    // Cuentan como fallos los 400/401/404 de autenticación y también los
+    // 403 SOLO cuando req.path === '/setup': el token de /setup se podía
+    // probar sin límite porque su 403 no contaba. Un 403 de otra ruta no
+    // es un intento de adivinar contraseña y no cuenta.
+    const failed = [400, 401, 404].includes(res.statusCode)
+      || (res.statusCode === 403 && req.path === '/setup');
+    if (failed) {
+      recordFailure(ipKey);
+      // Mitigación del bloqueo por cuenta: el bucket de cuenta (acct:)
+      // solo se alimenta cuando la contraseña enviada tiene formato válido
+      // (string de longitud >= 8). Si no, cualquiera podría bloquear la
+      // cuenta del administrador enviando 5 logins fallidos con su nombre
+      // y cualquier texto corto como contraseña. El bucket por IP sigue
+      // contando todos los fallos.
+      const pw = req.body && (req.body.password !== undefined ? req.body.password : req.body.currentPassword);
+      if (acct && typeof pw === 'string' && pw.length >= 8) recordFailure(acct);
+      console.log(`[auth] intento fallido en ${req.path} (IP ${req.ip}${acct ? ', cuenta ' + acct.slice(5) : ''})`);
+    } else if (res.statusCode < 400) {
+      buckets.delete(ipKey);
+      if (acct) buckets.delete(acct);
+    }
+  });
+  next();
+}
+
+module.exports = { authLimiter, MAX_FAILED, WINDOW_MS };

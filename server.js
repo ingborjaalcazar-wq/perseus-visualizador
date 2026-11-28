@@ -1,0 +1,149 @@
+/**
+ * Servidor de Perseus (visualizador de parámetros, web con login).
+ * - Sirve la API en /api y la pantalla de acceso en /.
+ * - El visor (public/viewer.html, el medusa.html original sin cambios) se
+ *   sirve SOLO en /viewer y SOLO con sesión iniciada; sin login, el
+ *   navegador recibe la pantalla de acceso.
+ * - Base de datos: PostgreSQL si DATABASE_URL está definida, SQLite local
+ *   si no (mismo patrón que el sistema de apuestas).
+ */
+'use strict';
+
+const path = require('path');
+const express = require('express');
+const db = require('./src/db');
+const auth = require('./src/auth');
+const routes = require('./src/routes');
+
+const PORT = Number(process.env.PORT || 3000);
+const app = express();
+
+// Detrás de Render (proxy), req.ip es la IP real del visitante: el
+// limitador de intentos fallidos la necesita para bloquear por IP.
+app.set('trust proxy', 1);
+
+// Cabeceras de seguridad (sin dependencias nuevas).
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  // El visor carga la librería SheetJS (xlsx) desde cdnjs; por eso el CSP
+  // permite scripts de cdnjs además de los propios e inline. Nada más
+  // sale del origen: los archivos .las/.xlsx se procesan en el navegador.
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline'; connect-src 'self'"
+  );
+  next();
+});
+
+// Defensa en profundidad (CVE-2026-111497): rechazar cualquier petición
+// con Content-Encoding Brotli ANTES del parser JSON, para que el cuerpo
+// nunca llegue al decodificador Brotli de Node/body-parser.
+app.use((req, res, next) => {
+  const enc = String(req.headers['content-encoding'] || '').toLowerCase();
+  if (enc.split(',').map((s) => s.trim()).includes('br')) {
+    return res.status(415).json({ error: 'Codificación Brotli no permitida.' });
+  }
+  next();
+});
+
+app.use(express.json({ limit: '1mb' }));
+
+// Cookies sin dependencia extra: parseo mínimo para la cookie de sesión.
+app.use((req, res, next) => {
+  req.cookies = {};
+  const header = req.headers.cookie;
+  if (header) {
+    for (const part of header.split(';')) {
+      const i = part.indexOf('=');
+      if (i > 0) {
+        // Una cookie malformada (secuencia de porcentaje inválida) lanzaba
+        // URIError y la petición moría con 500. Se descarta solo esa cookie
+        // y la petición sigue.
+        try { req.cookies[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch (_) { /* cookie malformada: se ignora */ }
+      }
+    }
+  }
+  next();
+});
+
+// CSRF: en mutaciones de la API, si la petición trae Origin o Referer, su
+// host debe coincidir con el Host de la petición. Sin ninguna de las dos
+// (curl, tests, clientes no-navegador), se permite. Va DESPUÉS del parseo
+// de cookies y ANTES de las rutas.
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api') && ['POST', 'PUT', 'DELETE'].includes(req.method)) {
+    const origin = req.headers.origin || req.headers.referer;
+    if (origin) {
+      let host = null;
+      try { host = new URL(origin).host; } catch (_) { host = null; }
+      if (!host || host !== req.headers.host) {
+        return res.status(403).json({ error: 'Origen no permitido.' });
+      }
+    }
+  }
+  next();
+});
+
+app.use(auth.loadUser);
+app.use('/api', routes);
+
+app.get('/api/health', (req, res) => res.json({ ok: true }));
+
+// El visor solo con sesión iniciada; sin login, a la pantalla de acceso.
+app.get('/viewer', (req, res) => {
+  if (!req.user) return res.redirect('/');
+  res.sendFile(path.join(__dirname, 'public', 'viewer.html'));
+});
+
+// Pantalla de acceso (login / configuración inicial / administración).
+app.get('/', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// Cualquier otra ruta no-API vuelve a la pantalla de acceso.
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api')) return next();
+  res.redirect('/');
+});
+
+// Errores de la API en JSON y en español.
+app.use((err, req, res, next) => {
+  if (err && err.status) {
+    return res.status(err.status).json({ error: err.message });
+  }
+  console.error('[api]', err && err.stack ? err.stack : err);
+  res.status(500).json({ error: 'Error interno del servidor.' });
+});
+
+/* ---------- Limpieza de sesiones expiradas ---------- */
+
+async function cleanSessions() {
+  try {
+    const out = await db.run(
+      'DELETE FROM perseus_sessions WHERE expires_at <= ?',
+      [new Date().toISOString()]
+    );
+    if (out.changes) console.log('[jobs] sesiones expiradas eliminadas:', out.changes);
+  } catch (err) {
+    console.error('[jobs] error limpiando sesiones:', err.message);
+  }
+}
+
+async function main() {
+  db.init();
+  await db.migrate();
+  app.listen(PORT, () => {
+    console.log(`Perseus en http://localhost:${PORT}`);
+    console.log(`Base de datos: ${db.USE_PG ? 'PostgreSQL (DATABASE_URL)' : 'SQLite local'}`);
+  });
+  await cleanSessions();
+  setInterval(cleanSessions, 30 * 60 * 1000);
+}
+
+main().catch((err) => {
+  console.error('No se pudo arrancar el servidor:', err);
+  process.exit(1);
+});

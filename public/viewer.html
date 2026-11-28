@@ -1,0 +1,2015 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Perseus - Análisis de Parámetros Operativos</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #eef0f4; }
+    #las-app, #las-app * { box-sizing: border-box; }
+    
+    /* Splash Screen */
+    .las-splash {
+      position: fixed; inset: 0; z-index: 999999;
+      background: #000000; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; color: #c9822c;
+      transition: opacity 0.8s ease, visibility 0.8s ease;
+      cursor: pointer;
+    }
+    .las-splash-logo { width: 140px; height: 140px; animation: pulseSplash 2s infinite ease-in-out; }
+    .las-splash-title { font-family: 'Segoe UI', sans-serif; font-size: 36px; font-weight: 800; letter-spacing: 0.3em; margin-top: 20px; animation: fadeUp 1.5s ease-out forwards; }
+    .las-splash-prompt { margin-top: 20px; font-size: 14px; font-family: 'Segoe UI', sans-serif; opacity: 0.7; animation: pulseSplash 2s infinite ease-in-out; color: #e9e9ec; }
+    @keyframes pulseSplash { 0% { transform: scale(0.95); opacity: 0.6; } 50% { transform: scale(1.05); opacity: 1; } 100% { transform: scale(0.95); opacity: 0.6; } }
+    @keyframes fadeUp { 0% { opacity: 0; transform: translateY(15px); } 100% { opacity: 1; transform: translateY(0); } }
+
+    #las-app {
+      --bg: #000000; --panel: #0a0a0a; --panel-2: #151515; --line: #2d2d2d; --text: #e9e9ec; --text-dim: #8a8d97;
+      --accent: #c9822c; --accent-soft: #c9822c33; --grid-major: #1f1f1f; --grid-minor: #121212; --good: #3fbf6f;
+      --bad: #e0555a; --track-bg: #000000; --mono: 'JetBrains Mono', Consolas, 'Courier New', monospace;
+      --sans: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif; 
+      background: var(--bg); color: var(--text); font-family: var(--sans); width: 100vw; height: 100vh; display: flex; flex-direction: column; transition: background .15s, color .15s;
+    }
+    #las-app[data-theme="light"] {
+      --bg: #eef0f4; --panel: #ffffff; --panel-2: #f4f5f8; --line: #dde1e9; --text: #171a21; --text-dim: #6b7280;
+      --accent: #a8611a; --accent-soft: #a8611a22; --grid-major: #e4e7ee; --grid-minor: #eef0f4; --track-bg: #ffffff; 
+    }
+    
+    .las-topbar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: linear-gradient(180deg, var(--panel-2), var(--panel)); border-bottom: 1px solid var(--line); flex-shrink: 0; box-shadow: 0 2px 8px rgba(0,0,0,0.2); z-index: 10; position: relative; }
+    .las-icon-btn { background: transparent; color: var(--text-dim); border: none; font-size: 16px; cursor: pointer; padding: 4px; display: flex; align-items: center; justify-content: center; border-radius: 4px; transition: 0.2s; }
+    .las-icon-btn:hover { color: var(--text); background: #ffffff11; }
+    .las-brand { font-size: 15px; font-weight: 800; letter-spacing: 0.08em; color: var(--accent); white-space: nowrap; display: flex; align-items: center; gap: 8px; }
+    .las-central-title { position: absolute; left: 50%; transform: translateX(-50%); font-size: 16px; font-weight: 800; color: var(--accent); letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 35vw; }
+    .las-file-btn { position: relative; overflow: hidden; background: var(--accent); color: #1a1206; font-weight: 700; font-size: 12px; padding: 7px 14px; border-radius: 6px; cursor: pointer; white-space: nowrap; letter-spacing: 0.02em; }
+    .las-file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+    .las-demo-btn { background: transparent; color: var(--text-dim); border: 1px solid var(--line); font-size: 12px; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+    .las-demo-btn:hover { color: var(--text); border-color: #3a465c; }
+    .las-theme-btn { background: var(--panel-2); color: var(--text-dim); border: 1px solid var(--line); font-size: 13px; width: 30px; height: 30px; border-radius: 6px; cursor: pointer; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+    .las-theme-btn:hover { color: var(--text); border-color: var(--accent); }
+    
+    .las-body { flex: 1; display: flex; min-height: 0; }
+    .las-sidebar { width: 340px; flex-shrink: 0; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; transition: width 0.3s ease, min-width 0.3s ease, opacity 0.3s ease; overflow: hidden; }
+    .las-sidebar.collapsed { width: 0 !important; min-width: 0 !important; opacity: 0; border-right: none; }
+    .las-sidebar-head { padding: 10px 14px 8px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
+    .las-search-box { padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--panel-2); display: flex; gap: 6px; align-items: center; }
+    .las-search-input { flex: 1; background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 5px; padding: 5px 8px; font-size: 11px; }
+    .las-template-select { background: var(--bg); border: 1px solid var(--line); color: var(--text); border-radius: 5px; padding: 4px 6px; font-size: 11px; flex: 1; min-width: 0;}
+    
+    /* EXPLORADOR JERÁRQUICO */
+    .las-curve-list { flex: 1; overflow-y: auto; padding: 10px; }
+    .las-tree-well { margin-bottom: 8px; }
+    .las-tree-well-header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel-2); border-radius: 6px; border: 1px solid var(--line); font-size: 12px; font-weight: 800; color: var(--text); cursor: pointer; user-select: none; transition: 0.2s; }
+    .las-tree-well-header.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+    .las-tree-domain-header { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: rgba(0,0,0,0.1); border-radius: 4px; font-size: 11px; font-weight: 700; color: var(--accent); cursor: pointer; user-select: none; transition: background 0.2s; margin-top: 4px; }
+    .las-tree-domain-header:hover { background: rgba(255,255,255,0.05); }
+    .las-tree-job-header { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: transparent; border-radius: 4px; font-size: 10.5px; font-weight: 600; color: var(--text-dim); cursor: pointer; user-select: none; transition: background 0.2s; margin-top: 2px; }
+    .las-tree-job-header:hover { background: rgba(255,255,255,0.03); }
+    #las-app[data-theme="light"] .las-tree-job-header:hover { background: rgba(0,0,0,0.03); }
+    
+    .las-curve-row { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 6px; margin-bottom: 2px; cursor: grab; background: transparent; transition: background 0.15s; }
+    .las-curve-row:hover { background: var(--panel-2); }
+    .las-curve-row.las-dragging { opacity: 0.4; }
+    .las-drag-handle { color: var(--text-dim); font-size: 13px; letter-spacing: -1px; flex-shrink: 0; line-height: 1; text-align: center; width: 14px; }
+    .las-track-badge { flex-shrink: 0; font-family: var(--mono); font-size: 10px; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 3px 6px; white-space: nowrap; }
+    .las-track-badge-off { color: var(--text-dim); background: transparent; border: 1px solid var(--line); }
+    .las-curve-list.las-drop-hover { background: var(--accent-soft); outline: 1px dashed var(--accent); outline-offset: -4px; border-radius:6px; }
+    
+    input[type="color"].las-native-color { border: none; padding: 0; background: transparent; cursor: pointer; flex-shrink: 0; }
+    input[type="color"].las-native-color::-webkit-color-swatch-wrapper { padding: 0; }
+    input[type="color"].las-native-color::-webkit-color-swatch { border: 1px solid #ffffff40; }
+    .las-swatch-input { width: 14px; height: 14px; border-radius: 50%; }
+    .las-curve-name { font-size: 12px; font-weight: 600; }
+    .las-curve-desc { font-size: 10.5px; color: var(--text-dim); }
+    .las-curve-meta { flex: 1; min-width: 0; }
+    .las-curve-meta .las-curve-desc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .las-range-panel { padding: 10px 14px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-dim); }
+    .las-range-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap;}
+    .las-range-row input { width: 105px; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 4px; padding: 4px 6px; font-size: 11px; }
+    .las-range-row button { background: transparent; border: 1px solid var(--line); color: var(--text-dim); border-radius: 4px; padding: 4px 8px; font-size: 11px; cursor: pointer; }
+    .las-range-row button:hover { color: var(--text); border-color: #3a465c; }
+    
+    /* Layout Vertical (Doble Vista) */
+    .las-view-container { flex: 1; display: flex; flex-direction: row; min-width: 0; min-height: 0; overflow: hidden; }
+    .las-main-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+    .las-pane-header { padding: 6px 10px; background: linear-gradient(180deg, var(--panel-2), var(--bg)); color: var(--accent); font-size: 11px; font-weight: 800; border-bottom: 1px solid var(--line); flex-shrink: 0; text-align: center; letter-spacing: 0.15em; text-transform: uppercase; position: relative; }
+    .las-pane-close-btn { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 14px; color: var(--text-dim); cursor: pointer; transition: 0.2s; background: transparent; border: none; }
+    .las-pane-close-btn:hover { color: #e0555a; }
+
+    #lasMainSplitter { width: 6px; background: var(--panel); border-left: 1px solid var(--line); border-right: 1px solid var(--line); cursor: col-resize; z-index: 50; flex-shrink: 0; transition: background 0.2s; display: none; }
+    #lasMainSplitter:hover, #lasMainSplitter:active { background: var(--accent); }
+
+    .las-main { flex: 1; display: flex; flex-direction: row; align-items: stretch; min-width: 0; min-height: 0; overflow: hidden; position: relative; }
+    .las-tracks-wrapper { display: flex; flex-direction: row; height: 100%; min-width: max-content; position: relative; overflow: auto; }
+    
+    .las-depth-col { display: flex; flex-direction: column; width: 120px; flex-shrink: 0; border-right: 1px solid var(--line); position: relative; background: var(--panel); z-index: 2; }
+    .las-depth-canvas-container { display: flex; flex-direction: row; flex: 1; position: relative; min-height:0; min-width:0; }
+    .las-track { flex-shrink: 0; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; position: relative; }
+    .las-track-resizer { position: absolute; top: 0; right: -3px; width: 6px; bottom: 0; cursor: col-resize; z-index: 10; transition: background 0.2s, opacity 0.2s; }
+    .las-track-resizer:hover, .las-track-resizer:active { background: var(--accent); opacity: 0.8; }
+
+    .las-track-header { flex-shrink: 0; background: linear-gradient(180deg, var(--panel-2) 0%, var(--bg) 100%); border-bottom: 2px solid var(--accent); padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; justify-content: center; position: relative; box-shadow: 0 4px 6px rgba(0,0,0,0.3); z-index: 5; }
+    #las-app[data-theme="light"] .las-track-header { background: linear-gradient(180deg, #f4f5f8 0%, #ffffff 100%); box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
+
+    /* MODO HORIZONTAL DINÁMICO */
+    .is-horizontal .las-view-container { flex-direction: column; }
+    .is-horizontal #lasMainSplitter { width: auto !important; height: 6px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); border-left: none; border-right: none; cursor: row-resize; }
+    .is-horizontal .las-main { flex-direction: column; overflow-x: hidden; overflow-y: hidden; }
+    .is-horizontal .las-tracks-wrapper { flex-direction: column; width: 100%; height: max-content; min-width: 0; overflow-y: auto; overflow-x: hidden; }
+    .is-horizontal .las-depth-col { flex-direction: row; width: 100% !important; height: 60px; border-right: none; border-bottom: 1px solid var(--line); }
+    .is-horizontal .las-depth-canvas-container { flex-direction: column; flex: 1; }
+    .is-horizontal .las-track { width: 100% !important; flex-direction: row; border-right: none; border-bottom: 1px solid var(--line); }
+    .is-horizontal .las-track-header { width: 220px; height: 100% !important; border-bottom: none; border-right: 2px solid var(--accent); }
+    .is-horizontal .las-depth-col .las-track-header { width: 220px; height: 100% !important; border-bottom: none; border-right: 2px solid var(--accent); display:flex; align-items:center; justify-content:center; }
+    .is-horizontal .las-track-resizer { top: auto; right: 0; bottom: -3px; left: 0; height: 6px; width: 100%; cursor: row-resize; }
+    .is-horizontal .las-native-scroll { width: 100% !important; height: 14px; overflow-x: scroll; overflow-y: hidden; border-right: none; border-top: 1px solid var(--line); }
+
+    .las-track-header.empty { align-items: center; justify-content: center; color: var(--text-dim); font-size: 11px; text-align: center; padding: 6px 10px; background: var(--bg); border-bottom: 1px solid var(--line); box-shadow:none; }
+    .las-th-line { display: flex; justify-content: space-between; align-items:center; font-size: 11px; gap: 4px; cursor: grab; padding: 2px 4px; border-radius: 4px; transition: background 0.2s;}
+    .las-th-line:hover { background: rgba(255,255,255,0.06); }
+    .las-th-line.las-dragging { opacity: 0.35; }
+    .las-th-scale { color: var(--text-dim); flex-shrink: 0; font-family: var(--mono); font-size: 10px; }
+    .las-th-remove { background: transparent; border: none; color: var(--text-dim); font-size: 14px; line-height: 1; cursor: pointer; padding: 0 2px; flex-shrink: 0; }
+    .las-th-remove:hover { color: #e05a5a; }
+    .las-track.las-drop-hover { background: var(--accent-soft); outline: 1px dashed var(--accent); outline-offset: -3px; }
+    
+    .las-track-canvas-wrap { flex: 1; position: relative; min-height: 0; min-width: 0; background: var(--track-bg); cursor: crosshair; }
+    .las-depth-canvas-wrap { flex: 1; position: relative; min-height: 0; min-width: 0; background: var(--track-bg); }
+    .las-track-canvas-wrap canvas, .las-depth-canvas-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; display:block; }
+    
+    .las-empty-state { flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; color: var(--text-dim); font-size: 14px; text-align: center; padding: 30px; width: 100%; height: 100%; }
+    .las-empty-state .las-glyph { font-family: var(--mono); font-size: 32px; color: var(--accent); opacity: 0.7; }
+    
+    .las-footer { padding: 6px 16px; background: var(--panel); border-top: 1px solid var(--line); font-family: var(--mono); font-size: 10.5px; color: var(--text-dim); display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; z-index: 10; }
+    .las-scrollbar::-webkit-scrollbar { width: 8px; height: 8px; }
+    .las-scrollbar::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+    .las-native-scroll { width: 14px; overflow-y: scroll; background: var(--panel-2); border-right: 1px solid var(--line); flex-shrink: 0; }
+    .las-native-scroll::-webkit-scrollbar { width: 14px; height: 14px;}
+    .las-native-scroll::-webkit-scrollbar-track { background: var(--panel-2); }
+    .las-native-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 7px; border: 3px solid var(--panel-2); }
+    
+    .las-crosshair { position: absolute; background: rgba(224, 85, 90, 0.6); pointer-events: none; z-index: 50; display: none; }
+    /* FIXED para que siga exactamente al mouse en pantalla sin interferencia del scroll interior */
+    .las-tooltip { position: fixed; background: var(--panel); border: 1px solid var(--line); padding: 8px 12px; border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.4); z-index: 1000; font-size: 11px; pointer-events: none; display: none; }
+    .las-selection-tooltip { position: fixed; background: var(--panel); border: 1px solid var(--accent); padding: 12px; border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.6); z-index: 1050; font-size: 11px; display: none; min-width: 450px; pointer-events: auto; }
+    
+    .sel-table { width: 100%; border-collapse: collapse; font-size: 10.5px; text-align: right; margin-top: 8px; font-family: var(--mono); }
+    .sel-table th { padding: 6px 4px; border-bottom: 1px solid var(--line); color: var(--text-dim); font-weight: 600; text-transform: uppercase; font-size: 9px; }
+    .sel-table td { padding: 6px 4px; border-bottom: 1px solid rgba(255,255,255,0.05); }
+    .sel-table .th-left, .sel-table .td-left { text-align: left; font-family: var(--sans); }
+
+    .las-box { width: 268px; flex-shrink: 0; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; transition: width 0.3s ease, min-width 0.3s ease, opacity 0.3s ease; overflow: hidden; }
+    .las-box.collapsed { width: 0 !important; min-width: 0 !important; opacity: 0; border-left: none; }
+    .las-box-head { padding: 10px 12px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-dim); border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; }
+    .las-box-live { font-family: var(--mono); font-size: 10px; color: var(--accent); display:flex; flex-direction:column; align-items:flex-end; }
+    .las-box-body { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+    .las-box-empty { color: var(--text-dim); font-size: 12px; text-align: center; padding: 24px 10px; }
+    .las-box-section-label { font-size: 10px; font-weight: 600; letter-spacing: 0.05em; color: var(--text-dim); text-transform: uppercase; margin: 2px 0 -2px; }
+    .las-box-card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; display: flex; align-items: center; gap: 10px; }
+    .las-gauge-ring { width: 58px; height: 58px; border-radius: 50%; flex-shrink: 0; background: conic-gradient(var(--gcolor) calc(var(--pct, 0) * 1%), var(--line) 0); display: flex; align-items: center; justify-content: center; position: relative; }
+    .las-gauge-ring::before { content: ''; position: absolute; inset: 6px; border-radius: 50%; background: var(--panel-2); }
+    .las-gauge-inner { position: relative; z-index: 1; text-align: center; }
+    .las-gauge-val { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--text); line-height: 1.1; }
+    .las-gauge-unit { font-size: 8.5px; color: var(--text-dim); }
+    .las-box-card-meta { flex: 1; min-width: 0; }
+    .las-box-card-name { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--text); }
+    .las-box-card-desc { font-size: 10px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .las-box-card-range { font-family: var(--mono); font-size: 9px; color: var(--text-dim); margin-top: 3px; }
+
+    .las-modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.7); z-index: 10000; display: none; align-items: center; justify-content: center; backdrop-filter: blur(3px); }
+    .las-modal { background: var(--panel, #151515); color: var(--text, #eee); border: 1px solid var(--line); border-radius: 8px; width: 850px; max-width: 95vw; max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 10px 40px rgba(0,0,0,0.6); }
+    .las-modal-header { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-weight: bold; color: var(--accent); font-size: 14px;}
+    .las-modal-body { padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+    .las-modal-footer { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; background: var(--panel-2); border-radius: 0 0 8px 8px; }
+    .las-config-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    .las-config-table th, .las-config-table td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+    .las-config-table th { color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; font-size: 10px; }
+    .las-config-table select, .las-config-table input { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); font-size: 11px; border-radius: 4px; padding: 4px; width:100%; box-sizing: border-box; }
+    .las-config-table input[type="number"] { width: 65px; }
+    .las-config-table input[type="text"] { width: 60px; }
+    .las-config-table input[type="checkbox"] { width: auto; cursor: pointer; }
+  </style>
+</head>
+<body>
+
+  <div id="lasSplash" class="las-splash">
+    <svg viewBox="0 0 100 100" class="las-splash-logo" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M35 55 Q50 80 65 55 L65 40 Q50 30 35 40 Z"/>
+        <path d="M40 50 L45 50 M55 50 L60 50 M50 60 Q50 65 50 60"/>
+        <path d="M35 40 C20 30, 20 10, 40 20 C30 5, 50 5, 50 20 C50 5, 70 5, 60 20 C80 10, 80 30, 65 40"/>
+        <path d="M30 45 C10 40, 10 60, 25 55"/>
+        <path d="M70 45 C90 40, 90 60, 75 55"/>
+        <path d="M35 65 C15 75, 20 90, 40 80"/>
+        <path d="M65 65 C85 75, 80 90, 60 80"/>
+    </svg>
+    <div class="las-splash-title">PERSEUS</div>
+    <div class="las-splash-prompt">Haz clic para iniciar</div>
+  </div>
+
+  <div id="las-app" data-theme="light">
+    <div class="las-topbar">
+      <button class="las-icon-btn" id="lasToggleSidebar" title="Ocultar/Mostrar Panel Lateral">☰</button>
+      <div class="las-brand">
+          <svg viewBox="0 0 100 100" style="width:22px;height:22px;color:var(--accent);" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M35 55 Q50 80 65 55 L65 40 Q50 30 35 40 Z"/>
+              <path d="M40 50 L45 50 M55 50 L60 50 M50 60 Q50 65 50 60"/>
+              <path d="M35 40 C20 30, 20 10, 40 20 C30 5, 50 5, 50 20 C50 5, 70 5, 60 20 C80 10, 80 30, 65 40"/>
+              <path d="M30 45 C10 40, 10 60, 25 55"/>
+              <path d="M70 45 C90 40, 90 60, 75 55"/>
+              <path d="M35 65 C15 75, 20 90, 40 80"/>
+              <path d="M65 65 C85 75, 80 90, 60 80"/>
+          </svg>
+          PERSEUS
+      </div>
+      <div id="lasCentralWellName" class="las-central-title">PERSEUS</div>
+      <div style="margin-left:auto; display:flex; gap:12px; align-items:center;">
+        <button class="las-demo-btn" id="lasExportBtn" style="display:none;" title="Exportar rango visible a CSV">📤 Exportar</button>
+        
+        <div style="display:flex; align-items:center; gap:12px;">
+          <label title="Si está activo, las curvas de los archivos seleccionados se unirán al pozo actual." style="font-size:11px; color:var(--text-dim); display:flex; align-items:center; gap:4px; cursor:pointer;">
+            <input type="checkbox" id="lasMergeCheckbox" checked> Fusionar datos
+          </label>
+          <div class="las-file-btn">
+            Cargar Archivos
+            <input type="file" id="lasFileInput" accept=".las,.LAS,.txt,.xlsx,.xls" multiple title="Soporta múltiples archivos a la vez">
+          </div>
+        </div>
+
+        <div style="display:flex; gap:6px;">
+          <button class="las-theme-btn" id="lasThemeBtn" title="Cambiar tema claro/oscuro">☀️</button>
+          <button class="las-icon-btn" id="lasToggleBoxBtn" title="Ocultar/Mostrar Panel Derecho">◨</button>
+        </div>
+      </div>
+    </div>
+    
+    <div class="las-body">
+      <div class="las-sidebar" id="lasSidebar">
+        <div class="las-sidebar-head">
+          <span>Explorador de Pozos</span>
+        </div>
+        <div class="las-search-box"><input type="text" class="las-search-input" id="lasSearchInput" placeholder="Filtrar mnemotécnico..."></div>
+        <div class="las-search-box" style="border-top:none; padding-top:0;">
+          <select class="las-template-select" id="lasTemplateSelect" title="Plantillas de Pistas">
+            <option value="">Plantilla...</option>
+            <optgroup label="Predefinidas" id="lasOptgroupDefault">
+                <option value="drilling">Perforación (TORQ/ROP/WOB)</option>
+                <option value="pressures">Presiones (SPP/GPM/RPM)</option>
+            </optgroup>
+          </select>
+          <button id="lasSaveTemplateBtn" class="las-icon-btn" title="Guardar cambios en plantilla actual" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">💾</button>
+          <button id="lasSaveAsTemplateBtn" class="las-icon-btn" title="Guardar como nueva plantilla" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">💾+</button>
+          <button id="lasDeleteTemplateBtn" class="las-icon-btn" title="Eliminar plantilla seleccionada" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">🗑️</button>
+          <button id="lasExportTemplateBtn" class="las-icon-btn" title="Exportar Plantillas" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">📤</button>
+          <button id="lasImportTemplateBtn" class="las-icon-btn" title="Importar Plantillas" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">📥</button>
+          <input type="file" id="lasImportTemplateInput" accept=".json" style="display:none;">
+        </div>
+
+        <div class="las-curve-list las-scrollbar" id="lasCurveList">
+          <div style="padding:16px;color:var(--text-dim);font-size:12px;text-align:center;">Aún no hay curvas cargadas.</div>
+        </div>
+        
+        <div class="las-range-panel" id="lasRangePanel" style="display:none;">
+          <div id="lasRangeDepth" style="display:none; margin-bottom:10px; padding-bottom:10px; border-bottom:1px solid var(--line);">
+             <div style="font-weight:bold; margin-bottom:6px; color:var(--text); font-size:10px; text-transform:uppercase;">Profundidad</div>
+             <div class="las-range-row">
+               <span>Desde</span><input type="text" id="lasTopInputDepth">
+               <span>Hasta</span><input type="text" id="lasBottomInputDepth">
+             </div>
+             <div class="las-range-row">
+               <button id="lasApplyRangeDepth">Aplicar</button>
+               <button id="lasResetRangeDepth">Completo</button>
+               <button id="lasScrollBottomDepth" title="Ir al fondo">⬇️</button>
+             </div>
+          </div>
+          
+          <div id="lasRangeTime" style="display:none; margin-bottom:10px; padding-bottom:10px; border-bottom:1px solid var(--line);">
+             <div style="font-weight:bold; margin-bottom:6px; color:var(--text); font-size:10px; text-transform:uppercase;">Tiempo</div>
+             <div class="las-range-row">
+               <span>Inicio</span><input type="datetime-local" id="lasTopInputTime">
+               <span>Fin</span><input type="datetime-local" id="lasBottomInputTime">
+             </div>
+             <div class="las-range-row">
+               <button id="lasApplyRangeTime">Aplicar</button>
+               <button id="lasResetRangeTime">Completo</button>
+               <button id="lasScrollBottomTime" title="Ir al final">⬇️</button>
+             </div>
+          </div>
+          
+          <div class="las-tools-bar" style="justify-content:center; display:flex; gap:4px; flex-wrap:wrap;">
+            <button id="lasToggleOriBtn" class="las-demo-btn" title="Alternar Vista Horizontal / Vertical">🔄 Modo</button>
+            <button id="lasAddTrack" class="las-demo-btn" title="Añadir nueva pista (Panel Activo)">➕ Pista</button>
+            <button id="lasClearMarkers" class="las-demo-btn" title="Borrar marcas hechas">🚩 Borrar Marcas</button>
+          </div>
+          <div style="color:var(--text-dim);font-size:9.5px;margin-top:8px;text-align:center; line-height:1.4;">
+            <b>Scroll:</b> Mover &nbsp;·&nbsp; <b>Ctrl+Scroll:</b> Zoom <br>
+            <b>Arrastrar:</b> Selección &nbsp;·&nbsp; <b>Click Der:</b> Marcador
+          </div>
+        </div>
+      </div>
+      
+      <div class="las-view-container" id="lasViewContainer">
+          
+          <div id="lasGlobalEmpty" class="las-empty-state" style="position:absolute; inset:0; z-index:-1;">
+            <div class="las-glyph">:::</div>
+            <div>Carga uno o más archivos LAS o Excel<br/>para comenzar el análisis.</div>
+          </div>
+
+          <div class="las-main-pane" id="lasMainDepth" style="display:none;">
+              <div class="las-pane-header">
+                  Explorador de Profundidad
+                  <button id="lasCloseDepthBtn" class="las-pane-close-btn" title="Cerrar Panel">✖</button>
+              </div>
+              <div class="las-main las-scrollbar" id="lasInnerDepth" style="border:none;">
+                  <div id="lasTracksWrapDepth" class="las-tracks-wrapper"></div>
+              </div>
+          </div>
+          
+          <div id="lasMainSplitter"></div>
+          
+          <div class="las-main-pane" id="lasMainTime" style="display:none;">
+              <div class="las-pane-header">
+                  Explorador de Tiempo
+                  <button id="lasCloseTimeBtn" class="las-pane-close-btn" title="Cerrar Panel">✖</button>
+              </div>
+              <div class="las-main las-scrollbar" id="lasInnerTime" style="border:none;">
+                  <div id="lasTracksWrapTime" class="las-tracks-wrapper"></div>
+              </div>
+          </div>
+
+          <div id="lasCrosshairDepth" class="las-crosshair"></div>
+          <div id="lasCrosshairTime" class="las-crosshair"></div>
+          <div id="lasTooltip" class="las-tooltip"></div>
+          <div id="lasSelectionTooltip" class="las-selection-tooltip"></div>
+      </div>
+
+      <div class="las-box" id="lasBox">
+        <div class="las-box-head">
+          <span>Monitor</span>
+          <div class="las-box-live">
+              <span id="lasBoxLiveDepth"></span>
+              <span id="lasBoxLiveTime"></span>
+          </div>
+          <div class="las-box-head-icons">
+             <button id="lasBoxConfigBtn" class="las-demo-btn" style="padding:4px 8px; font-size:10px;" title="Configurar las curvas a monitorear">⚙️ Curvas</button>
+          </div>
+        </div>
+        <div class="las-box-body las-scrollbar" id="lasBoxBody">
+          <div class="las-box-empty">Carga datos para ver los indicadores en vivo.</div>
+        </div>
+      </div>
+    </div>
+    
+    <div class="las-footer">
+      <div></div>
+      <div id="lasCurrentTime" style="color:var(--accent); font-weight:bold; letter-spacing:0.05em;"></div>
+    </div>
+    
+    <div id="lasConfigModal" class="las-modal-overlay">
+      <div class="las-modal">
+        <div class="las-modal-header">
+          <span id="lasModalTitle">⚙️ Configuración de Pista</span>
+          <button class="las-icon-btn" onclick="document.getElementById('lasConfigModal').style.display='none'">✖</button>
+        </div>
+        <div class="las-modal-body las-scrollbar" id="lasModalBody"></div>
+        <div class="las-modal-footer">
+          <button class="las-demo-btn" onclick="document.getElementById('lasConfigModal').style.display='none'">Cancelar</button>
+          <button class="las-file-btn" id="lasModalSaveBtn">Guardar Cambios</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="lasMonitorModal" class="las-modal-overlay">
+      <div class="las-modal" style="width: 500px;">
+        <div class="las-modal-header">
+          <span>⚙️ Seleccionar Curvas para el Monitor</span>
+          <button class="las-icon-btn" onclick="document.getElementById('lasMonitorModal').style.display='none'">✖</button>
+        </div>
+        <div class="las-modal-body las-scrollbar" id="lasMonitorModalBody" style="max-height: 400px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+        </div>
+        <div class="las-modal-footer">
+          <button class="las-demo-btn" onclick="document.getElementById('lasMonitorModal').style.display='none'">Cancelar</button>
+          <button class="las-file-btn" id="lasMonitorSaveBtn">Aplicar Selección</button>
+        </div>
+      </div>
+    </div>
+    
+    <div id="lasLoadingModal" class="las-modal-overlay" style="z-index: 100000;">
+      <div class="las-modal" style="width: 350px; padding: 24px; text-align: center; display: flex; flex-direction: column; gap: 12px; align-items: center;">
+        <div id="lasLoadingTitle" style="font-size: 14px; font-weight: bold; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em;">Cargando Archivo...</div>
+        <div id="lasLoadingFileName" style="font-size: 12px; color: var(--text); width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"></div>
+        <div style="background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; height: 10px; width: 100%; overflow: hidden;">
+          <div id="lasLoadingBar" style="height: 100%; width: 0%; background: var(--accent); transition: width 0.1s linear;"></div>
+        </div>
+        <div id="lasLoadingStatus" style="font-size: 11px; color: var(--text-dim); font-family: var(--mono);">0%</div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    (function(){
+      // Web Audio API: Sonido de inicio (Acorde futurista Cmaj9)
+      function playStartupSound() {
+          try {
+              const AudioContext = window.AudioContext || window.webkitAudioContext;
+              if(!AudioContext) return;
+              const ctx = new AudioContext();
+              const freqs = [261.63, 329.63, 392.00, 493.88, 587.33];
+              
+              freqs.forEach((f, i) => {
+                  const osc = ctx.createOscillator();
+                  const gain = ctx.createGain();
+                  const filter = ctx.createBiquadFilter();
+                  
+                  filter.type = 'lowpass'; filter.frequency.value = 1200;
+                  osc.type = 'sine'; osc.frequency.value = f;
+                  
+                  gain.gain.setValueAtTime(0, ctx.currentTime);
+                  gain.gain.linearRampToValueAtTime(0.12, ctx.currentTime + 0.1 + (i * 0.1));
+                  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 3);
+                  
+                  osc.connect(filter);
+                  filter.connect(gain);
+                  gain.connect(ctx.destination);
+                  
+                  osc.start(ctx.currentTime + (i * 0.05));
+                  osc.stop(ctx.currentTime + 3.5);
+              });
+          } catch(e) { console.log('Audio no soportado o bloqueado.'); }
+      }
+
+      // Splash Screen
+      window.addEventListener('load', () => {
+         const splash = document.getElementById('lasSplash');
+         if(splash) {
+             splash.addEventListener('click', () => {
+                 playStartupSound();
+                 splash.style.opacity = '0';
+                 setTimeout(() => splash.style.display = 'none', 800);
+             });
+         }
+      });
+
+      // Reloj en Tiempo Real
+      setInterval(() => {
+         const clockEl = document.getElementById('lasCurrentTime');
+         if(clockEl) {
+             const now = new Date();
+             clockEl.textContent = now.toLocaleString('es-MX', { dateStyle: 'long', timeStyle: 'medium' });
+         }
+      }, 1000);
+
+      // ESTADO GLOBAL
+      const PALETTE = ['#4fd6c9','#e0b23e','#e05a5a','#5a9ee0','#8ce05a','#c07de0','#e08a4f','#5ae0a8','#e0d75a','#7d9de0'];
+      
+      let lasWells = [];
+      let stateDepth = null;
+      let stateTime = null;
+      let activeDepthIdx = -1;
+      let activeTimeIdx = -1;
+      let targetConfigDomain = null; 
+      
+      let customTemplates = JSON.parse(localStorage.getItem('las_templates') || '{}');
+      let currentTemplateName = null;
+
+      // GESTOR DE ESTADO PARA EL ÁRBOL DE NAVEGACIÓN
+      let navState = { wells: {}, domains: {}, jobs: {} };
+      let isHorizontal = false; 
+
+      let hoverWrapRef = { depth: null, time: null };
+      let trackWraps = { depth: [], time: [] };
+      let trackElsGlobal = { depth: [], time: [] };
+      let boxCardRefs = [];    
+      let lastRenderIdx = { depth: 0, time: 0 };
+      let HEADER_H = 72; 
+      let isSelectingArea = false; 
+
+      let isDraggingTooltip = false;
+      let tOffsetX = 0, tOffsetY = 0;
+
+      function el(id) { return document.getElementById(id); }
+
+      const root = el('las-app');
+      const fileInput = el('lasFileInput');
+      const exportBtn = el('lasExportBtn');
+      const curveList = el('lasCurveList');
+      
+      const searchInput = el('lasSearchInput');
+      const templateSelect = el('lasTemplateSelect');
+      const themeBtn = el('lasThemeBtn');
+      const toggleOriBtn = el('lasToggleOriBtn');
+      const boxBody = el('lasBoxBody');
+      const centralWellName = el('lasCentralWellName');
+      const sidebarToggleBtn = el('lasToggleSidebar');
+      const sidebar = el('lasSidebar');
+      const toggleBoxBtn = el('lasToggleBoxBtn');
+      const lasBox = el('lasBox');
+      const rangePanel = el('lasRangePanel');
+      
+      const crosshairDepth = el('lasCrosshairDepth');
+      const crosshairTime = el('lasCrosshairTime');
+      const tooltipEl = el('lasTooltip');
+      const selectionTooltipEl = el('lasSelectionTooltip');
+      
+      const paneDepth = el('lasMainDepth');
+      const paneTime = el('lasMainTime');
+      const splitter = el('lasMainSplitter');
+      const viewContainer = el('lasViewContainer');
+
+      // Función para cerrar paneles
+      function closeDomain(domain) {
+          if (domain === 'depth') { stateDepth = null; activeDepthIdx = -1; } 
+          else { stateTime = null; activeTimeIdx = -1; }
+          
+          paneDepth.style.display = stateDepth ? 'flex' : 'none';
+          paneTime.style.display = stateTime ? 'flex' : 'none';
+          splitter.style.display = (stateDepth && stateTime) ? 'block' : 'none';
+          el('lasGlobalEmpty').style.display = (stateDepth || stateTime) ? 'none' : 'flex';
+          rangePanel.style.display = (stateDepth || stateTime) ? 'block' : 'none';
+          el('lasRangeDepth').style.display = stateDepth ? 'block' : 'none';
+          el('lasRangeTime').style.display = stateTime ? 'block' : 'none';
+
+          renderWellInfo();
+          renderBoxCards();
+          renderCurveList(); 
+      }
+      
+      if(el('lasCloseDepthBtn')) el('lasCloseDepthBtn').addEventListener('click', () => closeDomain('depth'));
+      if(el('lasCloseTimeBtn')) el('lasCloseTimeBtn').addEventListener('click', () => closeDomain('time'));
+
+      // DIVISOR REDIMENSIONABLE
+      let isDraggingSplitter = false;
+      if(splitter) {
+        splitter.addEventListener('pointerdown', e => {
+            e.preventDefault(); isDraggingSplitter = true; splitter.setPointerCapture(e.pointerId);
+        });
+        splitter.addEventListener('pointermove', e => {
+            if (!isDraggingSplitter) return;
+            const containerRect = viewContainer.getBoundingClientRect();
+            if (isHorizontal) {
+                const percentage = ((e.clientY - containerRect.top) / containerRect.height) * 100;
+                paneDepth.style.flex = `0 0 ${Math.max(10, Math.min(90, percentage))}%`;
+                paneTime.style.flex = '1';
+            } else {
+                const percentage = ((e.clientX - containerRect.left) / containerRect.width) * 100;
+                paneDepth.style.flex = `0 0 ${Math.max(10, Math.min(90, percentage))}%`;
+                paneTime.style.flex = '1';
+            }
+            if (stateDepth) updateCanvases('depth');
+            if (stateTime) updateCanvases('time');
+        });
+        splitter.addEventListener('pointerup', e => {
+            if (isDraggingSplitter) { isDraggingSplitter = false; splitter.releasePointerCapture(e.pointerId); }
+        });
+      }
+
+      function getState(domain) { return domain === 'depth' ? stateDepth : stateTime; }
+
+      // FUNCIONES MATEMÁTICAS / FORMATO
+      function escapeHTML(s) { if (s == null) return ''; return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+      function fmt(v) { if (v == null || isNaN(v) || !isFinite(v)) return '—'; if (Math.abs(v) >= 10000) return Number(v).toFixed(0); if (Math.abs(v) >= 1000) return (v / 1000).toFixed(1) + 'K'; return Number.isInteger(v) ? String(v) : Number(v).toFixed(1); }
+      function fmtValue(v) { if (v == null || isNaN(v) || !isFinite(v)) return '—'; if (Math.abs(v) >= 10000) return Number(v).toFixed(0); return Number.isInteger(v) ? String(v) : Number(v).toFixed(2); }
+      
+      function formatTimeDelta(ms) {
+          if(isNaN(ms)) return '--';
+          let sec = Math.floor(ms / 1000); let hrs = Math.floor(sec / 3600); sec %= 3600; let mins = Math.floor(sec / 60); sec %= 60;
+          if(hrs > 0) return `${hrs}h ${mins}m ${sec}s`; if(mins > 0) return `${mins}m ${sec}s`; return `${sec}s`;
+      }
+
+      function indexTickLabel(v, state) {
+        if (v == null || isNaN(v) || !isFinite(v)) return '';
+        if (state && state.indexIsTime) { const d = new Date(v); const pad = n => String(n).padStart(2, '0'); return `${pad(d.getDate())}/${pad(d.getMonth()+1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+        return v.toFixed(0);
+      }
+      function fullIndexLabel(v, state) {
+        if (v == null || isNaN(v) || !isFinite(v)) return '—';
+        if (state && state.indexIsTime) { const d = new Date(v); const pad = n => String(n).padStart(2, '0'); return `${pad(d.getDate())}/${pad(d.getMonth()+1)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
+        return v.toFixed(2) + ' m';
+      }
+      function indexInputValue(v, state) {
+        if (v == null || isNaN(v) || !isFinite(v)) return '';
+        if (state && state.indexIsTime) { const d = new Date(v); const pad = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+        return Number(v).toFixed(2);
+      }
+      function parseIndexInputValue(str, state) { if (!str) return NaN; if (state && state.indexIsTime) return new Date(str).getTime(); return parseFloat(str); }
+
+      function findNearestIndex(target, state) {
+        if(!state || !state.depth) return 0; const arr = state.depth.data; let lo = 0, hi = arr.length - 1;
+        if (target <= arr[0]) return 0; if (target >= arr[hi]) return hi;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < target) lo = mid + 1; else hi = mid; }
+        if (lo > 0 && Math.abs(arr[lo - 1] - target) < Math.abs(arr[lo] - target)) return lo - 1; return lo;
+      }
+
+      function curveByMnem(m, state) { return (state && state.curves) ? state.curves.find(c => c.mnem === m) : null; }
+      function themeColor(name) { return getComputedStyle(root).getPropertyValue(name).trim() || '#232c3d'; }
+      function niceStep(rough) { const pow = Math.pow(10, Math.floor(Math.log10(rough || 1))); const n = rough / pow; let f; if (n < 1.5) f = 1; else if (n < 3.5) f = 2; else if (n < 7.5) f = 5; else f = 10; return f * pow; }
+
+      // CAMBIO DE POZO / DOMINIO (Permite tener Depth y Time simultáneos)
+      function switchWell(idx) {
+         if (idx < 0 || idx >= lasWells.length) return;
+         const w = lasWells[idx];
+         if(!w.trackNames) w.trackNames = Array(w.tracks.length).fill('');
+         if(!w.curveStyles) w.curveStyles = {};
+         if(!w.selection) w.selection = null;
+
+         const wName = (w.wellInfo && w.wellInfo.WELL) || w.fileName || `Pozo ${idx + 1}`;
+         navState.wells[wName] = true;
+
+         if (w.indexIsTime) {
+             activeTimeIdx = idx;
+             stateTime = w;
+         } else {
+             activeDepthIdx = idx;
+             stateDepth = w;
+         }
+         
+         exportBtn.style.display = 'inline-block';
+         
+         paneDepth.style.display = stateDepth ? 'flex' : 'none';
+         paneTime.style.display = stateTime ? 'flex' : 'none';
+         splitter.style.display = (stateDepth && stateTime) ? 'block' : 'none';
+         el('lasGlobalEmpty').style.display = (stateDepth || stateTime) ? 'none' : 'flex';
+         rangePanel.style.display = (stateDepth || stateTime) ? 'block' : 'none';
+         
+         el('lasRangeDepth').style.display = stateDepth ? 'block' : 'none';
+         el('lasRangeTime').style.display = stateTime ? 'block' : 'none';
+
+         if(stateDepth) {
+             el('lasTopInputDepth').value = indexInputValue(stateDepth.rangeTop, stateDepth);
+             el('lasBottomInputDepth').value = indexInputValue(stateDepth.rangeBottom, stateDepth);
+         }
+         if(stateTime) {
+             el('lasTopInputTime').value = indexInputValue(stateTime.rangeTop, stateTime);
+             el('lasBottomInputTime').value = indexInputValue(stateTime.rangeBottom, stateTime);
+         }
+
+         if(selectionTooltipEl) selectionTooltipEl.style.display = 'none';
+
+         renderWellInfo(); renderCurveList();
+         if (stateDepth) renderTracks('depth');
+         if (stateTime) renderTracks('time');
+         renderBoxCards();
+      }
+
+      // EVENTOS UI GLOBALES
+      if(themeBtn) themeBtn.addEventListener('click', () => { 
+          const isLight = root.getAttribute('data-theme') === 'light'; 
+          root.setAttribute('data-theme', isLight ? '' : 'light'); 
+          themeBtn.textContent = isLight ? '🌙' : '☀️'; 
+          if(stateDepth) updateCanvases('depth');
+          if(stateTime) updateCanvases('time'); 
+      });
+
+      if(toggleOriBtn) toggleOriBtn.addEventListener('click', () => {
+          isHorizontal = !isHorizontal;
+          if(isHorizontal) root.classList.add('is-horizontal');
+          else root.classList.remove('is-horizontal');
+          paneDepth.style.flex = '1';
+          paneTime.style.flex = '1';
+          if(stateDepth) renderTracks('depth');
+          if(stateTime) renderTracks('time');
+      });
+
+      if(sidebarToggleBtn) sidebarToggleBtn.addEventListener('click', () => sidebar.classList.toggle('collapsed'));
+      if(toggleBoxBtn) toggleBoxBtn.addEventListener('click', () => lasBox.classList.toggle('collapsed'));
+      
+      const resizeObserver = new ResizeObserver(() => { 
+          if(stateDepth) updateCanvases('depth');
+          if(stateTime) updateCanvases('time'); 
+      });
+      resizeObserver.observe(viewContainer);
+      
+      if(searchInput) searchInput.addEventListener('input', e => { 
+          const sq = e.target.value.toLowerCase().trim();
+          if(stateDepth) stateDepth.searchQuery = sq;
+          if(stateTime) stateTime.searchQuery = sq;
+          renderCurveList(); 
+      });
+
+      // CARGA DE ARCHIVOS E INTERPOLACIÓN INTELIGENTE (FUSIÓN PROF/TIEMPO)
+      if(fileInput) fileInput.addEventListener('change', e => {
+        const files = Array.from(e.target.files); 
+        if (!files.length) return;
+        
+        const loadingModal = el('lasLoadingModal');
+        const loadingTitle = el('lasLoadingTitle');
+        const loadingFileName = el('lasLoadingFileName');
+        const loadingBar = el('lasLoadingBar');
+        const loadingStatus = el('lasLoadingStatus');
+        
+        let currentIndex = 0;
+
+        function processNext() {
+            if(currentIndex >= files.length) {
+                loadingModal.style.display = 'none';
+                e.target.value = '';
+                return;
+            }
+
+            const f = files[currentIndex];
+            const isExcel = /\.(xlsx|xls)$/i.test(f.name); 
+            const reader = new FileReader();
+
+            loadingModal.style.display = 'flex';
+            loadingTitle.textContent = `Cargando Archivo (${currentIndex + 1} de ${files.length})`;
+            loadingFileName.textContent = f.name;
+            loadingBar.style.width = '0%';
+            loadingStatus.textContent = 'Iniciando lectura... 0%';
+
+            reader.onprogress = ev => {
+                if (ev.lengthComputable) {
+                    const pct = Math.round((ev.loaded / ev.total) * 100);
+                    loadingBar.style.width = pct + '%';
+                    loadingStatus.textContent = `Leyendo archivo... ${pct}%`;
+                }
+            };
+
+            reader.onload = ev => {
+                loadingBar.style.width = '100%';
+                loadingStatus.textContent = 'Procesando y renderizando datos...';
+                
+                setTimeout(() => {
+                    try { 
+                        let parsed = isExcel ? parseTimeReportXLSX(ev.target.result) : parseLAS(ev.target.result); 
+                        
+                        const mergeCheckbox = el('lasMergeCheckbox');
+                        const targetIdx = parsed.indexIsTime ? activeTimeIdx : activeDepthIdx;
+
+                        if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0) {
+                            const refWell = lasWells[targetIdx];
+                            const currentWellName = (refWell.wellInfo && refWell.wellInfo.WELL) || refWell.fileName || `Pozo ${targetIdx+1}`;
+                            
+                            const realTargetIdx = lasWells.findIndex((w, idx) => {
+                                const wName = (w.wellInfo && w.wellInfo.WELL) || w.fileName || `Pozo ${idx+1}`;
+                                return wName === currentWellName && w.indexIsTime === !!parsed.indexIsTime;
+                            });
+
+                            if (realTargetIdx !== -1) {
+                                mergeParsedIntoActive(parsed, f.name, realTargetIdx);
+                            } else {
+                                if (!parsed.wellInfo) parsed.wellInfo = {};
+                                if (!parsed.wellInfo.WELL) parsed.wellInfo.WELL = currentWellName;
+                                applyParsed(parsed, f.name);
+                            }
+                        } else {
+                            applyParsed(parsed, f.name); 
+                        }
+                    } catch (err) { 
+                        console.error(err); 
+                        alert(`Error al procesar ${f.name}: ${err.message}`); 
+                    }
+                    currentIndex++;
+                    processNext();
+                }, 50);
+            };
+
+            reader.onerror = () => {
+                alert(`Error al leer el archivo ${f.name}`);
+                currentIndex++;
+                processNext();
+            };
+
+            if (isExcel) reader.readAsArrayBuffer(f); 
+            else reader.readAsText(f);
+        }
+
+        processNext();
+      });
+
+      // EXPORTAR DATOS
+      if(exportBtn) exportBtn.addEventListener('click', () => {
+          let targetState = null;
+          if (stateDepth && stateTime) {
+             if (confirm("¿Exportar datos de Profundidad? (Click en Cancelar para exportar Tiempo)")) {
+                 targetState = stateDepth;
+             } else {
+                 targetState = stateTime;
+             }
+          } else {
+             targetState = stateDepth || stateTime;
+          }
+
+          if (!targetState || !targetState.depth || !targetState.curves || targetState.curves.length === 0) return;
+          const depths = targetState.depth.data;
+          const allCurves = [targetState.depth, ...targetState.curves.filter(c => c !== targetState.depth)];
+          
+          let csv = allCurves.map(c => c.mnem).join(',') + '\n';
+          
+          for (let i = 0; i < depths.length; i++) {
+              let d = depths[i];
+              if (d >= targetState.rangeTop && d <= targetState.rangeBottom) {
+                  let row = allCurves.map(c => c.data[i]);
+                  csv += row.join(',') + '\n';
+              }
+          }
+          
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = (targetState.fileName || 'pozo') + '_exportado.csv';
+          a.click();
+          URL.revokeObjectURL(url);
+      });
+
+      // EXPORTAR E IMPORTAR PLANTILLAS
+      function renderTemplateOptions() {
+        if (!templateSelect) return; 
+        Array.from(templateSelect.options).forEach(opt => { if (opt.value.startsWith('custom_')) templateSelect.remove(opt.index); });
+        
+        let depthGroup = el('lasOptgroupDepth');
+        let timeGroup = el('lasOptgroupTime');
+        
+        if(!depthGroup) {
+            depthGroup = document.createElement('optgroup'); depthGroup.id = 'lasOptgroupDepth'; depthGroup.label = 'Personalizadas (Profundidad)';
+            templateSelect.appendChild(depthGroup);
+        }
+        if(!timeGroup) {
+            timeGroup = document.createElement('optgroup'); timeGroup.id = 'lasOptgroupTime'; timeGroup.label = 'Personalizadas (Tiempo)';
+            templateSelect.appendChild(timeGroup);
+        }
+        
+        depthGroup.innerHTML = ''; timeGroup.innerHTML = '';
+
+        Object.keys(customTemplates).forEach(k => { 
+            const tpl = customTemplates[k];
+            const opt = document.createElement('option'); opt.value = 'custom_' + k; opt.textContent = '🌟 ' + escapeHTML(k); 
+            if(tpl.domain === 'time') timeGroup.appendChild(opt);
+            else depthGroup.appendChild(opt);
+        });
+      }
+      renderTemplateOptions();
+      
+      function doSaveTemplate(name, state, domain) {
+         if(!state) return;
+         customTemplates[name] = { domain: domain, tracks: state.tracks, trackWidths: state.trackWidths, colors: state.colors, curveScales: state.curveScales, trackNames: state.trackNames, curveStyles: state.curveStyles, monitorCurves: state.monitorCurves }; 
+         localStorage.setItem('las_templates', JSON.stringify(customTemplates)); 
+         currentTemplateName = name;
+         renderTemplateOptions(); 
+         templateSelect.value = 'custom_' + name;
+      }
+
+      if(el('lasSaveAsTemplateBtn')) el('lasSaveAsTemplateBtn').addEventListener('click', () => { 
+          let options = [];
+          if(stateDepth) options.push('Profundidad (1)');
+          if(stateTime) options.push('Tiempo (2)');
+          if(options.length === 0) { alert('No hay datos cargados para guardar plantilla.'); return; }
+          
+          let choice = 1;
+          if(stateDepth && stateTime) {
+             let ans = prompt("¿Qué dominio deseas guardar en la plantilla?\n1. Profundidad\n2. Tiempo\nElige 1 o 2:", "1");
+             if(!ans) return;
+             choice = parseInt(ans);
+             if (choice !== 1 && choice !== 2) return;
+          } else if (stateTime) {
+             choice = 2;
+          }
+
+          const st = choice === 1 ? stateDepth : stateTime;
+          const domain = choice === 1 ? 'depth' : 'time';
+          const name = prompt("Nombre de la nueva plantilla:"); 
+          if (!name) return; 
+          doSaveTemplate(name, st, domain);
+      });
+      
+      if(el('lasSaveTemplateBtn')) el('lasSaveTemplateBtn').addEventListener('click', () => { 
+          if (currentTemplateName && customTemplates[currentTemplateName]) {
+              const domain = customTemplates[currentTemplateName].domain || 'depth';
+              const st = getState(domain);
+              if (!st) { alert('El dominio de esta plantilla no está activo.'); return; }
+              doSaveTemplate(currentTemplateName, st, domain);
+              alert("Plantilla actualizada: " + currentTemplateName);
+          } else {
+              el('lasSaveAsTemplateBtn').click();
+          }
+      });
+      
+      if(el('lasDeleteTemplateBtn')) el('lasDeleteTemplateBtn').addEventListener('click', () => {
+          const val = templateSelect.value;
+          if (!val.startsWith('custom_')) { alert("Selecciona una plantilla personalizada para eliminarla."); return; }
+          const name = val.replace('custom_', '');
+          if (confirm(`¿Eliminar la plantilla "${name}"?`)) {
+              delete customTemplates[name]; localStorage.setItem('las_templates', JSON.stringify(customTemplates));
+              currentTemplateName = null; renderTemplateOptions(); templateSelect.value = '';
+          }
+      });
+
+      if(templateSelect) templateSelect.addEventListener('change', e => {
+        const val = e.target.value;
+        if(val === '') return;
+
+        if (val.startsWith('custom_')) { 
+            currentTemplateName = val.replace('custom_', '');
+            const tpl = customTemplates[currentTemplateName]; 
+            const d = tpl.domain || 'depth';
+            const st = getState(d);
+            if(st && tpl) {
+                st.tracks = JSON.parse(JSON.stringify(tpl.tracks || [])); 
+                st.trackWidths = JSON.parse(JSON.stringify(tpl.trackWidths || [])); 
+                st.trackNames = JSON.parse(JSON.stringify(tpl.trackNames || Array(st.tracks.length).fill(''))); 
+                st.colors = Object.assign(st.colors, tpl.colors || {}); 
+                st.curveScales = Object.assign(st.curveScales, tpl.curveScales || {}); 
+                st.curveStyles = Object.assign(st.curveStyles || {}, tpl.curveStyles || {}); 
+                st.monitorCurves = JSON.parse(JSON.stringify(tpl.monitorCurves || []));
+                renderTracks(d);
+                renderCurveList(); 
+                renderBoxCards();
+            } else {
+                alert("No hay datos cargados en el dominio de " + (d==='depth'?'Profundidad':'Tiempo') + " para aplicar esta plantilla.");
+                templateSelect.value = '';
+            }
+        } 
+        else { 
+            currentTemplateName = null;
+            let rest; 
+            if (val === 'drilling') rest = [ ['TORQ', 'RPM'], ['ROP'], ['WOB'], [] ]; 
+            else if (val === 'pressures') rest = [ ['SPP'], ['GPM'], [], [] ]; 
+            
+            ['depth', 'time'].forEach(d => {
+                const st = getState(d);
+                if(st && rest) {
+                    st.tracks = JSON.parse(JSON.stringify(rest)); 
+                    st.trackWidths = Array(st.tracks.length).fill(240); 
+                    st.trackNames = Array(st.tracks.length).fill('');
+                    renderTracks(d);
+                }
+            });
+            renderCurveList(); 
+            renderBoxCards();
+        }
+      });
+
+      // MODAL DE CONFIGURACIÓN DE PISTAS Y MONITOR
+      function openTrackConfig(ti, domain) {
+         const state = getState(domain); if(!state) return;
+         targetConfigDomain = domain;
+         const mnems = state.tracks[ti]; const modal = el('lasConfigModal'); const body = el('lasModalBody'); const trackName = state.trackNames[ti] || '';
+         let html = `<div style="margin-bottom: 15px; background:var(--panel-2); padding:10px; border-radius:6px; border:1px solid var(--line);"><label style="font-size:11px; font-weight:bold; color:var(--text-dim); text-transform:uppercase;">Identificador del Carril:</label><input type="text" id="lasConfigTrackName" value="${escapeHTML(trackName)}" placeholder="Ej: Parámetros Superficiales" style="width:100%; margin-top:6px; padding:6px 8px; background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:4px; font-size:12px;"></div><div style="font-size:11px; color:var(--text-dim); margin-bottom:6px; font-weight:bold; text-transform:uppercase;">Curvas en este carril</div><div style="overflow-x:auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);"><table class="las-config-table"><thead><tr><th>Mnem.</th><th>Ver</th><th>Color</th><th>Línea</th><th>Grosor</th><th>Escala</th><th>Min</th><th>Max</th><th>Unidad</th><th>A (Factor)</th><th>B (Desfase)</th></tr></thead><tbody>`;
+         if(mnems.length === 0) { html += `<tr><td colspan="11" style="text-align:center; color:var(--text-dim); padding:16px;">No hay curvas.</td></tr>`; }
+         mnems.forEach(m => {
+            const c = curveByMnem(m, state); if(!c) return;
+            const s = state.curveStyles[m] || { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: c.min, customMax: c.max, customUnit: c.unit, multiplier: 1, offset: 0 };
+            const color = state.colors[m]; const scale = state.curveScales[m];
+            let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+            html += `<tr data-mnem="${escapeHTML(m)}"><td style="font-weight:bold; color:var(--text); font-family:var(--mono);">${escapeHTML(m)}</td><td style="text-align:center;"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''}></td><td><input type="color" class="las-native-color cfg-color" value="${color}" style="width:24px;height:24px;padding:0;"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Punteada</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><input type="number" class="cfg-factor" value="${s.multiplier || 1}" step="any" style="width:55px;"></td><td><input type="number" class="cfg-offset" value="${s.offset || 0}" step="any" style="width:55px;"></td></tr>`;
+         });
+         html += `</tbody></table></div>`; body.innerHTML = html; modal.style.display = 'flex'; el('lasModalSaveBtn').onclick = () => saveTrackConfig(ti, targetConfigDomain);
+      }
+      function saveTrackConfig(ti, domain) {
+         const state = getState(domain); if(!state) return;
+         state.trackNames[ti] = el('lasConfigTrackName').value.trim();
+         el('lasModalBody').querySelectorAll('tr[data-mnem]').forEach(tr => {
+            const m = tr.dataset.mnem; if(!state.curveStyles[m]) state.curveStyles[m] = {}; const s = state.curveStyles[m];
+            state.colors[m] = tr.querySelector('.cfg-color').value; state.curveScales[m] = tr.querySelector('.cfg-scale').value;
+            s.visible = tr.querySelector('.cfg-visible').checked; s.lineType = tr.querySelector('.cfg-linetype').value; s.lineWidth = parseFloat(tr.querySelector('.cfg-width').value) || 1.5;
+            let pMin = parseFloat(tr.querySelector('.cfg-min').value), pMax = parseFloat(tr.querySelector('.cfg-max').value); s.customMin = isNaN(pMin) ? undefined : pMin; s.customMax = isNaN(pMax) ? undefined : pMax;
+            s.customUnit = tr.querySelector('.cfg-unit').value.trim(); 
+            let pFact = parseFloat(tr.querySelector('.cfg-factor').value); s.multiplier = isNaN(pFact) ? 1 : pFact;
+            let pOff = parseFloat(tr.querySelector('.cfg-offset').value); s.offset = isNaN(pOff) ? 0 : pOff;
+         });
+         el('lasConfigModal').style.display = 'none'; renderCurveList(); renderTracks(domain);
+      }
+
+      if(el('lasBoxConfigBtn')) el('lasBoxConfigBtn').addEventListener('click', () => {
+         const body = el('lasMonitorModalBody'); body.innerHTML = '';
+         ['depth', 'time'].forEach(d => {
+             const st = getState(d);
+             if(!st || !st.curves) return;
+             const monitorSelection = st.monitorCurves || [];
+             body.innerHTML += `<div style="grid-column: 1 / -1; font-weight: bold; color: var(--accent); margin-top: 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px;">${d === 'depth' ? 'Variables de Profundidad' : 'Variables de Tiempo'}</div>`;
+             st.curves.forEach(c => {
+                 if(c === st.depth) return;
+                 const isChecked = monitorSelection.includes(c.mnem);
+                 body.innerHTML += `<label style="display:flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;"><input type="checkbox" data-domain="${d}" value="${escapeHTML(c.mnem)}" ${isChecked ? 'checked' : ''}> ${escapeHTML(c.mnem)}</label>`;
+             });
+         });
+         el('lasMonitorModal').style.display = 'flex';
+      });
+
+      if(el('lasMonitorSaveBtn')) el('lasMonitorSaveBtn').addEventListener('click', () => {
+         if(stateDepth) stateDepth.monitorCurves = [];
+         if(stateTime) stateTime.monitorCurves = [];
+         const checks = el('lasMonitorModalBody').querySelectorAll('input[type="checkbox"]:checked');
+         checks.forEach(cb => {
+             const d = cb.getAttribute('data-domain');
+             const st = getState(d);
+             if(st) st.monitorCurves.push(cb.value);
+         });
+         el('lasMonitorModal').style.display = 'none';
+         renderBoxCards();
+      });
+
+      // PARSERS DE ARCHIVO
+      function parseLAS(text) {
+        const lines = text.split(/\r\n|\r|\n/); const sections = {}; let current = null;
+        for (let raw of lines) { const trimmed = raw.trim(); if (!trimmed || trimmed.startsWith('#')) continue; if (trimmed.startsWith('~')) { current = trimmed[1].toUpperCase(); if (!sections[current]) sections[current] = []; continue; } if (current) sections[current].push(raw); }
+        function parseInfoLine(line) { const m = line.match(/^\s*([^.\s]+)\s*\.(\S*)\s+([^:]*?)\s*:\s*(.*)$/); if (!m) return null; return { mnem: m[1], unit: m[2], value: m[3].trim(), desc: m[4].trim() }; }
+        const wellInfo = {}; (sections['W'] || []).forEach(l => { const p = parseInfoLine(l); if (p) wellInfo[p.mnem] = p.value || p.desc; });
+        const nullMatch = (sections['W'] || []).map(parseInfoLine).find(p => p && p.mnem.toUpperCase() === 'NULL'); const nullValue = nullMatch ? parseFloat(nullMatch.value) : -999.25;
+        const curveDefs = (sections['C'] || []).map(parseInfoLine).filter(Boolean); if (curveDefs.length === 0) throw new Error('No se encontró ~CURVE');
+        const dataLines = (sections['A'] || []).filter(l => l.trim().length); const nCurves = curveDefs.length; const columns = curveDefs.map(() => []); let isTimeIndex = false;
+        for (const line of dataLines) {
+          const parts = line.trim().split(/\s+/);
+          for (let i = 0; i < nCurves; i++) {
+            let str = parts[i], v;
+            if (i === 0 && str && (str.includes('T') || str.includes(':') || str.includes('-') || str.includes('/'))) { let cleanStr = str.replace(/(\.\d{3})\d+/, '$1'); let d = new Date(cleanStr).getTime(); if (isNaN(d) && cleanStr.match(/^\d{1,2}:\d{2}:\d{2}/)) d = new Date(`1970-01-01T${cleanStr}`).getTime(); if (!isNaN(d)) { v = d; isTimeIndex = true; } else { v = Number(str); } } else { v = Number(str); }
+            if (v === undefined || isNaN(v) || Math.abs(v - nullValue) < 1e-6) v = NaN; columns[i].push(v);
+          }
+        }
+        const curves = curveDefs.map((c, i) => {
+          const arr = Float64Array.from(columns[i]); let min = Infinity, max = -Infinity;
+          for (let j=0; j<arr.length; j++) { let val = arr[j]; if (!isNaN(val) && isFinite(val)) { if (val < min) min = val; if (val > max) max = val; } }
+          if (!isFinite(min)) { min = 0; max = 1; } return { mnem: c.mnem, unit: c.unit, desc: c.desc || c.mnem, min, max, data: arr };
+        });
+        return { curves, depth: curves[0], wellInfo, indexIsTime: isTimeIndex };
+      }
+
+      function parseDMYDateTime(str) { const m = String(str).trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/); if (!m) return NaN; return new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], m[6] ? +m[6] : 0).getTime(); }
+      function parseTimeReportXLSX(arrayBuffer) {
+        if (typeof XLSX === 'undefined') throw new Error('XLSX no disponible.');
+        const wb = XLSX.read(arrayBuffer, { type: 'array', cellDates: false }); const sheet = wb.Sheets[wb.SheetNames[0]]; const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: null });
+        const headerRowIdx = rows.findIndex(r => r[0] && String(r[0]).trim().toUpperCase() === 'DATE'); if (headerRowIdx === -1) throw new Error('Falta columna "DATE".');
+        const headerRow = rows[headerRowIdx];
+        const colDefs = headerRow.map((cell, i) => { if (i === 0) return { mnem: 'DATE', unit: '', desc: 'Fecha y hora' }; const s = String(cell == null ? '' : cell).trim(); const m = s.match(/^(.*)\(([^()]*)\)\s*$/); let mnem = s, unit = ''; if (m) { mnem = m[1].trim(); unit = m[2].trim(); } return { mnem: mnem || ('Col' + i), unit, desc: mnem || ('Col' + i) }; });
+        const dataRows = rows.slice(headerRowIdx + 1).filter(r => r && r[0] != null && String(r[0]).trim().length);
+        const n = dataRows.length, nCols = colDefs.length; const timeArr = new Float64Array(n), columns = []; for (let c = 1; c < nCols; c++) columns.push(new Float64Array(n));
+        for (let r = 0; r < n; r++) { const row = dataRows[r]; let t = (row[0] instanceof Date) ? row[0].getTime() : parseDMYDateTime(row[0]); timeArr[r] = t; for (let c = 1; c < nCols; c++) { let v = row[c]; v = (v === null || v === undefined || v === '') ? NaN : Number(v); if (!isFinite(v) || Math.abs(v + 9999) < 1e-6) v = NaN; columns[c - 1][r] = v; } }
+        const curves = []; for (let c = 1; c < nCols; c++) { const arr = columns[c - 1]; let min = Infinity, max = -Infinity; for (let j=0; j<arr.length; j++) { let val = arr[j]; if (!isNaN(val) && isFinite(val)) { if (val < min) min = val; if (val > max) max = val; } } if (!isFinite(min)) { min = 0; max = 1; } curves.push({ mnem: colDefs[c].mnem, unit: colDefs[c].unit, desc: colDefs[c].desc, min, max, data: arr }); }
+        return { curves, depth: { mnem: 'DATE', unit: '', desc: 'Fecha y hora', min: timeArr[0], max: timeArr[n - 1], data: timeArr }, wellInfo: {}, indexIsTime: true };
+      }
+
+      // --- FUNCIONES DE FUSIÓN E INTERPOLACIÓN ---
+      function getInterpolatedValue(targetX, srcXArr, srcYArr) {
+          const isAsc = srcXArr[srcXArr.length - 1] > srcXArr[0];
+          if (isAsc) { if (targetX < srcXArr[0] || targetX > srcXArr[srcXArr.length - 1]) return NaN; } 
+          else { if (targetX > srcXArr[0] || targetX < srcXArr[srcXArr.length - 1]) return NaN; }
+          let lo = 0, hi = srcXArr.length - 1;
+          while (lo <= hi) {
+              let mid = (lo + hi) >> 1;
+              if (srcXArr[mid] === targetX) return srcYArr[mid];
+              if (isAsc) { if (srcXArr[mid] < targetX) lo = mid + 1; else hi = mid - 1; } 
+              else { if (srcXArr[mid] > targetX) lo = mid + 1; else hi = mid - 1; }
+          }
+          let i1 = lo, i0 = lo - 1;
+          if (i0 < 0 || i1 >= srcXArr.length) return NaN;
+          let x0 = srcXArr[i0], x1 = srcXArr[i1], y0 = srcYArr[i0], y1 = srcYArr[i1];
+          if (isNaN(y0) || isNaN(y1)) return NaN;
+          return y0 + (targetX - x0) * (y1 - y0) / (x1 - x0);
+      }
+
+      function mergeParsedIntoActive(parsed, fileName, targetIdx) {
+          const targetWell = lasWells[targetIdx];
+          const targetDepth = targetWell.depth.data;
+          const sourceDepth = parsed.depth.data;
+          parsed.curves.forEach(c => {
+              if (c === parsed.depth) return; 
+              let mnem = c.mnem; let counter = 1;
+              while (targetWell.curves.find(tc => tc.mnem === mnem)) {
+                  mnem = `${c.mnem}_${counter}`; counter++;
+              }
+              c.mnem = mnem;
+              const mergedData = new Float64Array(targetDepth.length);
+              let cMin = Infinity, cMax = -Infinity;
+              for (let i = 0; i < targetDepth.length; i++) {
+                  const z = targetDepth[i];
+                  const val = getInterpolatedValue(z, sourceDepth, c.data);
+                  mergedData[i] = val;
+                  if (!isNaN(val) && isFinite(val)) {
+                      if (val < cMin) cMin = val;
+                      if (val > cMax) cMax = val;
+                  }
+              }
+              if (!isFinite(cMin)) { cMin = 0; cMax = 1; }
+              const newCurve = { mnem: c.mnem, unit: c.unit, desc: c.desc || c.mnem, min: cMin, max: cMax, data: mergedData, sourceFile: fileName || 'Archivo Secundario' };
+              targetWell.curves.push(newCurve);
+              
+              const colorIdx = targetWell.curves.length % PALETTE.length;
+              targetWell.colors[c.mnem] = PALETTE[colorIdx];
+              targetWell.curveScales[c.mnem] = 'lin';
+              targetWell.curveStyles[c.mnem] = { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: undefined, customMax: undefined, customUnit: c.unit, multiplier: 1, offset: 0 };
+          });
+          renderCurveList();
+          if(targetWell === stateDepth) updateCanvases('depth');
+          if(targetWell === stateTime) updateCanvases('time');
+      }
+
+      function applyParsed(parsed, fileName) {
+        const newWell = {
+           curves: parsed.curves, depth: parsed.depth, indexIsTime: !!parsed.indexIsTime,
+           wellInfo: parsed.wellInfo || {}, fileName: fileName, colors: {}, curveScales: {},
+           curveStyles: {}, trackNames: [], markers: [], tracks: [], trackWidths: [], monitorCurves: [],
+           selection: null, rangeTop: null, rangeBottom: null, fullMin: null, fullMax: null,
+           scrollBarEl: null, scrollContentEl: null, isSyncingScroll: false, searchQuery: ''
+        };
+        
+        newWell.curves.forEach((c, i) => { 
+            c.sourceFile = fileName || 'Archivo Principal'; 
+            newWell.colors[c.mnem] = PALETTE[i % PALETTE.length]; 
+            newWell.curveScales[c.mnem] = 'lin'; 
+            newWell.curveStyles[c.mnem] = { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: undefined, customMax: undefined, customUnit: c.unit, multiplier: 1, offset: 0 }; 
+        });
+        
+        let rTop = Infinity, rBot = -Infinity; const dData = newWell.depth.data;
+        for(let i = 0; i < dData.length; i++) { let v = dData[i]; if(!isNaN(v) && isFinite(v)) { if (v < rTop) rTop = v; if (v > rBot) rBot = v; } }
+        if (rTop === Infinity || rBot === -Infinity) { rTop = 0; rBot = 100; } 
+        
+        newWell.fullMin = rTop; 
+        newWell.fullMax = rBot;
+        newWell.rangeBottom = rBot;
+        
+        if (newWell.indexIsTime) {
+            const msIn24h = 24 * 60 * 60 * 1000;
+            newWell.rangeTop = Math.max(rTop, rBot - msIn24h);
+        } else {
+            newWell.rangeTop = Math.max(rTop, rBot - 1000); 
+        }
+
+        const others = newWell.curves.filter(c => c !== newWell.depth);
+        newWell.monitorCurves = others.slice(0, 4).map(c => c.mnem); 
+        
+        const nTracks = Math.min(6, Math.max(1, Math.ceil(others.length / 4)));
+        newWell.tracks = Array.from({ length: nTracks }, () => []); newWell.trackWidths = Array(nTracks).fill(240); newWell.trackNames = Array(nTracks).fill('');
+        others.forEach((c, i) => { const ti = Math.floor(i / 4); if (ti < nTracks && newWell.tracks[ti].length < 10) newWell.tracks[ti].push(c.mnem); else if(newWell.tracks[nTracks - 1].length < 10) newWell.tracks[nTracks - 1].push(c.mnem); });
+        
+        lasWells.push(newWell); switchWell(lasWells.length - 1);
+      }
+
+      // RENDERIZADO DEL EXPLORADOR JERÁRQUICO COMPLETO
+      function renderWellInfo() { 
+          let name = 'PERSEUS';
+          if (stateDepth && stateTime) {
+             let dName = (stateDepth.wellInfo && stateDepth.wellInfo.WELL) || stateDepth.fileName;
+             let tName = (stateTime.wellInfo && stateTime.wellInfo.WELL) || stateTime.fileName;
+             name = (dName === tName) ? dName : (dName + ' / ' + tName);
+          }
+          else if (stateDepth) name = (stateDepth.wellInfo && stateDepth.wellInfo.WELL) || stateDepth.fileName;
+          else if (stateTime) name = (stateTime.wellInfo && stateTime.wellInfo.WELL) || stateTime.fileName;
+          if(centralWellName) centralWellName.textContent = name ? escapeHTML(name) : 'PERSEUS'; 
+      }
+      function updateHeaderColor(mnem, color, domain) { 
+          const wrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+          if(!wrap) return; 
+          wrap.querySelectorAll(`.las-th-name[data-mnem="${escapeHTML(mnem)}"]`).forEach(span => { span.style.color = color; }); 
+      }
+
+      function renderCurveList() {
+        if(!curveList) return; curveList.innerHTML = '';
+        if (lasWells.length === 0) { curveList.innerHTML = '<div style="padding:16px;color:var(--text-dim);font-size:12px;text-align:center;">Aún no hay datos cargados.</div>'; return; }
+        
+        const wellGroups = {};
+        lasWells.forEach((w, idx) => {
+            const wName = (w.wellInfo && w.wellInfo.WELL) || w.fileName || `Pozo ${idx + 1}`;
+            if (!wellGroups[wName]) wellGroups[wName] = { time: [], depth: [] };
+            if (w.indexIsTime) wellGroups[wName].time.push({ well: w, idx });
+            else wellGroups[wName].depth.push({ well: w, idx });
+        });
+
+        for (const [wName, domainGroup] of Object.entries(wellGroups)) {
+            const isActiveWellGroup = (activeDepthIdx >= 0 && ((lasWells[activeDepthIdx].wellInfo && lasWells[activeDepthIdx].wellInfo.WELL) || lasWells[activeDepthIdx].fileName || `Pozo ${activeDepthIdx+1}`) === wName) ||
+                                      (activeTimeIdx >= 0 && ((lasWells[activeTimeIdx].wellInfo && lasWells[activeTimeIdx].wellInfo.WELL) || lasWells[activeTimeIdx].fileName || `Pozo ${activeTimeIdx+1}`) === wName);
+            
+            const isSearching = (stateDepth && stateDepth.searchQuery) || (stateTime && stateTime.searchQuery);
+            if (navState.wells[wName] === undefined) navState.wells[wName] = isActiveWellGroup;
+            const isWellExpanded = isSearching ? true : navState.wells[wName];
+
+            const wellEl = document.createElement('div'); wellEl.className = 'las-tree-well';
+            const wellHeader = document.createElement('div');
+            wellHeader.className = 'las-tree-well-header' + (isActiveWellGroup ? ' active' : '');
+            wellHeader.innerHTML = `<span style="font-size:14px;">🛢️</span><span style="flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(wName)}">${escapeHTML(wName)}</span><span class="las-file-toggle" style="font-size:10px;">${isWellExpanded ? '▼' : '▶'}</span>`;
+            
+            const wellContent = document.createElement('div');
+            wellContent.style.cssText = `margin-left:8px; padding-left:8px; border-left:2px solid ${isActiveWellGroup ? 'var(--accent)' : 'var(--line)'}; display:${isWellExpanded ? 'block' : 'none'}; padding-top:4px; padding-bottom:4px;`;
+
+            wellHeader.addEventListener('click', () => {
+                const isCol = wellContent.style.display === 'none';
+                wellContent.style.display = isCol ? 'block' : 'none';
+                navState.wells[wName] = isCol; 
+                wellHeader.querySelector('.las-file-toggle').textContent = isCol ? '▼' : '▶';
+            });
+
+            ['depth', 'time'].forEach(domainType => {
+                const domainArr = domainGroup[domainType];
+                if(domainArr.length === 0) return;
+                const domainKey = wName + '|' + domainType;
+                
+                const isActiveTarget = domainType === 'depth' ? (domainArr.some(d => d.idx === activeDepthIdx)) : (domainArr.some(d => d.idx === activeTimeIdx));
+                if(navState.domains[domainKey] === undefined) navState.domains[domainKey] = isActiveTarget;
+                const isDomainExpanded = isSearching ? true : navState.domains[domainKey];
+
+                const domGroup = document.createElement('div');
+                const domHeader = document.createElement('div');
+                domHeader.className = 'las-tree-domain-header';
+                domHeader.innerHTML = `<span style="font-size:12px;">${domainType === 'time' ? '⏱️' : '📏'}</span><span style="flex:1;">${domainType === 'time' ? 'Tiempo' : 'Profundidad'}</span><span class="las-file-toggle" style="font-size:9px; color:var(--text-dim);">${isDomainExpanded ? '▼' : '▶'}</span>`;
+
+                const domContent = document.createElement('div');
+                domContent.style.cssText = `display:${isDomainExpanded ? 'block' : 'none'};`;
+
+                domHeader.addEventListener('click', () => {
+                    const isCol = domContent.style.display === 'none';
+                    domContent.style.display = isCol ? 'block' : 'none';
+                    navState.domains[domainKey] = isCol;
+                    domHeader.querySelector('.las-file-toggle').textContent = isCol ? '▼' : '▶';
+                });
+
+                domainArr.forEach(item => {
+                    const { well, idx } = item;
+                    const isTargetActive = domainType === 'depth' ? idx === activeDepthIdx : idx === activeTimeIdx;
+                    const q = well.searchQuery || '';
+
+                    const fileGroups = {};
+                    well.curves.forEach(c => {
+                        if(c === well.depth) return;
+                        if(q && !c.mnem.toLowerCase().includes(q) && !c.desc.toLowerCase().includes(q)) return;
+                        const src = c.sourceFile || 'Archivo Principal';
+                        if(!fileGroups[src]) fileGroups[src] = [];
+                        fileGroups[src].push(c);
+                    });
+
+                    for (const [src, curves] of Object.entries(fileGroups)) {
+                        const jobKey = domainKey + '|' + src;
+                        if(navState.jobs[jobKey] === undefined) navState.jobs[jobKey] = false;
+                        const isJobExpanded = isSearching ? true : navState.jobs[jobKey];
+
+                        const jobGroup = document.createElement('div');
+                        const jobHeader = document.createElement('div');
+                        jobHeader.className = 'las-tree-job-header';
+                        jobHeader.innerHTML = `<span style="font-size:12px;">📄</span><span style="flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span>(${curves.length})</span><span class="las-file-toggle" style="font-size:8px;">${isJobExpanded ? '▼' : '▶'}</span>`;
+
+                        const jobContent = document.createElement('div');
+                        jobContent.style.cssText = `margin-left:14px; padding-left:8px; border-left:1px dashed var(--line); display:${isJobExpanded ? 'block' : 'none'}; margin-top:2px;`;
+
+                        jobHeader.addEventListener('click', () => {
+                            const isCol = jobContent.style.display === 'none';
+                            jobContent.style.display = isCol ? 'block' : 'none';
+                            navState.jobs[jobKey] = isCol;
+                            jobHeader.querySelector('.las-file-toggle').textContent = isCol ? '▼' : '▶';
+                        });
+
+                        curves.forEach(c => {
+                            const row = document.createElement('div'); row.className = 'las-curve-row'; 
+                            if (isTargetActive) { 
+                                row.draggable = true; row.style.cursor = 'grab'; 
+                            } else { 
+                                row.draggable = false; row.style.cursor = 'pointer'; row.title = 'Clic para activar este pozo y dominio'; row.style.opacity = '0.5'; 
+                            }
+                            
+                            const currentTrack = isTargetActive ? well.tracks.findIndex(t => t.includes(c.mnem)) : -1; 
+                            const scaleType = well.curveScales[c.mnem] || 'lin';
+                            
+                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${isTargetActive ? '⠿' : '🔒'}</div><input type="color" class="las-native-color las-swatch-input" value="${well.colors[c.mnem]}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)} <span style="font-size:9px;padding:2px 4px;border-radius:3px;background:var(--bg);border:1px solid var(--line);cursor:pointer;" class="las-scale-btn">${scaleType.toUpperCase()}</span><span style="color:var(--text-dim);font-weight:400;"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : '—'}</div>`;
+                            
+                            if (isTargetActive) {
+                                row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: c.mnem, domain: domainType })); row.classList.add('las-dragging'); });
+                                row.addEventListener('dragend', () => row.classList.remove('las-dragging'));
+                                row.querySelector('.las-swatch-input').addEventListener('input', (e) => { well.colors[c.mnem] = e.target.value; updateHeaderColor(c.mnem, e.target.value, domainType); updateCanvases(domainType); });
+                                row.querySelector('.las-scale-btn').addEventListener('click', (e) => { e.stopPropagation(); well.curveScales[c.mnem] = scaleType === 'lin' ? 'log' : 'lin'; renderCurveList(); renderTracks(domainType); });
+                            } else {
+                                row.addEventListener('click', () => switchWell(idx));
+                            }
+                            jobContent.appendChild(row);
+                        });
+                        jobGroup.appendChild(jobHeader); jobGroup.appendChild(jobContent); domContent.appendChild(jobGroup);
+                    }
+                });
+                domGroup.appendChild(domHeader); domGroup.appendChild(domContent); wellContent.appendChild(domGroup);
+            });
+            wellEl.appendChild(wellHeader); wellEl.appendChild(wellContent); curveList.appendChild(wellEl);
+        }
+      }
+
+      if(curveList) {
+          curveList.addEventListener('dragover', e => { e.preventDefault(); curveList.classList.add('las-drop-hover'); });
+          curveList.addEventListener('dragleave', () => curveList.classList.remove('las-drop-hover'));
+          curveList.addEventListener('drop', e => { 
+             e.preventDefault(); curveList.classList.remove('las-drop-hover'); 
+             const data = e.dataTransfer.getData('text/plain'); if (!data) return; 
+             const { mnem, domain } = JSON.parse(data); 
+             const state = getState(domain);
+             if(!state) return;
+             state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); 
+             renderCurveList(); renderTracks(domain); 
+          });
+      }
+
+      function updateCanvases(domain, syncScroll = true) {
+        requestAnimationFrame(() => {
+          const state = getState(domain);
+          const tWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+          if(!state || !tWrap) return;
+
+          const depthCanvas = tWrap.querySelector('.las-depth-col canvas');
+          if (depthCanvas) drawDepthAxis(depthCanvas, domain, state);
+          if (trackElsGlobal[domain]) {
+              trackElsGlobal[domain].forEach(t => drawTrack(t.canvas, t.mnems, t.ti, domain, state));
+          }
+          
+          if (syncScroll && state.scrollBarEl) {
+              state.isSyncingScroll = true; 
+              const containerH = state.scrollBarEl.clientHeight; 
+              const fullSpan = state.fullMax - state.fullMin; 
+              const currentSpan = state.rangeBottom - state.rangeTop;
+              if (currentSpan > 0 && fullSpan > 0) {
+                  if (isHorizontal) {
+                      const containerW = state.scrollBarEl.clientWidth;
+                      const maxScale = 15000000 / Math.max(1, containerW);
+                      const scale = Math.min(maxScale, Math.max(1, fullSpan / currentSpan)); 
+                      const contentW = containerW * scale; 
+                      state.scrollContentEl.style.width = contentW + 'px';
+                      state.scrollContentEl.style.height = '1px';
+                      const maxScroll = contentW - containerW; 
+                      const maxTop = state.fullMax - currentSpan;
+                      let ratio = 0; if (maxTop > state.fullMin) { ratio = (state.rangeTop - state.fullMin) / (maxTop - state.fullMin); }
+                      state.scrollBarEl.scrollLeft = ratio * maxScroll;
+                  } else {
+                      const containerH = state.scrollBarEl.clientHeight; 
+                      const maxScale = 15000000 / Math.max(1, containerH);
+                      const scale = Math.min(maxScale, Math.max(1, fullSpan / currentSpan)); 
+                      const contentH = containerH * scale; 
+                      state.scrollContentEl.style.height = contentH + 'px';
+                      state.scrollContentEl.style.width = '1px';
+                      const maxScroll = contentH - containerH; 
+                      const maxTop = state.fullMax - currentSpan;
+                      let ratio = 0; if (maxTop > state.fullMin) { ratio = (state.rangeTop - state.fullMin) / (maxTop - state.fullMin); }
+                      state.scrollBarEl.scrollTop = ratio * maxScroll;
+                  }
+              }
+              state.isSyncingScroll = false;
+          }
+        });
+      }
+
+      function renderTracks(domain) {
+        const state = getState(domain);
+        const tracksWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+        const xHair = domain === 'depth' ? el('lasCrosshairDepth') : el('lasCrosshairTime');
+        
+        if(!state || !tracksWrap) return;
+        
+        tracksWrap.innerHTML = ''; trackWraps[domain] = []; trackElsGlobal[domain] = []; 
+
+        let maxCurves = 0; state.tracks.forEach(t => { if(t.length > maxCurves) maxCurves = t.length; });
+        HEADER_H = Math.max(72, 35 + maxCurves * 24); 
+
+        const depthCol = document.createElement('div'); depthCol.className = 'las-depth-col'; 
+        const depthHeader = document.createElement('div');
+        depthHeader.className = 'las-track-header';
+        depthHeader.style.cssText = `border-bottom:2px solid var(--accent);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--text);text-transform:uppercase;z-index:5;`;
+        if(!isHorizontal) depthHeader.style.height = HEADER_H + 'px';
+        depthHeader.textContent = state.indexIsTime ? 'Fecha / Hora' : 'Prof.'; depthCol.appendChild(depthHeader);
+        
+        const wrapRow = document.createElement('div'); wrapRow.className = 'las-depth-canvas-container';
+        const depthCanvasWrap = document.createElement('div'); depthCanvasWrap.className = 'las-depth-canvas-wrap'; 
+        const depthCanvas = document.createElement('canvas'); depthCanvasWrap.appendChild(depthCanvas);
+        
+        const scrollBar = document.createElement('div'); scrollBar.className = 'las-native-scroll las-scrollbar'; 
+        const scrollContent = document.createElement('div'); scrollBar.appendChild(scrollContent);
+        
+        state.scrollBarEl = scrollBar; state.scrollContentEl = scrollContent; state.isSyncingScroll = false;
+        
+        scrollBar.addEventListener('scroll', () => {
+            if (state.isSyncingScroll) return; state.isSyncingScroll = true;
+            let maxScroll, ratio;
+            if (isHorizontal) {
+                maxScroll = scrollContent.clientWidth - scrollBar.clientWidth;
+                ratio = maxScroll > 0 ? scrollBar.scrollLeft / maxScroll : 0;
+            } else {
+                maxScroll = scrollContent.clientHeight - scrollBar.clientHeight;
+                ratio = maxScroll > 0 ? scrollBar.scrollTop / maxScroll : 0;
+            }
+            
+            const currentSpan = state.rangeBottom - state.rangeTop; const maxTop = state.fullMax - currentSpan;
+            state.rangeTop = state.fullMin + ratio * (maxTop - state.fullMin); state.rangeBottom = state.rangeTop + currentSpan;
+            
+            const tInput = domain === 'depth' ? el('lasTopInputDepth') : el('lasTopInputTime');
+            const bInput = domain === 'depth' ? el('lasBottomInputDepth') : el('lasBottomInputTime');
+            if(tInput) tInput.value = indexInputValue(state.rangeTop, state); 
+            if(bInput) bInput.value = indexInputValue(state.rangeBottom, state);
+            updateCanvases(domain, false); state.isSyncingScroll = false;
+        });
+
+        wrapRow.appendChild(depthCanvasWrap); wrapRow.appendChild(scrollBar); depthCol.appendChild(wrapRow); tracksWrap.appendChild(depthCol);
+
+        state.tracks.forEach((mnems, ti) => {
+          const track = document.createElement('div'); track.className = 'las-track'; 
+          if(isHorizontal) { track.style.height = (state.trackWidths[ti] || 240) + 'px'; track.style.width = '100%'; }
+          else { track.style.width = (state.trackWidths[ti] || 240) + 'px'; track.style.height = 'auto'; }
+          
+          const header = document.createElement('div'); const tName = state.trackNames[ti] && state.trackNames[ti].trim() !== '' ? escapeHTML(state.trackNames[ti]) : `PISTA ${ti + 1}`;
+
+          if (mnems.length === 0) {
+            header.className = 'las-track-header empty'; 
+            if(!isHorizontal) header.style.height = `${HEADER_H}px`;
+            header.innerHTML = `
+              <div style="width:100%; display:flex; justify-content:space-between; align-items:center; padding-bottom:4px; margin-bottom:4px; border-bottom:1px solid rgba(255,255,255,0.05); font-size:10px; color:var(--text-dim);">
+                <div class="las-track-grip" draggable="true" data-ti="${ti}" style="display:flex; align-items:center; gap:4px; cursor:grab;">
+                    <span title="Mover carril" style="font-size:14px; color:var(--accent);">⠿</span>
+                    <span style="font-weight:bold;">${tName}</span>
+                </div>
+                <div style="display:flex; gap:4px;">
+                    <button class="las-icon-btn las-gear-btn" title="Configurar" style="font-size:12px; padding:0;">⚙️</button>
+                    <button class="las-icon-btn las-close-track-btn" title="Eliminar Pista" style="font-size:12px; padding:0; color:#e0555a;">✖</button>
+                </div>
+              </div><div style="flex:1; display:flex; align-items:center; justify-content:center;">Vacía</div>`;
+          } else {
+            header.className = 'las-track-header'; 
+            if(!isHorizontal) header.style.height = `${HEADER_H}px`;
+            let html = `
+              <div style="width:100%; display:flex; justify-content:space-between; align-items:center; padding-bottom:4px; margin-bottom:4px; border-bottom:1px solid rgba(255,255,255,0.05); font-size:10px; color:var(--text-dim);">
+                <div class="las-track-grip" draggable="true" data-ti="${ti}" style="display:flex; align-items:center; gap:4px; cursor:grab;">
+                    <span title="Mover carril" style="font-size:14px; color:var(--accent);">⠿</span>
+                    <span style="font-weight:bold;">${tName}</span>
+                </div>
+                <div style="display:flex; gap:4px;">
+                    <button class="las-icon-btn las-gear-btn" title="Configurar" style="font-size:12px; padding:0;">⚙️</button>
+                    <button class="las-icon-btn las-close-track-btn" title="Eliminar Pista" style="font-size:12px; padding:0; color:#e0555a;">✖</button>
+                </div>
+              </div>`;
+            html += mnems.map(m => {
+              const c = curveByMnem(m, state); if (!c) return ''; const s = state.curveStyles[m] || {}; if(s.visible === false) return '';
+              let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+              return `<div class="las-th-line" draggable="true" data-mnem="${escapeHTML(m)}"><span class="las-th-scale">${fmt(cMin)}</span><span class="las-th-name" data-mnem="${escapeHTML(m)}" style="color:${state.colors[m]};font-weight:700;font-size:12px;">${escapeHTML(m)}<span class="las-th-live-val" data-mnem="${escapeHTML(m)}" style="font-size:11px;color:var(--text);font-weight:600;margin-left:6px;background:rgba(0,0,0,0.2);padding:1px 4px;border-radius:3px;"></span></span><span class="las-th-scale">${fmt(cMax)}</span><button class="las-th-remove" data-mnem="${escapeHTML(m)}">×</button></div>`;
+            }).join(''); header.innerHTML = html;
+          }
+          
+          header.querySelector('.las-gear-btn').addEventListener('click', (e) => { e.stopPropagation(); openTrackConfig(ti, domain); });
+          header.querySelector('.las-close-track-btn').addEventListener('click', (e) => { 
+              e.stopPropagation(); 
+              if(confirm(`¿Eliminar ${tName}?`)) {
+                  state.tracks.splice(ti, 1); state.trackWidths.splice(ti, 1); state.trackNames.splice(ti, 1);
+                  renderCurveList(); renderTracks(domain);
+              }
+          });
+          
+          const resizer = document.createElement('div'); resizer.className = 'las-track-resizer'; resizer.title = 'Ajustar tamaño';
+          let isTrackResizing = false, trackStartX = 0, trackStartWidth = 0;
+          resizer.addEventListener('pointerdown', e => { e.preventDefault(); resizer.setPointerCapture(e.pointerId); isTrackResizing = true; trackStartX = isHorizontal ? e.clientY : e.clientX; trackStartWidth = state.trackWidths[ti] || 240; document.body.style.cursor = isHorizontal ? 'row-resize' : 'col-resize'; });
+          resizer.addEventListener('pointermove', e => { 
+              if (!isTrackResizing) return; 
+              if (isHorizontal) {
+                  let heightV = Math.max(120, trackStartWidth + (e.clientY - trackStartX)); state.trackWidths[ti] = heightV; track.style.height = heightV + 'px'; 
+              } else {
+                  let widthV = Math.max(120, trackStartWidth + (e.clientX - trackStartX)); state.trackWidths[ti] = widthV; track.style.width = widthV + 'px'; 
+              }
+              updateCanvases(domain); 
+          });
+          resizer.addEventListener('pointerup', e => { if (isTrackResizing) { isTrackResizing = false; resizer.releasePointerCapture(e.pointerId); document.body.style.cursor = ''; } });
+
+          track.appendChild(header); track.appendChild(resizer);
+          header.querySelectorAll('.las-th-line').forEach(line => { line.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: line.dataset.mnem, domain: domain })); line.classList.add('las-dragging'); }); line.addEventListener('dragend', () => line.classList.remove('las-dragging')); });
+          header.querySelectorAll('.las-th-remove').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); const mnem = btn.dataset.mnem; state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); renderCurveList(); renderTracks(domain); }); });
+
+          const grip = header.querySelector('.las-track-grip');
+          grip.addEventListener('dragstart', e => { e.dataTransfer.setData('text/track-index', ti.toString()); e.dataTransfer.setData('text/track-domain', domain); track.classList.add('las-dragging'); });
+          grip.addEventListener('dragend', () => track.classList.remove('las-dragging'));
+
+          track.addEventListener('dragover', e => { e.preventDefault(); track.classList.add('las-drop-hover'); });
+          track.addEventListener('dragleave', () => track.classList.remove('las-drop-hover'));
+          track.addEventListener('drop', e => {
+            e.preventDefault(); track.classList.remove('las-drop-hover'); 
+            
+            const sourceTiStr = e.dataTransfer.getData('text/track-index');
+            const sourceDomainStr = e.dataTransfer.getData('text/track-domain');
+            
+            if(sourceTiStr !== '') {
+                if(sourceDomainStr !== domain) return;
+                const fromIdx = parseInt(sourceTiStr);
+                const toIdx = ti;
+                if(fromIdx !== toIdx) {
+                    const moveItem = (arr) => { const item = arr.splice(fromIdx, 1)[0]; arr.splice(toIdx, 0, item); };
+                    moveItem(state.tracks); moveItem(state.trackWidths); moveItem(state.trackNames);
+                    renderTracks(domain);
+                }
+                return;
+            }
+
+            const data = e.dataTransfer.getData('text/plain'); if (!data) return;
+            const payload = JSON.parse(data);
+            if (payload.domain !== domain) {
+                alert("No puedes mezclar variables de tiempo y profundidad en la misma pista.");
+                return;
+            }
+            const { mnem } = payload; 
+            if (state.tracks[ti].length >= 10 && !state.tracks[ti].includes(mnem)) { alert("Max 10 curvas por carril."); return; }
+            state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); state.tracks[ti].push(mnem); renderCurveList(); renderTracks(domain);
+          });
+
+          const canvasWrap = document.createElement('div'); canvasWrap.className = 'las-track-canvas-wrap';
+          const canvas = document.createElement('canvas'); canvasWrap.appendChild(canvas); track.appendChild(canvasWrap); tracksWrap.appendChild(track);
+
+          trackElsGlobal[domain].push({ canvas, mnems, ti }); trackWraps[domain].push({ wrap: canvasWrap, ti, mnems });
+        });
+
+        if(xHair) tracksWrap.appendChild(xHair);
+
+        hoverWrapRef[domain] = depthCanvasWrap;
+        updateCanvases(domain); 
+        lastRenderIdx[domain] = state.depth.data.length - 1; updateBoxValues(lastRenderIdx[domain], domain);
+      }
+
+      function renderBoxCards() {
+        if(!boxBody) return; boxBody.innerHTML = ''; boxCardRefs = [];
+        let hasCards = false;
+
+        ['depth', 'time'].forEach(d => {
+            const st = getState(d);
+            if (!st || !st.monitorCurves || !st.monitorCurves.length) return;
+            hasCards = true;
+            st.monitorCurves.forEach(m => {
+              const c = curveByMnem(m, st); if (!c) return; const s = st.curveStyles[m] || {}; 
+              let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+              let unit = s.customUnit || c.unit;
+              const card = document.createElement('div'); card.className = 'las-box-card';
+              card.innerHTML = `<div class="las-gauge-ring" style="--gcolor:${st.colors[m]};--pct:0;"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name">${escapeHTML(m)} <span style="font-weight:normal; font-size:9px; color:var(--text-dim);">${d==='depth'?'📏':'⏱️'}</span></div><div class="las-box-card-desc">${escapeHTML(c.desc)}</div><div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div></div>`;
+              boxBody.appendChild(card); boxCardRefs.push({ mnem: m, domain: d, ringEl: card.querySelector('.las-gauge-ring'), valEl: card.querySelector('.las-gauge-val') });
+            });
+            updateBoxValues(lastRenderIdx[d], d);
+        });
+
+        if (!hasCards) boxBody.innerHTML = '<div class="las-box-empty">Ninguna curva seleccionada.</div>';
+      }
+
+      function updateBoxValues(idx, domain) {
+        const state = getState(domain);
+        if (!state || !state.depth) return; lastRenderIdx[domain] = idx;
+        const liveEl = domain === 'depth' ? el('lasBoxLiveDepth') : el('lasBoxLiveTime');
+        if(liveEl) liveEl.textContent = (domain==='depth'?'📏 ':'⏱️ ') + fullIndexLabel(state.depth.data[idx], state);
+        
+        boxCardRefs.forEach(ref => {
+          if(ref.domain !== domain) return;
+          const c = curveByMnem(ref.mnem, state); if (!c) return; const s = state.curveStyles[ref.mnem] || {};
+          let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+          let v = isNaN(c.data[idx]) ? NaN : c.data[idx] * (s.multiplier || 1) + (s.offset || 0);
+          const pct = isNaN(v) ? 0 : Math.max(0, Math.min(100, ((v - cMin) / (cMax - cMin || 1)) * 100));
+          if(ref.ringEl) ref.ringEl.style.setProperty('--pct', pct.toFixed(0)); if(ref.valEl) ref.valEl.textContent = fmtValue(v);
+        });
+
+        const tracksWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+        if(!tracksWrap) return;
+        tracksWrap.querySelectorAll('.las-th-live-val').forEach(span => {
+          const m = span.dataset.mnem; const c = curveByMnem(m, state);
+          if (c) { const s = state.curveStyles[m] || {}; let v = isNaN(c.data[idx]) ? NaN : c.data[idx] * (s.multiplier || 1) + (s.offset || 0); let unit = s.customUnit || c.unit; span.textContent = `[ ${fmtValue(v)}${unit ? ' ' + escapeHTML(unit) : ''} ]`; }
+        });
+      }
+
+      function setupCanvas(canvas) {
+        const wrap = canvas.parentElement; const dpr = window.devicePixelRatio || 1; const w = wrap.clientWidth, h = wrap.clientHeight;
+        canvas.width = Math.max(1, w * dpr); canvas.height = Math.max(1, h * dpr);
+        const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); return { ctx, w, h };
+      }
+      function depthToPos(d, size, state) { if(!state || !state.depth) return 0; return ((d - state.rangeTop) / (state.rangeBottom - state.rangeTop || 1)) * size; }
+
+      function drawDepthAxis(canvas, domain, state) {
+        if(!state || !state.depth) return; const { ctx, w, h } = setupCanvas(canvas); ctx.clearRect(0, 0, w, h);
+        
+        if (state.selection && state.selection.start !== state.selection.end) {
+            let p1 = depthToPos(state.selection.start, isHorizontal ? w : h, state), p2 = depthToPos(state.selection.end, isHorizontal ? w : h, state);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+            if(isHorizontal) ctx.fillRect(Math.min(p1, p2), 0, Math.abs(p2 - p1), h);
+            else ctx.fillRect(0, Math.min(p1, p2), w, Math.abs(p2 - p1));
+        }
+
+        ctx.font = '10px var(--mono)'; ctx.fillStyle = themeColor('--text-dim'); ctx.strokeStyle = themeColor('--line'); 
+        const span = state.rangeBottom - state.rangeTop; if (span <= 0) return;
+        const step = niceStep(span / 8); if (!step || isNaN(step) || step <= 0) return;
+
+        let d = Math.ceil(state.rangeTop / step) * step;
+        for (; d <= state.rangeBottom; d += step) {
+          const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath(); 
+          if(isHorizontal) { ctx.moveTo(pos, h - 6); ctx.lineTo(pos, h); ctx.stroke(); ctx.textAlign = 'center'; ctx.fillText(indexTickLabel(d, state), pos, h - 10); }
+          else { ctx.moveTo(w - 6, pos); ctx.lineTo(w, pos); ctx.stroke(); ctx.textAlign = 'right'; ctx.fillText(indexTickLabel(d, state), w - 10, pos + 3); }
+        }
+
+        if(state.markers) {
+            state.markers.forEach(m => {
+              if (m.val >= state.rangeTop && m.val <= state.rangeBottom) { 
+                  const pos = depthToPos(m.val, isHorizontal ? w : h, state); ctx.fillStyle = m.color; 
+                  if(isHorizontal) ctx.fillRect(pos - 1, h - 10, 2, 10);
+                  else ctx.fillRect(w - 10, pos - 1, 10, 2); 
+              }
+            });
+        }
+      }
+
+      function drawTrack(canvas, mnems, ti, domain, state) {
+        if(!state || !state.depth) return; const { ctx, w, h } = setupCanvas(canvas); ctx.clearRect(0, 0, w, h);
+        
+        if (state.selection && state.selection.start !== state.selection.end) {
+            let p1 = depthToPos(state.selection.start, isHorizontal ? w : h, state); let p2 = depthToPos(state.selection.end, isHorizontal ? w : h, state);
+            let minP = Math.min(p1, p2); let sizeP = Math.abs(p2 - p1);
+            ctx.fillStyle = (state.selection.trackIndex === ti || state.selection.trackIndex === -1) ? 'rgba(201, 130, 44, 0.15)' : 'rgba(255, 255, 255, 0.03)';
+            let strokeColor = (state.selection.trackIndex === ti || state.selection.trackIndex === -1) ? 'rgba(201, 130, 44, 0.8)' : 'rgba(255, 255, 255, 0.2)';
+            if(isHorizontal) { ctx.fillRect(minP, 0, sizeP, h); ctx.strokeStyle = strokeColor; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(p1, 0); ctx.lineTo(p1, h); ctx.moveTo(p2, 0); ctx.lineTo(p2, h); ctx.stroke(); }
+            else { ctx.fillRect(0, minP, w, sizeP); ctx.strokeStyle = strokeColor; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, p1); ctx.lineTo(w, p1); ctx.moveTo(0, p2); ctx.lineTo(w, p2); ctx.stroke(); }
+        }
+
+        ctx.strokeStyle = themeColor('--grid-major'); ctx.lineWidth = 1; const span = state.rangeBottom - state.rangeTop; if (span <= 0) return;
+        const step = niceStep(span / 8); if (!step || isNaN(step) || step <= 0) return;
+        let d = Math.ceil(state.rangeTop / step) * step;
+        for (; d <= state.rangeBottom; d += step) { const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath(); if(isHorizontal) { ctx.moveTo(pos, 0); ctx.lineTo(pos, h); } else { ctx.moveTo(0, pos); ctx.lineTo(w, pos); } ctx.stroke(); }
+        ctx.strokeStyle = themeColor('--grid-minor');
+        for (let i = 1; i < 4; i++) { const vPos = ((isHorizontal ? h : w) / 4) * i; ctx.beginPath(); if(isHorizontal){ ctx.moveTo(0, vPos); ctx.lineTo(w, vPos); } else { ctx.moveTo(vPos, 0); ctx.lineTo(vPos, h); } ctx.stroke(); }
+
+        mnems.forEach(m => {
+          const c = curveByMnem(m, state); if (!c) return;
+          const s = state.curveStyles[m] || {}; if(s.visible === false) return;
+          const scale = state.curveScales[m] || 'lin'; const depths = state.depth.data; const vals = c.data;
+          let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+          if (scale === 'log') { if (cMin <= 0) cMin = 0.1; if (cMax <= cMin) cMax = cMin * 10; }
+          const range = (cMax - cMin) || 1;
+          ctx.strokeStyle = state.colors[m] || '#ffffff'; ctx.lineWidth = s.lineWidth || 1.5; ctx.setLineDash(s.lineType === 'dashed' ? [5, 5] : []);
+
+          ctx.beginPath(); let started = false;
+          for (let i = 0; i < depths.length; i++) {
+            const dv = depths[i]; if (dv < state.rangeTop || dv > state.rangeBottom) continue;
+            let rawV = vals[i]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); 
+            if (isNaN(dv) || isNaN(v) || !isFinite(v) || (scale === 'log' && v <= 0)) { started = false; continue; }
+            const dPos = depthToPos(dv, isHorizontal ? w : h, state); let vPos;
+            if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 4) + 2; } 
+            else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 4) + 2; }
+            
+            let x, y; if(isHorizontal) { x = dPos; y = h - vPos; } else { x = vPos; y = dPos; }
+            if (Number.isFinite(x) && Number.isFinite(y)) { if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); } } else { started = false; }
+          }
+          ctx.stroke(); ctx.setLineDash([]); 
+        });
+
+        if(state.markers) {
+            state.markers.forEach(m => {
+              if (m.trackIndex !== undefined && mnems.includes(m.mnem) && m.val >= state.rangeTop && m.val <= state.rangeBottom) {
+                 const s = state.curveStyles[m.mnem] || {}; if (s.visible === false) return;
+                 const dPos = depthToPos(m.val, isHorizontal ? w : h, state); const c = curveByMnem(m.mnem, state);
+                 if (c) {
+                    const idx = findNearestIndex(m.val, state); let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0);
+                    if (!isNaN(v)) {
+                       const scale = state.curveScales[m.mnem] || 'lin';
+                       let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+                       if (scale === 'log') { if(cMin<=0) cMin=0.1; if(cMax<=cMin) cMax=cMin*10; }
+                       const range = (cMax - cMin) || 1; let vPos;
+                       if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 4) + 2; } 
+                       else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 4) + 2; }
+                       
+                       let x, y; if(isHorizontal) { x = dPos; y = h - vPos; } else { x = vPos; y = dPos; }
+                       
+                       ctx.fillStyle = m.color; ctx.beginPath(); ctx.arc(x, y, 5.5, 0, Math.PI * 2); ctx.fill();
+                       ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+
+                       ctx.font = '10px var(--sans)'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+                       const unit = s.customUnit || c.unit || '';
+                       const text = `${fmtValue(v)} ${unit}`.trim();
+                       const tW = ctx.measureText(text).width;
+                       
+                       let textX = x + 10; let textY = y;
+                       if (textX + tW + 10 > w) textX = x - tW - 10;
+                       
+                       ctx.fillStyle = 'rgba(15, 15, 15, 0.85)';
+                       ctx.fillRect(textX - 4, textY - 10, tW + 8, 20);
+                       ctx.strokeStyle = m.color; ctx.lineWidth = 1;
+                       ctx.strokeRect(textX - 4, textY - 10, tW + 8, 20);
+                       ctx.fillStyle = '#fff';
+                       ctx.fillText(text, textX, textY);
+                    }
+                 }
+              }
+            });
+        }
+      }
+
+      function generateSelectionStatsHtml(ti, domain, state) {
+          if (!state || !state.depth || state.selection.start == null || state.selection.end == null) return '';
+          let v1 = state.selection.start; let v2 = state.selection.end;
+          if(v1 > v2) { let t=v1; v1=v2; v2=t; }
+          let i1 = findNearestIndex(v1, state); let i2 = findNearestIndex(v2, state);
+          if(i1 > i2) { let t=i1; i1=i2; i2=t; }
+
+          let val1 = state.depth.data[i1]; let val2 = state.depth.data[i2];
+          let deltaIdx = Math.abs(val2 - val1);
+          let idxName = state.indexIsTime ? 'Tiempo' : 'Profundidad';
+          let deltaStr = state.indexIsTime ? formatTimeDelta(deltaIdx) : (deltaIdx.toFixed(2) + ' m');
+
+          let html = `
+          <div id="lasSelectionTooltipDrag" style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--line); padding-bottom:6px; margin-bottom:6px; cursor:grab; user-select:none;">
+              <b style="color:var(--accent); font-size:12px;">≡ Área Seleccionada (${idxName})</b>
+              <button onclick="document.getElementById('lasSelectionTooltip').style.display='none'; const sd = getState('depth'); if(sd) sd.selection=null; const st=getState('time'); if(st) st.selection=null; if(sd) updateCanvases('depth'); if(st) updateCanvases('time');" style="background:transparent; color:var(--text-dim); border:none; cursor:pointer; font-size:14px; padding:0;">✖</button>
+          </div>
+          <div style="font-size:11px; margin-bottom:10px; display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px;">
+              <div><span style="color:var(--text-dim);">Inicia:</span><br><b>${fullIndexLabel(val1, state)}</b></div>
+              <div><span style="color:var(--text-dim);">Finaliza:</span><br><b>${fullIndexLabel(val2, state)}</b></div>
+              <div><span style="color:var(--text-dim);">Delta (Δ):</span><br><b style="color:var(--good);">${deltaStr}</b></div>
+          </div>`;
+
+          const mnems = ti >= 0 ? (state.tracks[ti] || []) : [];
+          if(mnems.length > 0) {
+              html += `<table class="sel-table"><tr><th class="th-left">Curva</th><th>Inicia</th><th>Finaliza</th><th>Δ (|I-F|)</th><th>Min</th><th>Max</th><th>Δ (|M-M|)</th><th>AVG</th></tr>`;
+              mnems.forEach(m => {
+                  const c = curveByMnem(m, state); if(!c) return;
+                  const s = state.curveStyles[m] || {}; if(s.visible === false) return;
+
+                  const startV = c.data[i1] * (s.multiplier||1) + (s.offset||0);
+                  const endV = c.data[i2] * (s.multiplier||1) + (s.offset||0);
+                  const deltaIF = Math.abs(startV - endV);
+
+                  let min = Infinity, max = -Infinity, sum = 0, count = 0;
+                  for(let k=i1; k<=i2; k++) {
+                      let val = c.data[k];
+                      if(!isNaN(val)) { val = val * (s.multiplier||1) + (s.offset||0); if(val < min) min = val; if(val > max) max = val; sum += val; count++; }
+                  }
+                  if(count === 0) { min=NaN; max=NaN; }
+                  const avg = count > 0 ? sum/count : NaN;
+                  const deltaMM = Math.abs(max - min);
+                  const unit = s.customUnit || c.unit || '';
+
+                  html += `<tr>
+                      <td class="td-left" style="color:${state.colors[m]}; font-weight:bold;">${escapeHTML(m)} <span style="font-size:9px;font-weight:normal;color:var(--text-dim);">${escapeHTML(unit)}</span></td>
+                      <td>${fmtValue(startV)}</td><td>${fmtValue(endV)}</td><td style="color:var(--text);">${fmtValue(deltaIF)}</td>
+                      <td>${fmtValue(min)}</td><td>${fmtValue(max)}</td><td style="color:var(--accent);">${fmtValue(deltaMM)}</td>
+                      <td><b>${fmtValue(avg)}</b></td>
+                  </tr>`;
+              });
+              html += `</table>`;
+          } else if (ti === -1) {
+              html += `<div style="color:var(--text-dim); font-size:10.5px; text-align:center; padding:8px 0;">Selecciona dentro de una pista para ver estadísticas de curvas.</div>`;
+          }
+          return html;
+      }
+
+      // MANEJO DE ARRASTRE DEL TOOLTIP DE SELECCIÓN
+      document.addEventListener('mousedown', e => {
+          const dragHandle = e.target.closest('#lasSelectionTooltipDrag');
+          if(dragHandle) {
+              isDraggingTooltip = true;
+              const rect = selectionTooltipEl.getBoundingClientRect();
+              tOffsetX = e.clientX - rect.left;
+              tOffsetY = e.clientY - rect.top;
+              dragHandle.style.cursor = 'grabbing';
+          }
+      });
+      document.addEventListener('mousemove', e => {
+          if(!isDraggingTooltip) return;
+          let x = e.clientX - tOffsetX;
+          let y = e.clientY - tOffsetY;
+          selectionTooltipEl.style.left = x + 'px';
+          selectionTooltipEl.style.top = y + 'px';
+      });
+      document.addEventListener('mouseup', e => {
+          if(isDraggingTooltip) {
+              isDraggingTooltip = false;
+              const dragHandle = selectionTooltipEl.querySelector('#lasSelectionTooltipDrag');
+              if(dragHandle) dragHandle.style.cursor = 'grab';
+          }
+      });
+
+      // EVENTOS DE INTERACCIÓN EN CANVASES
+      function handleContextMenu(e, domain) {
+         e.preventDefault(); const state = getState(domain); if (!state || !state.depth || !hoverWrapRef[domain]) return;
+         if (e.target.closest('.las-track-header') || e.target.closest('.las-track-resizer')) return;
+
+         let clickedTrack = null, trackCanvasWrap = null;
+         for (const tw of trackWraps[domain]) { const twRect = tw.wrap.getBoundingClientRect(); if (e.clientX >= twRect.left && e.clientX <= twRect.right && e.clientY >= twRect.top && e.clientY <= twRect.bottom) { clickedTrack = tw; trackCanvasWrap = tw.wrap; break; } }
+         if (!clickedTrack || !clickedTrack.mnems.length) return;
+
+         const rect = trackCanvasWrap.getBoundingClientRect(); 
+         const size = isHorizontal ? rect.width : rect.height;
+         const offset = isHorizontal ? e.clientX - rect.left : e.clientY - rect.top;
+         const relPos = Math.max(0, Math.min(size, offset));
+         const span = state.rangeBottom - state.rangeTop; const val = state.rangeTop + (relPos / size) * span;
+         
+         const relValPos = isHorizontal ? e.clientY - rect.top : e.clientX - rect.left; 
+         const idx = findNearestIndex(val, state);
+         let closestMnem = null, minDist = Infinity, valSize = isHorizontal ? rect.height : rect.width;
+
+         clickedTrack.mnems.forEach(mnem => {
+             const c = curveByMnem(mnem, state); if(!c) return; const s = state.curveStyles[mnem] || {}; if(s.visible === false) return;
+             let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); if(isNaN(v)) return;
+
+             const scale = state.curveScales[mnem] || 'lin';
+             let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+             if(scale === 'log') { if(cMin<=0) cMin=0.1; if(cMax<=cMin) cMax=cMin*10; }
+             const range = (cMax - cMin) || 1; let x;
+             if(scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); x = t * (valSize - 4) + 2; } 
+             else { x = ((v - cMin) / range) * (valSize - 4) + 2; }
+             const dist = Math.abs(x - relValPos); if(dist < minDist) { minDist = dist; closestMnem = mnem; }
+         });
+
+         if(closestMnem) {
+             if(!state.markers) state.markers = [];
+             state.markers.push({ val: val, mnem: closestMnem, color: state.colors[closestMnem], trackIndex: clickedTrack.ti }); updateCanvases(domain);
+         }
+      }
+
+      function handlePointerDown(e, domain) {
+         if(e.button !== 0) return; const state = getState(domain);
+         if(e.target.closest('.las-track-header') || e.target.closest('.las-track-resizer') || e.target.closest('#lasSelectionTooltip')) return;
+         if(!state || !state.depth || !hoverWrapRef[domain]) return;
+
+         let targetIndex = -1;
+         for (const tw of trackWraps[domain]) { const twRect = tw.wrap.getBoundingClientRect(); if (e.clientX >= twRect.left && e.clientX <= twRect.right && e.clientY >= twRect.top && e.clientY <= twRect.bottom) { targetIndex = tw.ti; break; } }
+         
+         const rect = hoverWrapRef[domain].getBoundingClientRect();
+         const size = isHorizontal ? rect.width : rect.height;
+         const offset = isHorizontal ? e.clientX - rect.left : e.clientY - rect.top;
+         const relPos = Math.max(0, Math.min(size, offset));
+         const span = state.rangeBottom - state.rangeTop;
+         const val = state.rangeTop + (relPos / size) * span;
+
+         isSelectingArea = true;
+         state.selection = { trackIndex: targetIndex, start: val, end: val, domain: domain };
+         selectionTooltipEl.style.display = 'none';
+      }
+
+      function handlePointerMove(e, domain) {
+         const state = getState(domain);
+         if (!state || !state.depth || !hoverWrapRef[domain] || isDraggingTooltip) return; 
+         
+         const tracksWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+         const crosshairEl = domain === 'depth' ? el('lasCrosshairDepth') : el('lasCrosshairTime');
+         
+         const twRect = tracksWrap.getBoundingClientRect();
+         if (e.clientY < twRect.top || e.clientY > twRect.bottom || e.clientX < twRect.left || e.clientX > twRect.right) { 
+             crosshairEl.style.display = 'none'; tooltipEl.style.display = 'none'; return; 
+         }
+         
+         const rect = hoverWrapRef[domain].getBoundingClientRect();
+         
+         const size = isHorizontal ? rect.width : rect.height;
+         const offset = isHorizontal ? e.clientX - rect.left : e.clientY - rect.top;
+         const relPos = Math.max(0, Math.min(size, offset)); 
+         const span = state.rangeBottom - state.rangeTop;
+         const val = state.rangeTop + (relPos / size) * span; 
+         const idx = findNearestIndex(val, state); 
+
+         if(isSelectingArea && state.selection && state.selection.domain === domain) {
+            state.selection.end = val;
+            updateCanvases(domain);
+            tooltipEl.style.display = 'none'; 
+            return;
+         }
+
+         updateBoxValues(idx, domain);
+         
+         const mainRect = tracksWrap.getBoundingClientRect();
+         if(isHorizontal) {
+             crosshairEl.style.left = (rect.left - mainRect.left + tracksWrap.scrollLeft + relPos) + 'px'; 
+             crosshairEl.style.top = '0px';
+             crosshairEl.style.width = '1px';
+             crosshairEl.style.height = Math.max(tracksWrap.scrollHeight, tracksWrap.clientHeight) + 'px';
+         } else {
+             crosshairEl.style.top = (rect.top - mainRect.top + tracksWrap.scrollTop + relPos) + 'px'; 
+             crosshairEl.style.left = '0px';
+             crosshairEl.style.height = '1px';
+             crosshairEl.style.width = Math.max(tracksWrap.scrollWidth, tracksWrap.clientWidth) + 'px';
+         }
+         crosshairEl.style.display = 'block'; 
+
+         let hovered = null; for (const tw of trackWraps[domain]) { const twRect = tw.wrap.getBoundingClientRect(); if (e.clientX >= twRect.left && e.clientX <= twRect.right && e.clientY >= twRect.top && e.clientY <= twRect.bottom) { hovered = tw; break; } }
+         if (!hovered || !hovered.mnems.length || state.selection) { tooltipEl.style.display = 'none'; return; }
+
+         let html = `<div style="font-weight:bold; margin-bottom:6px; color:var(--text); border-bottom:1px solid var(--line); padding-bottom:4px;">${fullIndexLabel(state.depth.data[idx], state)}</div>`;
+         hovered.mnems.forEach(m => {
+           const c = curveByMnem(m, state); if (!c) return;
+           const s = state.curveStyles[m] || {}; if (s.visible === false) return;
+           let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); let unit = s.customUnit || c.unit;
+           html += `<div style="display:flex; justify-content:space-between; gap:16px; margin-bottom:3px;"><span style="display:flex; align-items:center; gap:6px;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${state.colors[m]}"></span><span style="font-family:var(--sans); font-weight:600;">${escapeHTML(m)}</span></span><span style="font-family:var(--mono);">${fmtValue(v)}${unit ? ' <span style="color:var(--text-dim);font-size:9px;">' + escapeHTML(unit) + '</span>' : ''}</span></div>`;
+         });
+         
+         tooltipEl.innerHTML = html;
+         tooltipEl.style.display = 'block'; 
+
+         // Calculando la posición con position: fixed para que siga al cursor a 15px de distancia
+         let left = e.clientX + 15; 
+         let top = e.clientY + 15;
+         
+         // Limitar al tamaño de la pantalla
+         if (left + tooltipEl.offsetWidth > window.innerWidth) left = e.clientX - tooltipEl.offsetWidth - 15;
+         if (top + tooltipEl.offsetHeight > window.innerHeight) top = e.clientY - tooltipEl.offsetHeight - 15;
+
+         tooltipEl.style.left = Math.max(4, left) + 'px'; 
+         tooltipEl.style.top = Math.max(4, top) + 'px'; 
+      }
+
+      function handlePointerUp(e, domain) {
+         if(!isSelectingArea) return;
+         isSelectingArea = false; const state = getState(domain);
+         if(!state) return;
+         
+         const span = state.rangeBottom - state.rangeTop;
+         if(state.selection && state.selection.domain === domain && Math.abs(state.selection.end - state.selection.start) > (span * 0.002)) {
+             selectionTooltipEl.innerHTML = generateSelectionStatsHtml(state.selection.trackIndex, domain, state);
+             selectionTooltipEl.style.display = 'block';
+
+             let left = e.clientX + 20; 
+             let top = e.clientY - 20;
+             if(left + selectionTooltipEl.offsetWidth > window.innerWidth) left = e.clientX - selectionTooltipEl.offsetWidth - 20;
+             if(top + selectionTooltipEl.offsetHeight > window.innerHeight) top = e.clientY - selectionTooltipEl.offsetHeight - 20;
+             
+             selectionTooltipEl.style.left = Math.max(10, left) + 'px';
+             selectionTooltipEl.style.top = Math.max(10, top) + 'px';
+         } else {
+             state.selection = null;
+         }
+         updateCanvases(domain);
+      }
+
+      function handleMouseLeave(domain) {
+         const crosshairEl = domain === 'depth' ? el('lasCrosshairDepth') : el('lasCrosshairTime');
+         crosshairEl.style.display = 'none'; tooltipEl.style.display = 'none'; 
+         if(isSelectingArea) isSelectingArea = false; 
+         const state = getState(domain);
+         if (state && state.depth) updateBoxValues(state.depth.data.length - 1, domain); 
+      }
+
+      function handleWheel(e, domain) {
+         const state = getState(domain);
+         if (!state || !state.depth || !hoverWrapRef[domain]) return; e.preventDefault(); const span = state.rangeBottom - state.rangeTop;
+         if (e.ctrlKey || e.metaKey) {
+           const rect = hoverWrapRef[domain].getBoundingClientRect(); 
+           const size = isHorizontal ? rect.width : rect.height;
+           const offset = isHorizontal ? e.clientX - rect.left : e.clientY - rect.top;
+           const relPos = Math.max(0, Math.min(size, offset));
+           
+           const val = state.rangeTop + (span > 0 ? (relPos / size) * span : 0);
+           const factor = e.deltaY > 0 ? 1.15 : (1 / 1.15); const fullSpan = state.fullMax - state.fullMin; 
+           
+           const minSpan = state.indexIsTime ? 100 : 0.0001;
+           let newSpan = Math.max(minSpan, Math.min(fullSpan, span * factor));
+           
+           const ratio = span > 0 ? (val - state.rangeTop) / span : 0.5; let newTop = val - ratio * newSpan; let newBottom = newTop + newSpan;
+           if (newTop < state.fullMin) { newTop = state.fullMin; newBottom = newTop + newSpan; }
+           if (newBottom > state.fullMax) { newBottom = state.fullMax; newTop = newBottom - newSpan; }
+           state.rangeTop = newTop; state.rangeBottom = newBottom;
+         } else {
+           const delta = (e.deltaY > 0 ? 1 : -1) * (span * 0.05); let newTop = state.rangeTop + delta; let newBottom = state.rangeBottom + delta;
+           if (newTop < state.fullMin) { newTop = state.fullMin; newBottom = newTop + span; } if (newBottom > state.fullMax) { newBottom = state.fullMax; newTop = newBottom - span; }
+           state.rangeTop = newTop; state.rangeBottom = newBottom;
+         }
+         
+         const tInput = domain === 'depth' ? el('lasTopInputDepth') : el('lasTopInputTime');
+         const bInput = domain === 'depth' ? el('lasBottomInputDepth') : el('lasBottomInputTime');
+         if(tInput) tInput.value = indexInputValue(state.rangeTop, state); 
+         if(bInput) bInput.value = indexInputValue(state.rangeBottom, state);
+         updateCanvases(domain); 
+      }
+
+      el('lasInnerDepth').addEventListener('contextmenu', e => handleContextMenu(e, 'depth'));
+      el('lasInnerDepth').addEventListener('pointerdown', e => handlePointerDown(e, 'depth'));
+      el('lasInnerDepth').addEventListener('pointermove', e => handlePointerMove(e, 'depth'));
+      el('lasInnerDepth').addEventListener('pointerup', e => handlePointerUp(e, 'depth'));
+      el('lasInnerDepth').addEventListener('mouseleave', () => handleMouseLeave('depth'));
+      el('lasInnerDepth').addEventListener('wheel', e => handleWheel(e, 'depth'), { passive: false });
+
+      el('lasInnerTime').addEventListener('contextmenu', e => handleContextMenu(e, 'time'));
+      el('lasInnerTime').addEventListener('pointerdown', e => handlePointerDown(e, 'time'));
+      el('lasInnerTime').addEventListener('pointermove', e => handlePointerMove(e, 'time'));
+      el('lasInnerTime').addEventListener('pointerup', e => handlePointerUp(e, 'time'));
+      el('lasInnerTime').addEventListener('mouseleave', () => handleMouseLeave('time'));
+      el('lasInnerTime').addEventListener('wheel', e => handleWheel(e, 'time'), { passive: false });
+
+
+      // EVENTOS DE BOTONES INFERIORES DE RANGO
+      const applyRange = (domain) => {
+          const state = getState(domain); if(!state || !state.depth) return;
+          const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
+          const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
+          const t = parseIndexInputValue(tInput.value, state), b = parseIndexInputValue(bInput.value, state); 
+          if (!isNaN(t) && !isNaN(b) && t < b) { state.rangeTop = t; state.rangeBottom = b; updateCanvases(domain); }
+      };
+      const resetRange = (domain) => {
+          const state = getState(domain); if(!state || !state.depth) return;
+          state.rangeTop = state.fullMin; state.rangeBottom = state.fullMax; 
+          const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
+          const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
+          tInput.value = indexInputValue(state.rangeTop, state); bInput.value = indexInputValue(state.rangeBottom, state); updateCanvases(domain);
+      };
+      const scrollBottom = (domain) => {
+          const state = getState(domain); if(!state || !state.depth) return;
+          const span = state.rangeBottom - state.rangeTop; state.rangeBottom = state.fullMax; state.rangeTop = Math.max(state.fullMin, state.fullMax - span); 
+          const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
+          const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
+          tInput.value = indexInputValue(state.rangeTop, state); bInput.value = indexInputValue(state.rangeBottom, state); updateCanvases(domain);
+      };
+
+      if(el('lasApplyRangeDepth')) el('lasApplyRangeDepth').addEventListener('click', () => applyRange('depth'));
+      if(el('lasResetRangeDepth')) el('lasResetRangeDepth').addEventListener('click', () => resetRange('depth'));
+      if(el('lasScrollBottomDepth')) el('lasScrollBottomDepth').addEventListener('click', () => scrollBottom('depth'));
+      
+      if(el('lasApplyRangeTime')) el('lasApplyRangeTime').addEventListener('click', () => applyRange('time'));
+      if(el('lasResetRangeTime')) el('lasResetRangeTime').addEventListener('click', () => resetRange('time'));
+      if(el('lasScrollBottomTime')) el('lasScrollBottomTime').addEventListener('click', () => scrollBottom('time'));
+
+      if(el('lasClearMarkers')) el('lasClearMarkers').addEventListener('click', () => { 
+          if(stateDepth) { stateDepth.markers = []; stateDepth.selection = null; updateCanvases('depth'); } 
+          if(stateTime) { stateTime.markers = []; stateTime.selection = null; updateCanvases('time'); } 
+          selectionTooltipEl.style.display = 'none'; 
+      });
+      if(el('lasAddTrack')) el('lasAddTrack').addEventListener('click', () => { 
+          ['depth', 'time'].forEach(d => {
+              const state = getState(d);
+              if (!state || !state.depth || state.tracks.length >= 8) return; 
+              state.tracks.push([]); state.trackWidths.push(240); renderTracks(d);
+          });
+          renderCurveList(); 
+      });
+
+    })();
+  </script>
+</body>
+</html>
