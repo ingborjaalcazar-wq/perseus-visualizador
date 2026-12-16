@@ -28,12 +28,14 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  // El visor carga la librería SheetJS (xlsx) desde cdnjs; por eso el CSP
-  // permite scripts de cdnjs además de los propios e inline. Nada más
-  // sale del origen: los archivos .las/.xlsx se procesan en el navegador.
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+  // SheetJS (xlsx) 0.20.3 se sirve desde el propio servidor
+  // (/vendor/xlsx-0.20.3.full.min.js, solo con sesión): ningún script sale
+  // del origen. Los archivos .las/.xlsx se procesan en el navegador.
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline'; connect-src 'self'"
+    "default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
   );
   next();
 });
@@ -92,14 +94,32 @@ app.use('/api', routes);
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+// Páginas con sesión: nunca se guardan en caché del navegador ni de
+// intermediarios (evita ver el visor/panel con el botón Atrás tras salir).
+function noStore(res) {
+  res.setHeader('Cache-Control', 'no-store');
+}
+
 // El visor solo con sesión iniciada; sin login, a la pantalla de acceso.
 app.get('/viewer', (req, res) => {
+  noStore(res);
   if (!req.user) return res.redirect('/');
   res.sendFile(path.join(__dirname, 'public', 'viewer.html'));
 });
 
+// SheetJS local, solo con sesión (lo carga el visor ya autenticado).
+// El nombre lleva la versión: se puede cachear en privado sin riesgo de
+// servir una versión vieja tras actualizar la librería.
+app.get('/vendor/xlsx-0.20.3.full.min.js', (req, res) => {
+  if (!req.user) return res.redirect('/');
+  res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+  res.type('application/javascript');
+  res.sendFile(path.join(__dirname, 'public', 'vendor', 'xlsx-0.20.3.full.min.js'));
+});
+
 // Pantalla de acceso (login / configuración inicial / administración).
 app.get('/', (req, res) => {
+  noStore(res);
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 

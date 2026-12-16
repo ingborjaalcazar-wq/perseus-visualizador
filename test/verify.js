@@ -17,6 +17,9 @@
  *  - logout destruye la sesión; la cookie vieja ya no abre /viewer
  *  - límite de intentos: 5 logins fallidos y el 6º -> 429 (segundo servidor)
  *  - cookie malformada no tumba el servidor
+ *  - Fase 1/2: cabeceras HSTS/Permissions-Policy/CSP sin cdnjs, no-store
+ *    en / y /viewer, SheetJS local solo con sesión, /api/status expone
+ *    solo la expiración de la sesión propia, /setup sin SETUP_TOKEN -> 403
  */
 'use strict';
 
@@ -34,6 +37,10 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'perseus-test-'));
 const DB_PATH = path.join(TMP, 'perseus.db');
 const TMP2 = fs.mkdtempSync(path.join(os.tmpdir(), 'perseus-test2-'));
 const DB_PATH2 = path.join(TMP2, 'perseus.db');
+const PORT3 = 3203;
+const BASE3 = `http://127.0.0.1:${PORT3}`;
+const TMP3 = fs.mkdtempSync(path.join(os.tmpdir(), 'perseus-test3-'));
+const DB_PATH3 = path.join(TMP3, 'perseus.db');
 const SETUP_TOKEN = 'token-de-prueba-123';
 
 let failures = 0;
@@ -74,10 +81,12 @@ function sessionCookie(res) {
   return m ? m[1] : null;
 }
 
-function startServer(port, dbPath) {
+function startServer(port, dbPath, extraEnv) {
+  const env = { ...process.env, PORT: String(port), DB_PATH: dbPath, SETUP_TOKEN, ...(extraEnv || {}) };
+  if (extraEnv && extraEnv.SETUP_TOKEN === null) delete env.SETUP_TOKEN;
   const child = spawn('node', ['server.js'], {
     cwd: path.join(__dirname, '..'),
-    env: { ...process.env, PORT: String(port), DB_PATH: dbPath, SETUP_TOKEN },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', (d) => process.stdout.write(`[srv${port}] ${d}`));
@@ -99,9 +108,11 @@ async function waitReady(base, tries = 50) {
 async function main() {
   const srv1 = startServer(PORT, DB_PATH);
   const srv2 = startServer(PORT2, DB_PATH2);
+  const srv3 = startServer(PORT3, DB_PATH3, { SETUP_TOKEN: null });
   try {
     check('servidor 1 listo', await waitReady(BASE));
     check('servidor 2 listo', await waitReady(BASE2));
+    check('servidor 3 listo (sin SETUP_TOKEN)', await waitReady(BASE3));
 
     console.log('\n-- Salud y estado inicial --');
     let r = await req(BASE, 'GET', '/api/health');
@@ -109,6 +120,13 @@ async function main() {
     r = await req(BASE, 'GET', '/api/status');
     check('GET /api/status -> setupNeeded true, loggedIn false',
       r.status === 200 && r.json.setupNeeded === true && r.json.loggedIn === false);
+    check('/api/status sin sesión -> sessionExpiresAt null',
+      r.json.sessionExpiresAt === null);
+    check('cabeceras de seguridad en /api/status',
+      String(r.headers['strict-transport-security'] || '').includes('max-age=')
+      && String(r.headers['permissions-policy'] || '').includes('camera=()')
+      && String(r.headers['content-security-policy'] || '').includes("script-src 'self'")
+      && !String(r.headers['content-security-policy'] || '').includes('cdnjs'));
     r = await req(BASE, 'GET', '/api/status', null, 'perseus_session=%E0%A4%A');
     check('cookie malformada no tumba el servidor', r.status === 200);
 
@@ -117,6 +135,11 @@ async function main() {
     check('GET /viewer sin sesión -> 302 a /', r.status === 302 && r.headers.location === '/');
     r = await req(BASE, 'GET', '/');
     check('GET / sirve la pantalla de acceso', r.status === 200 && r.raw.includes('id="login-form"') && r.raw.includes('PERSEUS'));
+    check('GET / -> Cache-Control no-store', String(r.headers['cache-control'] || '').includes('no-store'));
+    check('login trae estado despertando y modal de restablecer',
+      r.raw.includes('Despertando el servidor') && r.raw.includes('id="reset-overlay"') && !r.raw.includes('prompt('));
+    r = await req(BASE, 'GET', '/vendor/xlsx-0.20.3.full.min.js');
+    check('SheetJS local sin sesión -> 302 a /', r.status === 302 && r.headers.location === '/');
 
     console.log('\n-- Configuración inicial (/setup) --');
     r = await req(BASE, 'POST', '/api/setup', { username: 'admin', displayName: 'Valentín', password: 'admin1234', setupToken: 'token-malo' });
@@ -133,11 +156,21 @@ async function main() {
 
     console.log('\n-- Visor con sesión --');
     r = await req(BASE, 'GET', '/viewer', null, adminCookie);
-    check('GET /viewer con sesión -> 200 con el visor',
-      r.status === 200 && r.raw.includes('Perseus - Análisis de Parámetros Operativos') && r.raw.includes('cdnjs.cloudflare.com'));
+    check('GET /viewer con sesión -> 200 con el visor y SheetJS local',
+      r.status === 200 && r.raw.includes('Perseus - Análisis de Parámetros Operativos')
+      && r.raw.includes('/vendor/xlsx-0.20.3.full.min.js') && !r.raw.includes('cdnjs'));
+    check('GET /viewer -> Cache-Control no-store', String(r.headers['cache-control'] || '').includes('no-store'));
+    check('visor trae usuario, cerrar sesión y exportar/importar plantillas',
+      r.raw.includes('id="lasLogoutBtn"') && r.raw.includes('id="lasUserName"')
+      && r.raw.includes('lasExportTemplateBtn') && r.raw.includes('lasImportTemplateInput'));
+    r = await req(BASE, 'GET', '/vendor/xlsx-0.20.3.full.min.js', null, adminCookie);
+    check('SheetJS local con sesión -> 200 JavaScript',
+      r.status === 200 && String(r.headers['content-type'] || '').includes('javascript') && r.raw.length > 500000);
     r = await req(BASE, 'GET', '/api/status', null, adminCookie);
     check('GET /api/status con sesión -> loggedIn true, admin',
       r.status === 200 && r.json.loggedIn === true && r.json.user.role === 'admin');
+    check('/api/status con sesión -> sessionExpiresAt futura (ISO)',
+      typeof r.json.sessionExpiresAt === 'string' && new Date(r.json.sessionExpiresAt).getTime() > Date.now());
 
     console.log('\n-- Login: errores genéricos y éxito --');
     r = await req(BASE, 'POST', '/api/auth/login', { username: 'admin', password: 'incorrecta1' });
@@ -241,14 +274,23 @@ async function main() {
     check('el bloqueo por fuerza bruta se activó', blocked);
     r = await req(BASE2, 'POST', '/api/auth/login', { username: 'admin', password: 'admin1234' });
     check('con la IP bloqueada, hasta el login correcto da 429', r.status === 429);
+
+    console.log('\n-- Setup sin SETUP_TOKEN (servidor 3) --');
+    r = await req(BASE3, 'GET', '/api/status');
+    check('servidor 3 sin cuentas -> setupNeeded true', r.status === 200 && r.json.setupNeeded === true);
+    r = await req(BASE3, 'POST', '/api/setup', { username: 'admin', displayName: 'Admin', password: 'admin1234', setupToken: 'lo-que-sea' });
+    check('/setup sin SETUP_TOKEN en el entorno -> 403 desactivado',
+      r.status === 403 && String(r.json.error || '').includes('desactivada'));
   } finally {
     srv1.kill();
     srv2.kill();
+    srv3.kill();
   }
 
   console.log(`\n${failures === 0 ? 'TODO VERDE' : failures + ' FALLOS'} (${failures} fallos)`);
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) { /* limpieza best-effort */ }
   try { fs.rmSync(TMP2, { recursive: true, force: true }); } catch (_) { /* limpieza best-effort */ }
+  try { fs.rmSync(TMP3, { recursive: true, force: true }); } catch (_) { /* limpieza best-effort */ }
   process.exit(failures ? 1 : 0);
 }
 

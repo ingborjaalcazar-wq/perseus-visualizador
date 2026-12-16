@@ -100,13 +100,17 @@ async function destroyAllSessionsForUser(userId, store = db) {
 /** Middleware: carga req.user si hay sesión válida. No exige login. */
 async function loadUser(req, res, next) {
   req.user = null;
+  req.sessionExpiresAt = null;
   const token = req.cookies && req.cookies[COOKIE_NAME];
   if (token) {
     const row = await db.get(
-      'SELECT s.user_id, u.* FROM perseus_sessions s JOIN perseus_users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1',
+      'SELECT s.user_id, s.expires_at AS session_expires_at, u.* FROM perseus_sessions s JOIN perseus_users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1',
       [hashToken(token), nowISO()]
     );
     if (row) {
+      // Solo la expiración de ESTA sesión, para avisar en el visor antes
+      // de que expire. No expone datos de otros usuarios ni de sesiones.
+      req.sessionExpiresAt = row.session_expires_at;
       req.user = {
         id: row.user_id,
         username: row.username,

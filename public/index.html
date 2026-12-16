@@ -4,6 +4,12 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Perseus — Acceso</title>
+<script>
+  // Tema guardado en el visor (perseus_theme): el acceso lo respeta si existe.
+  try {
+    if (localStorage.getItem('perseus_theme') === 'light') document.documentElement.dataset.theme = 'light';
+  } catch (_) { /* localStorage no disponible: tema oscuro por defecto */ }
+</script>
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; min-height: 100%; background: #0a0a0a; color: #e9e9ec;
@@ -35,12 +41,35 @@
   .badge.off { background: #3a1518; color: #ff8589; }
   .mini { font-size: 13px; padding: 5px 10px; margin: 0 4px 0 0; }
   .hidden { display: none; }
+  .waking { text-align: center; color: #9a9aa2; font-size: 15px; padding: 32px 24px; }
+  .waking .dot { color: #c9822c; font-weight: 700; }
+  .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: flex;
+    align-items: center; justify-content: center; z-index: 1000; padding: 20px; }
+  .modal { background: #141416; border: 1px solid #2a2a2e; border-radius: 10px;
+    padding: 24px; width: 420px; max-width: 100%; }
+  .modal h2 { margin: 0 0 8px; font-size: 18px; }
+  .show-pass { display: flex; align-items: center; gap: 8px; font-size: 13px;
+    color: #b9b9c0; margin-top: 10px; cursor: pointer; }
+  html[data-theme="light"] body { background: #eef0f4; color: #171a21; }
+  html[data-theme="light"] .card, html[data-theme="light"] .modal { background: #fff; border-color: #dde1e9; }
+  html[data-theme="light"] .card h2, html[data-theme="light"] .modal h2 { color: #171a21; }
+  html[data-theme="light"] label, html[data-theme="light"] .show-pass { color: #4b5563; }
+  html[data-theme="light"] input[type=text], html[data-theme="light"] input[type=password] {
+    background: #fff; border-color: #c9ced9; color: #171a21; }
+  html[data-theme="light"] th, html[data-theme="light"] td { border-bottom-color: #dde1e9; }
+  html[data-theme="light"] .badge { background: #eef0f4; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>PERSEUS</h1>
   <p class="sub">Análisis de Parámetros Operativos</p>
+
+  <!-- Estado inicial mientras responde el servidor (Render Free puede dormir) -->
+  <section id="waking-card" class="card waking" aria-live="polite">
+    <span class="dot">●</span> Despertando el servidor…
+    <p class="hint">Si el servidor estaba dormido, esto puede tardar unos segundos.</p>
+  </section>
 
   <!-- Configuración inicial: primera cuenta (admin) -->
   <section id="setup-card" class="card hidden">
@@ -77,6 +106,7 @@
   <!-- Panel tras iniciar sesión -->
   <section id="app-card" class="card hidden">
     <h2 id="welcome"></h2>
+    <p class="hint">Mi cuenta</p>
     <div class="row">
       <button id="open-viewer" type="button">Abrir visor</button>
       <button id="logout-btn" type="button" class="secondary">Cerrar sesión</button>
@@ -98,7 +128,7 @@
 
   <!-- Administración de usuarios (solo admin) -->
   <section id="admin-card" class="card hidden">
-    <h2>Usuarios</h2>
+    <h2>Administración de usuarios</h2>
     <form id="create-form">
       <label for="cu-user">Usuario</label>
       <input id="cu-user" type="text" autocomplete="off" required minlength="3">
@@ -115,6 +145,27 @@
     </table>
     <div id="admin-msg" class="msg"></div>
   </section>
+</div>
+
+<!-- Modal propio para restablecer contraseña (sin prompt: la contraseña
+     no se muestra en texto visible salvo que el admin pida verla) -->
+<div id="reset-overlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="reset-title">
+  <div class="modal">
+    <h2 id="reset-title">Restablecer contraseña</h2>
+    <p class="hint" id="reset-who"></p>
+    <form id="reset-form">
+      <label for="rp-new">Contraseña nueva (mínimo 8 caracteres)</label>
+      <input id="rp-new" type="password" autocomplete="new-password" required minlength="8">
+      <label for="rp-confirm">Confirmar contraseña nueva</label>
+      <input id="rp-confirm" type="password" autocomplete="new-password" required minlength="8">
+      <label class="show-pass"><input id="rp-show" type="checkbox"> Mostrar contraseña</label>
+      <div class="row">
+        <button type="submit" id="rp-submit">Restablecer</button>
+        <button type="button" id="rp-cancel" class="secondary">Cancelar</button>
+      </div>
+      <div id="reset-msg" class="msg"></div>
+    </form>
+  </div>
 </div>
 
 <script>
@@ -141,6 +192,7 @@ async function api(path, method, body) {
 }
 
 function render(status) {
+  $('waking-card').classList.add('hidden');
   $('setup-card').classList.toggle('hidden', !status.setupNeeded);
   $('login-card').classList.toggle('hidden', status.setupNeeded || status.loggedIn);
   $('app-card').classList.toggle('hidden', !status.loggedIn);
@@ -156,6 +208,7 @@ async function refresh() {
   try {
     render(await api('/api/status'));
   } catch (e) {
+    $('waking-card').classList.add('hidden');
     showMsg($('login-msg'), 'No se pudo contactar al servidor: ' + e.message);
     $('login-card').classList.remove('hidden');
   }
@@ -179,14 +232,7 @@ async function loadUsers() {
       if (u.role !== 'admin' && !isMe) {
         const reset = document.createElement('button');
         reset.type = 'button'; reset.className = 'mini secondary'; reset.textContent = 'Restablecer contraseña';
-        reset.onclick = async () => {
-          const pw = prompt('Contraseña nueva para ' + u.username + ' (mínimo 8 caracteres):');
-          if (pw === null) return;
-          try {
-            await api('/api/admin/users/' + u.id + '/reset-password', 'POST', { password: pw });
-            showMsg($('admin-msg'), 'Contraseña de ' + u.username + ' restablecida.', true);
-          } catch (e) { showMsg($('admin-msg'), e.message); }
-        };
+        reset.onclick = () => openResetModal(u);
         td.appendChild(reset);
       }
       if (!isMe) {
@@ -194,6 +240,7 @@ async function loadUsers() {
         tog.type = 'button'; tog.className = 'mini ' + (u.active ? 'danger' : 'secondary');
         tog.textContent = u.active ? 'Desactivar' : 'Reactivar';
         tog.onclick = async () => {
+          if (u.active && !confirm('¿Desactivar a ' + u.username + '? Se cerrarán sus sesiones y no podrá entrar hasta reactivarlo.')) return;
           try {
             await api('/api/admin/users/' + u.id + (u.active ? '/deactivate' : '/activate'), 'POST');
             showMsg($('admin-msg'), 'Usuario ' + u.username + (u.active ? ' desactivado.' : ' reactivado.'), true);
@@ -209,6 +256,51 @@ async function loadUsers() {
   }
 }
 
+let resetTarget = null;
+function openResetModal(u) {
+  resetTarget = u;
+  $('reset-who').textContent = 'Usuario: ' + u.username + '. Al restablecer se cerrarán todas sus sesiones.';
+  $('reset-form').reset();
+  $('rp-new').type = 'password';
+  $('rp-confirm').type = 'password';
+  showMsg($('reset-msg'), '');
+  $('reset-overlay').classList.remove('hidden');
+  $('rp-new').focus();
+}
+function closeResetModal() {
+  resetTarget = null;
+  $('reset-overlay').classList.add('hidden');
+  $('reset-form').reset();
+}
+$('rp-cancel').addEventListener('click', closeResetModal);
+$('reset-overlay').addEventListener('click', (ev) => { if (ev.target === $('reset-overlay')) closeResetModal(); });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !$('reset-overlay').classList.contains('hidden')) closeResetModal();
+});
+$('rp-show').addEventListener('change', (ev) => {
+  const t = ev.target.checked ? 'text' : 'password';
+  $('rp-new').type = t;
+  $('rp-confirm').type = t;
+});
+$('reset-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (!resetTarget) return;
+  if ($('rp-new').value !== $('rp-confirm').value) {
+    showMsg($('reset-msg'), 'La contraseña nueva y su confirmación no coinciden.');
+    return;
+  }
+  const btn = $('rp-submit');
+  btn.disabled = true;
+  btn.textContent = 'Restableciendo…';
+  try {
+    await api('/api/admin/users/' + resetTarget.id + '/reset-password', 'POST', { password: $('rp-new').value });
+    showMsg($('admin-msg'), 'Contraseña de ' + resetTarget.username + ' restablecida.', true);
+    closeResetModal();
+  } catch (e) { showMsg($('reset-msg'), e.message); }
+  btn.disabled = false;
+  btn.textContent = 'Restablecer';
+});
+
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -219,6 +311,7 @@ $('setup-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const btn = ev.target.querySelector('button');
   btn.disabled = true;
+  btn.textContent = 'Creando…';
   try {
     const data = await api('/api/setup', 'POST', {
       username: $('su-user').value.trim(),
@@ -227,23 +320,30 @@ $('setup-form').addEventListener('submit', async (ev) => {
       setupToken: $('su-token').value,
     });
     showMsg($('setup-msg'), 'Administrador creado. Bienvenido.', true);
-    render({ setupNeeded: false, loggedIn: true, user: data.user });
+    location.href = '/viewer';
+    return;
   } catch (e) { showMsg($('setup-msg'), e.message); }
   btn.disabled = false;
+  btn.textContent = 'Crear administrador y entrar';
 });
 
 $('login-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const btn = ev.target.querySelector('button');
   btn.disabled = true;
+  btn.textContent = 'Entrando…';
   try {
-    const data = await api('/api/auth/login', 'POST', {
+    await api('/api/auth/login', 'POST', {
       username: $('li-user').value.trim(),
       password: $('li-pass').value,
     });
-    render({ setupNeeded: false, loggedIn: true, user: data.user });
+    // Directo al visor; Mi cuenta / Administración quedan en / y en la
+    // barra del visor.
+    location.href = '/viewer';
+    return;
   } catch (e) { showMsg($('login-msg'), e.message); }
   btn.disabled = false;
+  btn.textContent = 'Entrar';
 });
 
 $('change-form').addEventListener('submit', async (ev) => {

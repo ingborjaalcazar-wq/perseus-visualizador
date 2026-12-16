@@ -41,10 +41,14 @@ function tokensEqual(a, b) {
 
 router.get('/status', asyncHandler(async (req, res) => {
   const count = await db.get('SELECT COUNT(*) AS n FROM perseus_users');
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     setupNeeded: Number(count.n) === 0,
     loggedIn: Boolean(req.user),
     user: auth.publicUser(req.user),
+    // Expiración de la sesión propia (null sin sesión): el visor avisa
+    // 30 min antes de que expire sin perder el trabajo cargado.
+    sessionExpiresAt: req.user ? (req.sessionExpiresAt || null) : null,
   });
 }));
 

@@ -7,11 +7,10 @@ de acceso; el visor no se sirve hasta entrar.
 
 ## Qué es
 
-- `public/viewer.html`: el visor original (`medusa.html`, sin cambios en su
-  comportamiento): pantalla de pistas, plantillas y carga de archivos
-  `.las` y `.xlsx`. Todo corre en el navegador del usuario; no hay
-  servidor de datos. La única dependencia externa es la librería SheetJS
-  (xlsx) desde CDN.
+- `public/viewer.html`: el visor (pantalla de pistas, plantillas y carga de
+  archivos `.las` y `.xlsx`). Todo corre en el navegador del usuario; no
+  hay servidor de datos. SheetJS (xlsx) 0.20.3 se sirve local desde
+  `public/vendor/`, solo con sesión; ningún script sale del origen.
 - `server.js` + `src/`: servidor Node/Express con autenticación (mismo
   patrón de seguridad que el sistema de apuestas).
 - `public/index.html`: pantalla de acceso (login, configuración inicial y
@@ -34,7 +33,8 @@ de acceso; el visor no se sirve hasta entrar.
   cierra las demás sesiones. El administrador puede restablecer la
   contraseña de un usuario (no la de otro admin) y desactivar/reactivar
   cuentas; al desactivar se cierran sus sesiones.
-- Cabeceras de seguridad (CSP, X-Frame-Options, nosniff), rechazo de
+- Cabeceras de seguridad (CSP sin CDN, HSTS, Permissions-Policy,
+  X-Frame-Options, nosniff, `no-store` en páginas con sesión), rechazo de
   cuerpos Brotli y comprobación de Origin/Referer en mutaciones de la API.
 
 ## Cómo correrlo en local

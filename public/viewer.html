@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perseus - Análisis de Parámetros Operativos</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script src="/vendor/xlsx-0.20.3.full.min.js"></script>
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #eef0f4; }
     #las-app, #las-app * { box-sizing: border-box; }
@@ -188,11 +188,22 @@
     .las-config-table input[type="number"] { width: 65px; }
     .las-config-table input[type="text"] { width: 60px; }
     .las-config-table input[type="checkbox"] { width: auto; cursor: pointer; }
+    .las-user-bar { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-dim); white-space:nowrap; }
+    .las-user-name { color:var(--text); font-weight:700; max-width:160px; overflow:hidden; text-overflow:ellipsis; }
+    .las-user-link { color:var(--accent); text-decoration:none; border:1px solid var(--line); border-radius:6px; padding:6px 10px; font-size:12px; }
+    .las-user-link:hover { border-color:var(--accent); }
+    .las-session-banner { display:none; padding:8px 16px; background:#3a2a12; color:#ffd9a0; border-bottom:1px solid var(--accent); font-size:13px; align-items:center; gap:12px; flex-shrink:0; z-index:20; }
+    .las-session-banner a { color:#fff; font-weight:700; }
+    .las-session-banner button { margin-left:auto; background:transparent; border:1px solid var(--accent); color:#ffd9a0; border-radius:6px; padding:4px 10px; cursor:pointer; }
+    .las-notice { position:fixed; top:64px; left:50%; transform:translateX(-50%); z-index:10001; display:none; background:var(--panel-2); color:var(--text); border:1px solid var(--accent); border-radius:8px; padding:10px 16px; font-size:13px; box-shadow:0 8px 24px rgba(0,0,0,.5); max-width:90vw; text-align:center; }
+    @media (prefers-reduced-motion: reduce) {
+      .las-splash, .las-splash-logo, .las-splash-title, .las-splash-prompt { animation:none !important; transition:none !important; }
+    }
   </style>
 </head>
 <body>
 
-  <div id="lasSplash" class="las-splash">
+  <div id="lasSplash" class="las-splash" tabindex="0" role="button" aria-label="Perseus, cargando">
     <svg viewBox="0 0 100 100" class="las-splash-logo" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
         <path d="M35 55 Q50 80 65 55 L65 40 Q50 30 35 40 Z"/>
         <path d="M40 50 L45 50 M55 50 L60 50 M50 60 Q50 65 50 60"/>
@@ -203,7 +214,7 @@
         <path d="M65 65 C85 75, 80 90, 60 80"/>
     </svg>
     <div class="las-splash-title">PERSEUS</div>
-    <div class="las-splash-prompt">Haz clic para iniciar</div>
+    <div class="las-splash-prompt">Cargando…</div>
   </div>
 
   <div id="las-app" data-theme="light">
@@ -235,13 +246,24 @@
           </div>
         </div>
 
-        <div style="display:flex; gap:6px;">
+        <div style="display:flex; gap:6px; align-items:center;">
           <button class="las-theme-btn" id="lasThemeBtn" title="Cambiar tema claro/oscuro">☀️</button>
           <button class="las-icon-btn" id="lasToggleBoxBtn" title="Ocultar/Mostrar Panel Derecho">◨</button>
+          <div class="las-user-bar">
+            <span class="las-user-name" id="lasUserName" title="Usuario actual"></span>
+            <a class="las-user-link" href="/" title="Mi cuenta y administración">Mi cuenta / Admin</a>
+            <button class="las-demo-btn" id="lasLogoutBtn" type="button" title="Cerrar sesión">Cerrar sesión</button>
+          </div>
         </div>
       </div>
     </div>
     
+    <div id="lasSessionBanner" class="las-session-banner" role="alert">
+      <span id="lasSessionBannerText"></span>
+      <a href="/" target="_blank" rel="noopener">Iniciar sesión de nuevo</a>
+      <button type="button" id="lasSessionBannerClose">Entendido</button>
+    </div>
+    <div id="lasNotice" class="las-notice" aria-live="polite"></div>
     <div class="las-body">
       <div class="las-sidebar" id="lasSidebar">
         <div class="las-sidebar-head">
@@ -261,7 +283,7 @@
           <button id="lasDeleteTemplateBtn" class="las-icon-btn" title="Eliminar plantilla seleccionada" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">🗑️</button>
           <button id="lasExportTemplateBtn" class="las-icon-btn" title="Exportar Plantillas" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">📤</button>
           <button id="lasImportTemplateBtn" class="las-icon-btn" title="Importar Plantillas" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">📥</button>
-          <input type="file" id="lasImportTemplateInput" accept=".json" style="display:none;">
+          <input type="file" id="lasImportTemplateInput" accept=".json,application/json" style="display:none;">
         </div>
 
         <div class="las-curve-list las-scrollbar" id="lasCurveList">
@@ -438,17 +460,28 @@
           } catch(e) { console.log('Audio no soportado o bloqueado.'); }
       }
 
-      // Splash Screen
-      window.addEventListener('load', () => {
+      // Splash: desaparece solo (máx. ~1.2 s), o antes con clic/tecla.
+      // El sonido solo suena si hubo gesto del usuario; nunca bloquea.
+      (function initSplash() {
          const splash = document.getElementById('lasSplash');
-         if(splash) {
-             splash.addEventListener('click', () => {
-                 playStartupSound();
-                 splash.style.opacity = '0';
-                 setTimeout(() => splash.style.display = 'none', 800);
-             });
+         if (!splash) return;
+         const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+         let done = false;
+         function dismiss(withSound) {
+            if (done) return;
+            done = true;
+            if (withSound && !reduced) playStartupSound();
+            splash.style.opacity = '0';
+            setTimeout(() => { splash.style.display = 'none'; }, reduced ? 0 : 300);
          }
-      });
+         splash.addEventListener('click', () => dismiss(true));
+         splash.addEventListener('keydown', (e) => { e.preventDefault(); dismiss(true); });
+         document.addEventListener('keydown', function onKey() {
+            document.removeEventListener('keydown', onKey);
+            dismiss(false);
+         });
+         setTimeout(() => dismiss(false), reduced ? 0 : 1100);
+      })();
 
       // Reloj en Tiempo Real
       setInterval(() => {
@@ -469,7 +502,104 @@
       let activeTimeIdx = -1;
       let targetConfigDomain = null; 
       
-      let customTemplates = JSON.parse(localStorage.getItem('las_templates') || '{}');
+      // --- Validación de plantillas (lista blanca) ---
+      // Las plantillas vienen de localStorage o de un JSON importado: nunca
+      // se inyectan colores/escalas sin validar en innerHTML.
+      function validColor(v, fallback) {
+         const fb = fallback || '#4fd6c9';
+         if (typeof v !== 'string') return fb;
+         const t = v.trim();
+         if (/^#[0-9a-fA-F]{3}$/.test(t) || /^#[0-9a-fA-F]{6}$/.test(t) || /^#[0-9a-fA-F]{8}$/.test(t)) return t;
+         const m = t.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/);
+         if (m && Number(m[1]) <= 255 && Number(m[2]) <= 255 && Number(m[3]) <= 255) return t;
+         return fb;
+      }
+      function validScale(v) { return v === 'log' ? 'log' : 'lin'; }
+      function safeNum(v, fallback, min, max) {
+         const n = Number(v);
+         if (!isFinite(n)) return fallback;
+         return Math.min(max, Math.max(min, n));
+      }
+      function safeStr(v, maxLen) { return typeof v === 'string' ? v.slice(0, maxLen || 120) : ''; }
+      function sanitizeTemplate(tpl) {
+         if (!tpl || typeof tpl !== 'object' || Array.isArray(tpl)) return null;
+         const tracks = Array.isArray(tpl.tracks)
+            ? tpl.tracks.slice(0, 24).map(tr => Array.isArray(tr) ? tr.filter(x => typeof x === 'string').map(x => x.slice(0, 64)).slice(0, 40) : [])
+            : [];
+         const colors = {};
+         if (tpl.colors && typeof tpl.colors === 'object' && !Array.isArray(tpl.colors)) {
+            Object.keys(tpl.colors).slice(0, 200).forEach(k => { colors[String(k).slice(0, 64)] = validColor(tpl.colors[k]); });
+         }
+         const curveScales = {};
+         if (tpl.curveScales && typeof tpl.curveScales === 'object' && !Array.isArray(tpl.curveScales)) {
+            Object.keys(tpl.curveScales).slice(0, 200).forEach(k => { curveScales[String(k).slice(0, 64)] = validScale(tpl.curveScales[k]); });
+         }
+         const curveStyles = {};
+         if (tpl.curveStyles && typeof tpl.curveStyles === 'object' && !Array.isArray(tpl.curveStyles)) {
+            Object.keys(tpl.curveStyles).slice(0, 200).forEach(k => {
+               const s = tpl.curveStyles[k];
+               if (!s || typeof s !== 'object' || Array.isArray(s)) return;
+               curveStyles[String(k).slice(0, 64)] = {
+                  visible: s.visible !== false,
+                  lineType: s.lineType === 'dashed' ? 'dashed' : 'solid',
+                  lineWidth: safeNum(s.lineWidth, 1.5, 0.5, 5),
+                  customMin: isFinite(Number(s.customMin)) && s.customMin !== null && s.customMin !== '' ? Number(s.customMin) : undefined,
+                  customMax: isFinite(Number(s.customMax)) && s.customMax !== null && s.customMax !== '' ? Number(s.customMax) : undefined,
+                  customUnit: safeStr(s.customUnit, 32),
+                  multiplier: isFinite(Number(s.multiplier)) ? Number(s.multiplier) : 1,
+                  offset: isFinite(Number(s.offset)) ? Number(s.offset) : 0
+               };
+            });
+         }
+         return {
+            domain: tpl.domain === 'time' ? 'time' : 'depth',
+            tracks: tracks,
+            trackWidths: Array.isArray(tpl.trackWidths) ? tpl.trackWidths.slice(0, 24).map(w => safeNum(w, 240, 60, 800)) : [],
+            trackNames: Array.isArray(tpl.trackNames) ? tpl.trackNames.slice(0, 24).map(n => safeStr(n, 120)) : [],
+            colors: colors,
+            curveScales: curveScales,
+            curveStyles: curveStyles,
+            monitorCurves: Array.isArray(tpl.monitorCurves) ? tpl.monitorCurves.filter(x => typeof x === 'string').map(x => x.slice(0, 64)).slice(0, 100) : []
+         };
+      }
+      function sanitizeTemplates(obj) {
+         const out = {};
+         if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return out;
+         Object.keys(obj).slice(0, 200).forEach(name => {
+            const cleanName = String(name).trim().slice(0, 80);
+            if (!cleanName || cleanName === '__proto__' || cleanName === 'constructor' || cleanName === 'prototype') return;
+            const tpl = sanitizeTemplate(obj[name]);
+            if (tpl) out[cleanName] = tpl;
+         });
+         return out;
+      }
+      function loadCustomTemplates() {
+         try {
+            return sanitizeTemplates(JSON.parse(localStorage.getItem('las_templates') || '{}'));
+         } catch (_) {
+            return {};
+         }
+      }
+      function saveCustomTemplates() {
+         try {
+            localStorage.setItem('las_templates', JSON.stringify(customTemplates));
+            return true;
+         } catch (_) {
+            showNotice('No se pudieron guardar las plantillas en este navegador.');
+            return false;
+         }
+      }
+      let noticeTimer = null;
+      function showNotice(text) {
+         const n = document.getElementById('lasNotice');
+         if (!n) return;
+         n.textContent = text;
+         n.style.display = 'block';
+         clearTimeout(noticeTimer);
+         noticeTimer = setTimeout(() => { n.style.display = 'none'; }, 5000);
+      }
+
+      let customTemplates = loadCustomTemplates();
       let currentTemplateName = null;
 
       // GESTOR DE ESTADO PARA EL ÁRBOL DE NAVEGACIÓN
@@ -652,12 +782,26 @@
       }
 
       // EVENTOS UI GLOBALES
-      if(themeBtn) themeBtn.addEventListener('click', () => { 
-          const isLight = root.getAttribute('data-theme') === 'light'; 
-          root.setAttribute('data-theme', isLight ? '' : 'light'); 
-          themeBtn.textContent = isLight ? '🌙' : '☀️'; 
+      // Tema guardado (perseus_theme, compartido con la pantalla de acceso).
+      // Sin preferencia guardada se mantiene el claro de siempre.
+      (function applySavedTheme() {
+          let saved = null;
+          try { saved = localStorage.getItem('perseus_theme'); } catch (_) { /* sin localStorage */ }
+          if (saved === 'dark') {
+              root.setAttribute('data-theme', '');
+              if (themeBtn) themeBtn.textContent = '🌙';
+          } else if (saved === 'light') {
+              root.setAttribute('data-theme', 'light');
+              if (themeBtn) themeBtn.textContent = '☀️';
+          }
+      })();
+      if(themeBtn) themeBtn.addEventListener('click', () => {
+          const isLight = root.getAttribute('data-theme') === 'light';
+          root.setAttribute('data-theme', isLight ? '' : 'light');
+          themeBtn.textContent = isLight ? '🌙' : '☀️';
+          try { localStorage.setItem('perseus_theme', isLight ? 'dark' : 'light'); } catch (_) { /* sin localStorage */ }
           if(stateDepth) updateCanvases('depth');
-          if(stateTime) updateCanvases('time'); 
+          if(stateTime) updateCanvases('time');
       });
 
       if(toggleOriBtn) toggleOriBtn.addEventListener('click', () => {
@@ -839,11 +983,104 @@
         });
       }
       renderTemplateOptions();
-      
+
+      // Exportar plantillas a JSON descargable
+      if (el('lasExportTemplateBtn')) el('lasExportTemplateBtn').addEventListener('click', () => {
+          const names = Object.keys(customTemplates);
+          if (!names.length) { showNotice('No hay plantillas personalizadas para exportar.'); return; }
+          const payload = JSON.stringify({ app: 'perseus', version: 1, templates: sanitizeTemplates(customTemplates) }, null, 2);
+          const blob = new Blob([payload], { type: 'application/json' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'perseus-plantillas.json';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          showNotice('Plantillas exportadas: ' + names.length + '.');
+      });
+
+      // Importar plantillas desde JSON, validando forma y valores
+      if (el('lasImportTemplateBtn') && el('lasImportTemplateInput')) {
+          el('lasImportTemplateBtn').addEventListener('click', () => el('lasImportTemplateInput').click());
+          el('lasImportTemplateInput').addEventListener('change', async (e) => {
+              const file = e.target.files && e.target.files[0];
+              e.target.value = '';
+              if (!file) return;
+              try {
+                  const parsed = JSON.parse(await file.text());
+                  const incoming = sanitizeTemplates(parsed && parsed.templates ? parsed.templates : parsed);
+                  const names = Object.keys(incoming);
+                  if (!names.length) { showNotice('El archivo no trae plantillas válidas.'); return; }
+                  let added = 0;
+                  names.forEach(name => {
+                      let finalName = name;
+                      let i = 2;
+                      while (customTemplates[finalName]) { finalName = name + ' (' + i + ')'; i++; }
+                      customTemplates[finalName] = incoming[name];
+                      added++;
+                  });
+                  if (saveCustomTemplates()) {
+                      renderTemplateOptions();
+                      showNotice('Plantillas importadas: ' + added + '.');
+                  }
+              } catch (_) {
+                  showNotice('No se pudo importar: el archivo no es un JSON de plantillas válido.');
+              }
+          });
+      }
+
+      // Usuario actual, aviso de sesión y cerrar sesión
+      (function initSessionBar() {
+          const banner = el('lasSessionBanner');
+          const bannerText = el('lasSessionBannerText');
+          let bannerDismissedFor = null;
+          if (el('lasSessionBannerClose')) el('lasSessionBannerClose').addEventListener('click', () => {
+              banner.style.display = 'none';
+              bannerDismissedFor = bannerText.textContent;
+          });
+          function showBanner(text) {
+              if (bannerDismissedFor === text) return;
+              bannerText.textContent = text;
+              banner.style.display = 'flex';
+          }
+          async function checkSession() {
+              try {
+                  const res = await fetch('/api/status', { headers: { 'Accept': 'application/json' } });
+                  if (!res.ok) return;
+                  const data = await res.json();
+                  if (data.loggedIn && data.user) {
+                      el('lasUserName').textContent = data.user.display_name || data.user.username || '';
+                      if (data.sessionExpiresAt) {
+                          const msLeft = new Date(data.sessionExpiresAt).getTime() - Date.now();
+                          if (msLeft <= 30 * 60 * 1000 && msLeft > 0) {
+                              showBanner('Tu sesión expira en ' + Math.max(1, Math.ceil(msLeft / 60000)) + ' min. Tu trabajo sigue en pantalla; inicia sesión de nuevo en otra pestaña para renovarla sin perderlo.');
+                              return;
+                          }
+                      }
+                      banner.style.display = 'none';
+                      bannerDismissedFor = null;
+                  } else {
+                      showBanner('Tu sesión ya no es válida. Tu trabajo sigue en pantalla; inicia sesión de nuevo en otra pestaña para seguir sin perderlo.');
+                  }
+              } catch (_) { /* sin red: no interrumpir el trabajo */ }
+          }
+          checkSession();
+          setInterval(checkSession, 5 * 60 * 1000);
+          if (el('lasLogoutBtn')) el('lasLogoutBtn').addEventListener('click', async () => {
+              if (lasWells.length && !confirm('Cerrar sesión saldrá del visor y se perderán los pozos cargados en esta pestaña. ¿Continuar?')) return;
+              try { await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch (_) { /* igual se sale */ }
+              location.href = '/';
+          });
+      })();
+
       function doSaveTemplate(name, state, domain) {
          if(!state) return;
-         customTemplates[name] = { domain: domain, tracks: state.tracks, trackWidths: state.trackWidths, colors: state.colors, curveScales: state.curveScales, trackNames: state.trackNames, curveStyles: state.curveStyles, monitorCurves: state.monitorCurves }; 
-         localStorage.setItem('las_templates', JSON.stringify(customTemplates)); 
+         const clean = sanitizeTemplate({ domain: domain, tracks: state.tracks, trackWidths: state.trackWidths, colors: state.colors, curveScales: state.curveScales, trackNames: state.trackNames, curveStyles: state.curveStyles, monitorCurves: state.monitorCurves });
+         if (!clean) { showNotice('No se pudo guardar la plantilla.'); return; }
+         customTemplates[String(name).trim().slice(0, 80)] = clean;
+         name = String(name).trim().slice(0, 80);
+         saveCustomTemplates();
          currentTemplateName = name;
          renderTemplateOptions(); 
          templateSelect.value = 'custom_' + name;
@@ -889,7 +1126,7 @@
           if (!val.startsWith('custom_')) { alert("Selecciona una plantilla personalizada para eliminarla."); return; }
           const name = val.replace('custom_', '');
           if (confirm(`¿Eliminar la plantilla "${name}"?`)) {
-              delete customTemplates[name]; localStorage.setItem('las_templates', JSON.stringify(customTemplates));
+              delete customTemplates[name]; saveCustomTemplates();
               currentTemplateName = null; renderTemplateOptions(); templateSelect.value = '';
           }
       });
@@ -900,7 +1137,8 @@
 
         if (val.startsWith('custom_')) { 
             currentTemplateName = val.replace('custom_', '');
-            const tpl = customTemplates[currentTemplateName]; 
+            const tpl = sanitizeTemplate(customTemplates[currentTemplateName]);
+            if (!tpl) { showNotice('Esa plantilla no es válida.'); templateSelect.value = ''; return; }
             const d = tpl.domain || 'depth';
             const st = getState(d);
             if(st && tpl) {
@@ -951,7 +1189,7 @@
             const s = state.curveStyles[m] || { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: c.min, customMax: c.max, customUnit: c.unit, multiplier: 1, offset: 0 };
             const color = state.colors[m]; const scale = state.curveScales[m];
             let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
-            html += `<tr data-mnem="${escapeHTML(m)}"><td style="font-weight:bold; color:var(--text); font-family:var(--mono);">${escapeHTML(m)}</td><td style="text-align:center;"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''}></td><td><input type="color" class="las-native-color cfg-color" value="${color}" style="width:24px;height:24px;padding:0;"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Punteada</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><input type="number" class="cfg-factor" value="${s.multiplier || 1}" step="any" style="width:55px;"></td><td><input type="number" class="cfg-offset" value="${s.offset || 0}" step="any" style="width:55px;"></td></tr>`;
+            html += `<tr data-mnem="${escapeHTML(m)}"><td style="font-weight:bold; color:var(--text); font-family:var(--mono);">${escapeHTML(m)}</td><td style="text-align:center;"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''}></td><td><input type="color" class="las-native-color cfg-color" value="${validColor(color)}" style="width:24px;height:24px;padding:0;"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Punteada</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><input type="number" class="cfg-factor" value="${s.multiplier || 1}" step="any" style="width:55px;"></td><td><input type="number" class="cfg-offset" value="${s.offset || 0}" step="any" style="width:55px;"></td></tr>`;
          });
          html += `</tbody></table></div>`; body.innerHTML = html; modal.style.display = 'flex'; el('lasModalSaveBtn').onclick = () => saveTrackConfig(ti, targetConfigDomain);
       }
@@ -1149,7 +1387,7 @@
       function updateHeaderColor(mnem, color, domain) { 
           const wrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
           if(!wrap) return; 
-          wrap.querySelectorAll(`.las-th-name[data-mnem="${escapeHTML(mnem)}"]`).forEach(span => { span.style.color = color; }); 
+          wrap.querySelectorAll(`.las-th-name[data-mnem="${escapeHTML(mnem)}"]`).forEach(span => { span.style.color = validColor(color); }); 
       }
 
       function renderCurveList() {
@@ -1256,7 +1494,7 @@
                             const currentTrack = isTargetActive ? well.tracks.findIndex(t => t.includes(c.mnem)) : -1; 
                             const scaleType = well.curveScales[c.mnem] || 'lin';
                             
-                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${isTargetActive ? '⠿' : '🔒'}</div><input type="color" class="las-native-color las-swatch-input" value="${well.colors[c.mnem]}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)} <span style="font-size:9px;padding:2px 4px;border-radius:3px;background:var(--bg);border:1px solid var(--line);cursor:pointer;" class="las-scale-btn">${scaleType.toUpperCase()}</span><span style="color:var(--text-dim);font-weight:400;"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : '—'}</div>`;
+                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${isTargetActive ? '⠿' : '🔒'}</div><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)} <span style="font-size:9px;padding:2px 4px;border-radius:3px;background:var(--bg);border:1px solid var(--line);cursor:pointer;" class="las-scale-btn">${validScale(scaleType).toUpperCase()}</span><span style="color:var(--text-dim);font-weight:400;"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : '—'}</div>`;
                             
                             if (isTargetActive) {
                                 row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: c.mnem, domain: domainType })); row.classList.add('las-dragging'); });
@@ -1427,7 +1665,7 @@
             html += mnems.map(m => {
               const c = curveByMnem(m, state); if (!c) return ''; const s = state.curveStyles[m] || {}; if(s.visible === false) return '';
               let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
-              return `<div class="las-th-line" draggable="true" data-mnem="${escapeHTML(m)}"><span class="las-th-scale">${fmt(cMin)}</span><span class="las-th-name" data-mnem="${escapeHTML(m)}" style="color:${state.colors[m]};font-weight:700;font-size:12px;">${escapeHTML(m)}<span class="las-th-live-val" data-mnem="${escapeHTML(m)}" style="font-size:11px;color:var(--text);font-weight:600;margin-left:6px;background:rgba(0,0,0,0.2);padding:1px 4px;border-radius:3px;"></span></span><span class="las-th-scale">${fmt(cMax)}</span><button class="las-th-remove" data-mnem="${escapeHTML(m)}">×</button></div>`;
+              return `<div class="las-th-line" draggable="true" data-mnem="${escapeHTML(m)}"><span class="las-th-scale">${fmt(cMin)}</span><span class="las-th-name" data-mnem="${escapeHTML(m)}" style="color:${validColor(state.colors[m])};font-weight:700;font-size:12px;">${escapeHTML(m)}<span class="las-th-live-val" data-mnem="${escapeHTML(m)}" style="font-size:11px;color:var(--text);font-weight:600;margin-left:6px;background:rgba(0,0,0,0.2);padding:1px 4px;border-radius:3px;"></span></span><span class="las-th-scale">${fmt(cMax)}</span><button class="las-th-remove" data-mnem="${escapeHTML(m)}">×</button></div>`;
             }).join(''); header.innerHTML = html;
           }
           
@@ -1519,7 +1757,7 @@
               let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
               let unit = s.customUnit || c.unit;
               const card = document.createElement('div'); card.className = 'las-box-card';
-              card.innerHTML = `<div class="las-gauge-ring" style="--gcolor:${st.colors[m]};--pct:0;"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name">${escapeHTML(m)} <span style="font-weight:normal; font-size:9px; color:var(--text-dim);">${d==='depth'?'📏':'⏱️'}</span></div><div class="las-box-card-desc">${escapeHTML(c.desc)}</div><div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div></div>`;
+              card.innerHTML = `<div class="las-gauge-ring" style="--gcolor:${validColor(st.colors[m])};--pct:0;"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name">${escapeHTML(m)} <span style="font-weight:normal; font-size:9px; color:var(--text-dim);">${d==='depth'?'📏':'⏱️'}</span></div><div class="las-box-card-desc">${escapeHTML(c.desc)}</div><div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div></div>`;
               boxBody.appendChild(card); boxCardRefs.push({ mnem: m, domain: d, ringEl: card.querySelector('.las-gauge-ring'), valEl: card.querySelector('.las-gauge-val') });
             });
             updateBoxValues(lastRenderIdx[d], d);
@@ -1719,7 +1957,7 @@
                   const unit = s.customUnit || c.unit || '';
 
                   html += `<tr>
-                      <td class="td-left" style="color:${state.colors[m]}; font-weight:bold;">${escapeHTML(m)} <span style="font-size:9px;font-weight:normal;color:var(--text-dim);">${escapeHTML(unit)}</span></td>
+                      <td class="td-left" style="color:${validColor(state.colors[m])}; font-weight:bold;">${escapeHTML(m)} <span style="font-size:9px;font-weight:normal;color:var(--text-dim);">${escapeHTML(unit)}</span></td>
                       <td>${fmtValue(startV)}</td><td>${fmtValue(endV)}</td><td style="color:var(--text);">${fmtValue(deltaIF)}</td>
                       <td>${fmtValue(min)}</td><td>${fmtValue(max)}</td><td style="color:var(--accent);">${fmtValue(deltaMM)}</td>
                       <td><b>${fmtValue(avg)}</b></td>
@@ -1868,7 +2106,7 @@
            const c = curveByMnem(m, state); if (!c) return;
            const s = state.curveStyles[m] || {}; if (s.visible === false) return;
            let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); let unit = s.customUnit || c.unit;
-           html += `<div style="display:flex; justify-content:space-between; gap:16px; margin-bottom:3px;"><span style="display:flex; align-items:center; gap:6px;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${state.colors[m]}"></span><span style="font-family:var(--sans); font-weight:600;">${escapeHTML(m)}</span></span><span style="font-family:var(--mono);">${fmtValue(v)}${unit ? ' <span style="color:var(--text-dim);font-size:9px;">' + escapeHTML(unit) + '</span>' : ''}</span></div>`;
+           html += `<div style="display:flex; justify-content:space-between; gap:16px; margin-bottom:3px;"><span style="display:flex; align-items:center; gap:6px;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${validColor(state.colors[m])}"></span><span style="font-family:var(--sans); font-weight:600;">${escapeHTML(m)}</span></span><span style="font-family:var(--mono);">${fmtValue(v)}${unit ? ' <span style="color:var(--text-dim);font-size:9px;">' + escapeHTML(unit) + '</span>' : ''}</span></div>`;
          });
          
          tooltipEl.innerHTML = html;
