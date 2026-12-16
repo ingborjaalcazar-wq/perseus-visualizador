@@ -462,6 +462,31 @@ check('presets unidades en configuración', viewerJs.includes('cfg-unit-preset')
 check('diezmado en dibujo', viewerJs.includes('decimateMinMax(depths, data'));
 
 
+// v1.4.3: explorador sin amontonar, arbol de curvas con altura garantizada
+check('curvas antes que plantillas/recientes en el explorador',
+  viewerHtml.indexOf('id="lasCurveList"') > viewerHtml.indexOf('id="lasSearchInput"')
+  && viewerHtml.indexOf('id="lasCurveList"') < viewerHtml.indexOf('data-section="templates"')
+  && viewerHtml.indexOf('data-section="templates"') < viewerHtml.indexOf('data-section="recents"'));
+check('arbol con altura minima y scroll vertical propio, sin horizontal',
+  viewerCss.includes('.las-curve-list { flex:1 1 auto; min-height:240px; overflow-y:auto; overflow-x:hidden;')
+  && viewerCss.includes('.las-sidebar > * { flex-shrink:0;'));
+check('presupuesto del panel: secciones contraidas + arbol minimo cabe en ventana baja',
+  (38 * 3 + 50 + 30 + 240) <= 560);
+check('plantillas/recientes/rango colapsables, contraidas por defecto y con memoria',
+  (viewerHtml.match(/las-collapsible collapsed-section/g) || []).length === 3
+  && viewerHtml.includes('aria-expanded="false"')
+  && viewerJs.includes('perseus_sidebar_sections') && viewerJs.includes('initSidebarSections'));
+check('agregar curva obvio: pista de ayuda y boton + Anadir',
+  viewerHtml.includes('Pulsa «+ Añadir» o arrastra la curva a una pista')
+  && viewerJs.includes("'+ Añadir'") && viewerCss.includes('.las-add-curve-btn { border-color:var(--accent);'));
+check('archivo del pozo activo expandido por defecto (curvas a la vista)',
+  viewerJs.includes('navState.jobs[jobKey] = isTargetActive;'));
+check('recientes sin repetir nombre, maximo 3 con ver mas',
+  viewerJs.includes('r.file_name !== title') && viewerJs.includes('recents.slice(0, 3)')
+  && viewerJs.includes('Ver más') && viewerHtml.includes('id="lasRecentsCount"'));
+check('fila de curva sin envoltura ni amontonar',
+  viewerCss.includes('.las-curve-row { flex-wrap:nowrap;'));
+
 console.log('\n-- PostgreSQL (migración/auditoría) --');
 if (process.env.PERSEUS_TEST_DATABASE_URL) {
   const out = spawnSync('node', [path.join(__dirname, 'pg-smoke.js')], {

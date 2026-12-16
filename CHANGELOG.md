@@ -1,5 +1,22 @@
 # Cambios
 
+## 1.4.3 — Explorador sin amontonar: las curvas mandan (16 dic 2026)
+
+- **El árbol de curvas ya no queda aplastado**: buscador y curvas van
+  primero en el explorador, con altura mínima garantizada (240 px) y
+  scroll vertical propio, sin scroll horizontal. Antes Plantillas,
+  Recientes y Rango ocupaban todo el panel y el árbol quedaba en una
+  franja inutilizable.
+- **Secciones colapsables**: Plantillas, Recientes y Rango y atajos se
+  contraen/expanden desde su encabezado, vienen contraídas por defecto
+  y recuerdan su estado en el navegador.
+- **Agregar curvas, obvio**: aviso «Pulsa + Añadir o arrastra la curva
+  a una pista» sobre el árbol, botón «+ Añadir» destacado en cada
+  curva y el archivo del pozo activo expandido por defecto, con las
+  curvas a la vista al cargar.
+- **Recientes compactos**: máximo 3 con «Ver más», contador en el
+  encabezado y sin repetir dos veces el nombre del archivo.
+
 ## 1.4.2 — Cabeceras compactas con scroll interno (16 dic 2026)
 
 - **Ni encimado ni invasivo**: la cabecera de pista ya no crece con la

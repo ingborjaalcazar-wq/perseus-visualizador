@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.4.2';
+      const PERSEUS_VERSION = '1.4.3';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -608,6 +608,28 @@
       if (sidebar) sidebar.setAttribute('aria-hidden', sidebar.classList.contains('collapsed') ? 'true' : 'false');
       if (lasBox) lasBox.setAttribute('aria-hidden', lasBox.classList.contains('collapsed') ? 'true' : 'false');
       syncPanelToggles();
+      // Secciones del explorador (v1.4.3): Plantillas, Recientes y
+      // Rango colapsables y contraidas por defecto para que el arbol
+      // de curvas nunca quede aplastado; recuerdan estado por navegador.
+      (function initSidebarSections() {
+        let saved = {};
+        try { saved = JSON.parse(localStorage.getItem('perseus_sidebar_sections') || '{}') || {}; } catch (_) { saved = {}; }
+        document.querySelectorAll('.las-collapsible[data-section]').forEach((section) => {
+          const key = section.dataset.section;
+          const toggle = section.querySelector('.las-section-toggle');
+          const apply = (open) => {
+            section.classList.toggle('collapsed-section', !open);
+            if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+          };
+          apply(saved[key] === true);
+          if (toggle) toggle.addEventListener('click', () => {
+            const open = section.classList.contains('collapsed-section');
+            apply(open);
+            saved[key] = open;
+            try { localStorage.setItem('perseus_sidebar_sections', JSON.stringify(saved)); } catch (_) { /* sin almacenamiento */ }
+          });
+        });
+      })();
       // Menús por tarea (Fase D): un solo menú abierto, cierre con clic
       // fuera o Esc, aria-expanded correcto. En móvil el panel se coloca
       // bajo su botón sin salirse de la ventana.
@@ -1385,28 +1407,43 @@
         catch (_) { showNotice('No se pudo guardar la preferencia de plantilla habitual en el servidor.'); }
         renderHabitualLabel();
       }
+      let recentsExpanded = false;
       function renderRecents(recents) {
         const list = el('lasRecentsList');
         if (!list) return;
         list.innerHTML = '';
+        const count = el('lasRecentsCount');
+        if (count) count.textContent = recents && recents.length ? recents.length + ' archivo' + (recents.length === 1 ? '' : 's') : '';
         if (!recents || !recents.length) {
           list.innerHTML = '<div class="las-recents-empty">Aún no hay archivos recientes en tu cuenta.</div>';
           return;
         }
-        recents.slice(0, 8).forEach((r) => {
+        const visible = recentsExpanded ? recents.slice(0, 8) : recents.slice(0, 3);
+        visible.forEach((r) => {
           const btn = document.createElement('button');
           btn.type = 'button'; btn.className = 'las-recent-item';
           btn.title = 'Volver a cargar ' + (r.file_name || 'este archivo');
           const when = r.last_opened_at ? new Date(r.last_opened_at).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }) : '';
-          btn.innerHTML = '<span>' + escapeHTML(r.well_name || r.file_name) + '</span><small>' +
-            escapeHTML(r.file_name) + ' · ' + (r.domain === 'time' ? 'Tiempo' : 'Profundidad') +
-            (r.curve_count ? ' · ' + r.curve_count + ' curvas' : '') + (when ? ' · ' + escapeHTML(when) : '') + '</small>';
+          const title = r.well_name || r.file_name || 'Archivo';
+          const parts = [];
+          if (r.file_name && r.file_name !== title) parts.push(r.file_name);
+          parts.push(r.domain === 'time' ? 'Tiempo' : 'Profundidad');
+          if (r.curve_count) parts.push(r.curve_count + ' curvas');
+          if (when) parts.push(when);
+          btn.innerHTML = '<span>' + escapeHTML(title) + '</span><small>' + escapeHTML(parts.join(' · ')) + '</small>';
           btn.addEventListener('click', () => {
             showNotice('Vuelve a elegir «' + r.file_name + '» para cargarlo; si está en tu autoguardado, restaura el espacio al entrar.');
             if (fileInput) fileInput.click();
           });
           list.appendChild(btn);
         });
+        if (recents.length > 3) {
+          const more = document.createElement('button');
+          more.type = 'button'; more.className = 'las-recents-more';
+          more.textContent = recentsExpanded ? 'Ver menos' : 'Ver más (' + (Math.min(recents.length, 8) - 3) + ')';
+          more.addEventListener('click', () => { recentsExpanded = !recentsExpanded; renderRecents(recents); });
+          list.appendChild(more);
+        }
       }
       async function loadRecents() {
         try { const data = await apiJson('/api/recents'); renderRecents(data.recents || []); }
@@ -1519,7 +1556,12 @@
       if (el('lasRecentsBtn')) el('lasRecentsBtn').addEventListener('click', () => {
           const section = el('lasRecentsSection');
           if (sidebar) { sidebar.classList.remove('collapsed'); sidebar.setAttribute('aria-hidden', 'false'); try { localStorage.setItem('perseus_hide_sidebar', '0'); } catch (_) {} if (typeof syncPanelToggles === 'function') syncPanelToggles(); }
-          if (section) section.scrollIntoView({ block: 'nearest' });
+          if (section) {
+            section.classList.remove('collapsed-section');
+            const t = section.querySelector('.las-section-toggle');
+            if (t) t.setAttribute('aria-expanded', 'true');
+            section.scrollIntoView({ block: 'nearest' });
+          }
       });
 
       // Usuario actual, aviso/renovación de sesión y cerrar sesión.
@@ -2486,7 +2528,7 @@
 
       function renderCurveList() {
         if(!curveList) return; curveList.innerHTML = '';
-        if (lasWells.length === 0) { curveList.innerHTML = '<div class="pxv-j-13">Aún no hay datos cargados.</div>'; return; }
+        if (lasWells.length === 0) { curveList.innerHTML = '<div class="pxv-j-13">Carga un archivo LAS o Excel y aquí aparecerán sus curvas. Con «+ Añadir» las pasas a una pista.</div>'; return; }
         
         // Favoritas y recientes del usuario (chips para añadir sin buscar).
         const activeWellsForQuick = [stateDepth, stateTime].filter(Boolean);
@@ -2592,7 +2634,7 @@
 
                     for (const [src, curves] of Object.entries(fileGroups)) {
                         const jobKey = domainKey + '|' + src;
-                        if(navState.jobs[jobKey] === undefined) navState.jobs[jobKey] = false;
+                        if(navState.jobs[jobKey] === undefined) navState.jobs[jobKey] = isTargetActive;
                         const isJobExpanded = isSearching ? true : navState.jobs[jobKey];
 
                         const jobGroup = document.createElement('div');
@@ -2629,7 +2671,7 @@
                             const scaleType = well.curveScales[c.mnem] || 'lin';
                             
                             const isFav = favoriteCurves.includes(c.mnem);
-                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${(isTargetActive || canCompare) ? '⠿' : '·'}</div><button type="button" class="las-fav-btn" aria-pressed="${isFav}" aria-label="${isFav ? 'Quitar ' : 'Marcar '} ${escapeHTML(c.mnem)} ${isFav ? 'de favoritas' : 'como favorita'}" title="Favorita">${isFav ? '★' : '☆'}</button><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)}${c.calculated ? ' <span class="pxv-j-20" title="Curva calculada: ' + escapeHTML(c.calculated.formula) + '">ƒx</span>' : ''} <button type="button" class="las-scale-btn" aria-label="Cambiar escala de ${escapeHTML(c.mnem)}">${validScale(scaleType).toUpperCase()}</button><span class="pxv-j-20"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 && !isComparing ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : (isComparing ? '⇄' : '—')}</div>${isTargetActive ? '<button type="button" class="las-add-curve-btn" aria-label="' + (currentTrack >= 0 ? 'Quitar ' : 'Añadir ') + escapeHTML(c.mnem) + (currentTrack >= 0 ? ' de su pista' : ' a una pista') + '">' + (currentTrack >= 0 ? 'Quitar' : 'Añadir') + '</button>' : ''}${canCompare ? '<button type="button" class="las-compare-curve-btn" aria-label="' + (isComparing ? 'Quitar comparación de ' : 'Comparar ') + escapeHTML(c.mnem) + ' de ' + escapeHTML(wellDisplayName(well, idx)) + '">' + (isComparing ? 'Quitar ⇄' : 'Comparar') + '</button>' : ''}`;
+                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${(isTargetActive || canCompare) ? '⠿' : '·'}</div><button type="button" class="las-fav-btn" aria-pressed="${isFav}" aria-label="${isFav ? 'Quitar ' : 'Marcar '} ${escapeHTML(c.mnem)} ${isFav ? 'de favoritas' : 'como favorita'}" title="Favorita">${isFav ? '★' : '☆'}</button><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)}${c.calculated ? ' <span class="pxv-j-20" title="Curva calculada: ' + escapeHTML(c.calculated.formula) + '">ƒx</span>' : ''} <button type="button" class="las-scale-btn" aria-label="Cambiar escala de ${escapeHTML(c.mnem)}">${validScale(scaleType).toUpperCase()}</button><span class="pxv-j-20"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 && !isComparing ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : (isComparing ? '⇄' : '—')}</div>${isTargetActive ? '<button type="button" class="las-add-curve-btn" aria-label="' + (currentTrack >= 0 ? 'Quitar ' : 'Añadir ') + escapeHTML(c.mnem) + (currentTrack >= 0 ? ' de su pista' : ' a una pista') + '">' + (currentTrack >= 0 ? 'Quitar' : '+ Añadir') + '</button>' : ''}${canCompare ? '<button type="button" class="las-compare-curve-btn" aria-label="' + (isComparing ? 'Quitar comparación de ' : 'Comparar ') + escapeHTML(c.mnem) + ' de ' + escapeHTML(wellDisplayName(well, idx)) + '">' + (isComparing ? 'Quitar ⇄' : 'Comparar') + '</button>' : ''}`;
                             
                             if (isTargetActive) {
                                 row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: c.mnem, domain: domainType })); row.classList.add('las-dragging'); });
@@ -2763,7 +2805,7 @@
         
         tracksWrap.innerHTML = ''; trackWraps[domain] = []; trackElsGlobal[domain] = []; 
 
-        // Cabecera compacta con tope (v1.4.2): en v1.4.1 la altura se
+        // Cabecera compacta con tope (v1.4.3): en v1.4.1 la altura se
         // igualaba a la pista con mas curvas y una pista de 10 obligaba a
         // todas a ~354px, aplastando la grafica. Ahora filas densas de
         // 18px y maximo 4 filas visibles: la pista con mas curvas desplaza
@@ -2947,7 +2989,7 @@
         });
 
         if (!isHorizontal && trackHeaders.length) {
-          // Altura fija con tope (v1.4.2): todas las cabeceras miden lo
+          // Altura fija con tope (v1.4.3): todas las cabeceras miden lo
           // mismo y la grafica arranca alineada; el exceso de curvas se
           // recorre con el scroll interno de cada pista, no creciendo.
           trackHeaders.forEach((h) => { h.style.height = HEADER_H + 'px'; });

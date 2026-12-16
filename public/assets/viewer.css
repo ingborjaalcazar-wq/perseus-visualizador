@@ -542,3 +542,53 @@ html[data-theme="light"] #las-app .las-th-lines.has-overflow { box-shadow:inset 
 body.presentation #las-app .las-th-line { font-size:12px; }
 body.presentation #las-app .las-th-name { font-size:12.5px; }
 .is-horizontal #las-app .las-th-lines { overflow-y:auto; }
+
+/* ===== v1.4.3: el arbol de curvas manda en el explorador =====
+   Captura del usuario 16 dic 2026: Plantillas + Recientes + Rango
+   ocupaban todo el panel y el arbol de curvas quedaba aplastado en una
+   franja con scroll horizontal; ya no encontraba como agregar curvas.
+   Ahora: buscador y curvas primero, arbol con altura garantizada y
+   scroll vertical propio, y Plantillas/Recientes/Rango colapsables
+   (contraidas por defecto, recuerdan estado). */
+.las-sidebar > * { flex-shrink:0; min-width:0; }
+.las-curves-head { display:flex; align-items:baseline; gap:8px; padding:8px 12px 4px; }
+.las-curves-head > span:first-child { font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; color:var(--accent); }
+.las-curves-hint { font-size:11px; color:var(--text-dim); min-width:0; }
+.las-curve-list { flex:1 1 auto; min-height:240px; overflow-y:auto; overflow-x:hidden; padding:6px 10px 10px; scrollbar-width:thin; scrollbar-color:var(--accent) transparent; }
+.las-curve-list::-webkit-scrollbar { width:8px; }
+.las-curve-list::-webkit-scrollbar-thumb { background:var(--accent); border-radius:4px; }
+.las-curve-list::-webkit-scrollbar-track { background:transparent; }
+/* Secciones colapsables: encabezado de una fila, cuerpo solo si abierto */
+.las-templates, .las-recents, .las-range-panel { padding:0; }
+.las-section-toggle { display:flex; align-items:center; gap:8px; width:100%; min-height:38px; padding:8px 12px;
+  background:var(--panel-2); border:none; border-top:1px solid var(--line); color:var(--accent); cursor:pointer;
+  font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; text-align:left; }
+.las-section-toggle:hover { color:var(--text); }
+.las-section-toggle .las-template-source { flex:1; }
+.las-section-chevron { flex-shrink:0; font-size:13px; color:var(--text-dim); transition:transform .15s ease; }
+.las-collapsible:not(.collapsed-section) .las-section-chevron { transform:rotate(180deg); }
+.las-section-body { display:flex; flex-direction:column; gap:8px; padding:10px; }
+.las-collapsible.collapsed-section .las-section-body { display:none; }
+.las-range-panel .las-section-body { padding-top:8px; }
+.las-range-row input { min-height:32px; }
+.las-range-actions button { min-height:32px; }
+/* Recientes compactos: una linea de nombre, detalle sin repetir archivo */
+.las-recents-list { max-height:168px; overflow-y:auto; overflow-x:hidden; }
+.las-recent-item { min-height:0; padding:6px 9px; }
+.las-recents-more { background:transparent; border:1px dashed var(--line); color:var(--text-dim); border-radius:7px;
+  padding:6px 9px; cursor:pointer; font-size:12px; min-height:32px; }
+.las-recents-more:hover { color:var(--text); border-color:var(--accent); }
+/* Fila de curva: sin envoltura ni amontonar, accion de anadir obvia */
+.las-curve-row { flex-wrap:nowrap; gap:6px; padding:5px 6px; min-width:0; }
+.las-curve-meta { overflow:hidden; }
+.las-curve-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.las-fav-btn { min-height:28px; padding:1px 6px; font-size:13px; }
+.las-add-curve-btn { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); font-weight:800; padding:5px 10px; white-space:nowrap; }
+.las-add-curve-btn:hover { background:var(--accent); color:#1a1206; }
+.las-compare-curve-btn { flex-shrink:0; white-space:nowrap; }
+.las-quick-section { max-height:118px; overflow-y:auto; overflow-x:hidden; }
+@media (max-height: 760px) { .las-curve-list { min-height:180px; } }
+@media (max-width: 1020px) {
+  .las-sidebar { max-height:58dvh; }
+  .las-curve-list { min-height:190px; }
+}

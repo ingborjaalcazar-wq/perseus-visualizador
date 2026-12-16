@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perseus - Análisis de Parámetros Operativos</title>
-  <script src="/assets/theme.js?v=1.4.2"></script>
-  <link rel="stylesheet" href="/assets/viewer.css?v=1.4.2">
+  <script src="/assets/theme.js?v=1.4.3"></script>
+  <link rel="stylesheet" href="/assets/viewer.css?v=1.4.3">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
@@ -122,8 +122,13 @@
           <button type="button" class="las-panel-close-btn" id="lasSidebarCloseBtn" title="Ocultar explorador" aria-label="Ocultar explorador de pozos">×</button>
         </div>
         <div class="las-search-box"><input type="text" class="las-search-input" id="lasSearchInput" placeholder="Buscar curva (ej. torque, presión de bomba, ROP)..." aria-label="Buscar curva por mnemotécnico, descripción o sinónimo"></div>
-        <section class="las-templates" aria-label="Plantillas de pistas">
-          <div class="las-templates-head"><span>Plantillas</span><span id="lasTemplateSource" class="las-template-source"></span></div>
+        <div class="las-curves-head"><span>Curvas</span><span class="las-curves-hint">Pulsa «+ Añadir» o arrastra la curva a una pista</span></div>
+        <div class="las-curve-list las-scrollbar" id="lasCurveList" aria-label="Curvas del pozo">
+          <div class="pxv-9">Carga un archivo LAS o Excel y aquí aparecerán sus curvas. Con «+ Añadir» las pasas a una pista.</div>
+        </div>
+        <section class="las-templates las-collapsible collapsed-section" data-section="templates" aria-label="Plantillas de pistas">
+          <button type="button" class="las-section-toggle" aria-expanded="false"><span>Plantillas</span><span id="lasTemplateSource" class="las-template-source"></span><span class="las-section-chevron" aria-hidden="true">▾</span></button>
+          <div class="las-section-body">
           <select class="las-template-select" id="lasTemplateSelect" title="Plantillas de pistas" aria-label="Elegir plantilla">
             <option value="">Elegir plantilla…</option>
             <optgroup label="Predefinidas" id="lasOptgroupDefault">
@@ -149,17 +154,19 @@
             <span id="lasHabitualLabel" class="las-template-source">Sin plantilla habitual</span>
             <button id="lasMarkHabitualBtn" class="las-demo-btn" type="button" title="Marcar la plantilla seleccionada como habitual">Marcar habitual</button>
           </div>
+          </div>
         </section>
-        <section class="las-recents" id="lasRecentsSection" aria-label="Archivos recientes">
-          <div class="las-templates-head"><span>Recientes</span></div>
+        <section class="las-recents las-collapsible collapsed-section" data-section="recents" id="lasRecentsSection" aria-label="Archivos recientes">
+          <button type="button" class="las-section-toggle" aria-expanded="false"><span>Recientes</span><span id="lasRecentsCount" class="las-template-source"></span><span class="las-section-chevron" aria-hidden="true">▾</span></button>
+          <div class="las-section-body">
           <div id="lasRecentsList" class="las-recents-list"><div class="las-recents-empty">Aún no hay archivos recientes en tu cuenta.</div></div>
+          </div>
         </section>
 
-        <div class="las-curve-list las-scrollbar" id="lasCurveList">
-          <div class="pxv-9">Aún no hay curvas cargadas.</div>
-        </div>
-        
-        <div class="las-range-panel pxv-3" id="lasRangePanel">
+
+        <div class="las-range-panel las-collapsible collapsed-section pxv-3" data-section="range" id="lasRangePanel">
+          <button type="button" class="las-section-toggle" aria-expanded="false"><span>Rango y atajos</span><span class="las-section-chevron" aria-hidden="true">▾</span></button>
+          <div class="las-section-body">
           <div class="pxv-10" id="lasRangeDepth">
              <div class="pxv-11">Profundidad</div>
              <div class="las-range-row">
@@ -189,6 +196,7 @@
           <div class="pxv-13">
             <b>Arrastrar:</b> medir tramo &nbsp;·&nbsp; <b>Clic derecho:</b> anotar evento<br>
             <b>Ctrl+Scroll / pinch:</b> zoom &nbsp;·&nbsp; <b>+ / −:</b> zoom &nbsp;·&nbsp; <b>F:</b> pantalla completa
+          </div>
           </div>
         </div>
       </div>
@@ -249,7 +257,7 @@
     <div class="las-footer">
       <div id="lasFooterStatus" aria-live="polite">Sin datos cargados.</div>
       <div id="lasCurrentTime"></div>
-      <div id="lasVersion">Perseus v1.4.2</div>
+      <div id="lasVersion">Perseus v1.4.3</div>
     </div>
     
     <div id="lasConfigModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasModalTitle">
@@ -427,10 +435,10 @@
       <button type="button" class="las-demo-btn las-modal-close" data-close="lasRestoreModal">Ahora no</button>
       <button type="button" class="las-file-btn" id="lasRestoreBtn">Restaurar</button></div></div>
     </div>
-  <script defer src="/assets/parse-core.js?v=1.4.2"></script>
-  <script defer src="/assets/client-errors.js?v=1.4.2"></script>
-  <script defer src="/assets/viewer-utils.js?v=1.4.2"></script>
-  <script defer src="/assets/viewer.js?v=1.4.2"></script>
-  <script defer src="/assets/pwa.js?v=1.4.2"></script>
+  <script defer src="/assets/parse-core.js?v=1.4.3"></script>
+  <script defer src="/assets/client-errors.js?v=1.4.3"></script>
+  <script defer src="/assets/viewer-utils.js?v=1.4.3"></script>
+  <script defer src="/assets/viewer.js?v=1.4.3"></script>
+  <script defer src="/assets/pwa.js?v=1.4.3"></script>
 </body>
 </html>
