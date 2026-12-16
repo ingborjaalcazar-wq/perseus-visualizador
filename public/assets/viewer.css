@@ -506,3 +506,39 @@ html[data-theme="light"] #las-app .pxv-j-29 { background:rgba(0,0,0,.07); }
 @media (max-width: 1020px) {
   .las-sidebar.collapsed, .las-box.collapsed { max-height:0; padding:0; border:none; }
 }
+
+/* ===== v1.4.2: cabeceras compactas con tope y scroll interno =====
+   Captura del usuario 16 dic 2026: con una pista de 10 curvas todas las
+   cabeceras median esa altura y la grafica quedaba aplastada. Ahora
+   titulo + maximo 4 filas visibles de 18px (102px en el escenario de la
+   captura, contra ~354px); el resto se recorre con la barra interna de
+   la pista o se despliega con el boton «+n». */
+#las-app .las-track-header { padding:3px 6px 4px; gap:1px; overflow:visible; }
+#las-app .las-track-header .pxv-j-21 { min-height:20px; height:20px; margin-bottom:1px !important; padding-bottom:2px !important; font-size:10.5px !important; flex-shrink:0; }
+#las-app .las-track-header .pxv-j-23 { font-size:11px !important; }
+#las-app .las-track-header .pxv-j-24 { font-size:10.5px; letter-spacing:.06em; }
+#las-app .las-track-header .las-icon-btn { min-width:20px; min-height:20px; width:20px; height:20px; padding:0; }
+#las-app .las-track-header .las-icon-btn svg { width:14px; height:14px; }
+#las-app .las-th-expand { min-height:20px; height:20px; padding:0 7px; border:1px solid var(--accent); border-radius:999px;
+  background:var(--accent-soft); color:var(--accent); font-size:10.5px; font-weight:800; cursor:pointer; line-height:1; white-space:nowrap; }
+#las-app .las-th-expand:hover { background:var(--accent); color:#1a1206; }
+#las-app .las-th-lines { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; scrollbar-width:thin; scrollbar-color:var(--accent) transparent; }
+#las-app .las-th-lines.has-overflow { padding-right:3px; box-shadow:inset 0 -12px 9px -9px rgba(0,0,0,.45); }
+html[data-theme="light"] #las-app .las-th-lines.has-overflow { box-shadow:inset 0 -12px 9px -9px rgba(23,26,33,.35); }
+#las-app .las-th-lines::-webkit-scrollbar { width:8px; }
+#las-app .las-th-lines::-webkit-scrollbar-track { background:transparent; }
+#las-app .las-th-lines::-webkit-scrollbar-thumb { background:var(--accent); border-radius:4px; opacity:.7; }
+#las-app .las-th-lines.expanded { position:absolute; top:24px; left:-1px; right:-1px; z-index:60; height:auto;
+  max-height:min(330px,62dvh); overflow-y:auto; background:var(--panel); border:1px solid var(--accent);
+  border-radius:0 0 9px 9px; box-shadow:0 14px 30px rgba(0,0,0,.45); padding:4px 6px 6px; }
+#las-app .las-th-line { min-height:18px; height:18px; padding:0 1px; gap:4px; font-size:11px; line-height:1.15;
+  grid-template-columns:auto minmax(0,1fr) auto auto 16px; }
+#las-app .las-th-name, #las-app .pxv-th-name { font-size:11.5px; text-align:left; }
+#las-app .las-th-scale { font-size:9.5px; }
+#las-app .las-th-live-val.pxv-j-29 { font-size:10.5px !important; font-family:var(--mono); margin-left:0 !important; padding:0 4px !important; border-radius:3px; }
+#las-app .las-th-remove { width:16px; height:16px; min-height:16px; font-size:13px; }
+#las-app .las-depth-header { line-height:1.2; }
+#las-app .las-pane-header { line-height:1.35; }
+body.presentation #las-app .las-th-line { font-size:12px; }
+body.presentation #las-app .las-th-name { font-size:12.5px; }
+.is-horizontal #las-app .las-th-lines { overflow-y:auto; }

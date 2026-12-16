@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.4.1';
+      const PERSEUS_VERSION = '1.4.2';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -257,8 +257,12 @@
       function getState(domain) { return domain === 'depth' ? stateDepth : stateTime; }
 
       // FUNCIONES MATEMÁTICAS / FORMATO
-      function fmt(v) { if (v == null || isNaN(v) || !isFinite(v)) return '—'; if (Math.abs(v) >= 10000) return Number(v).toFixed(0); if (Math.abs(v) >= 1000) return (v / 1000).toFixed(1) + 'K'; return Number.isInteger(v) ? String(v) : Number(v).toFixed(1); }
-      function fmtValue(v) { if (v == null || isNaN(v) || !isFinite(v)) return '—'; if (Math.abs(v) >= 10000) return Number(v).toFixed(0); return Number.isInteger(v) ? String(v) : Number(v).toFixed(2); }
+      // Centinelas de «sin dato» de los archivos de campo (LAS/Excel):
+      // se muestran como —, nunca como -999.25 gpm. Solo el valor exacto,
+      // para no ocultar negativos reales pequeños.
+      function isNullSentinel(v) { return typeof v === 'number' && (Math.abs(v + 999.25) < 1e-6 || Math.abs(v + 9999) < 1e-6); }
+      function fmt(v) { if (v == null || isNaN(v) || !isFinite(v) || isNullSentinel(v)) return '—'; if (Math.abs(v) >= 10000) return Number(v).toFixed(0); if (Math.abs(v) >= 1000) return (v / 1000).toFixed(1) + 'K'; return Number.isInteger(v) ? String(v) : Number(v).toFixed(1); }
+      function fmtValue(v) { if (v == null || isNaN(v) || !isFinite(v) || isNullSentinel(v)) return '—'; if (Math.abs(v) >= 10000) return Number(v).toFixed(0); return Number.isInteger(v) ? String(v) : Number(v).toFixed(2); }
       
       function formatTimeDelta(ms) {
           if(isNaN(ms)) return '--';
@@ -2759,19 +2763,27 @@
         
         tracksWrap.innerHTML = ''; trackWraps[domain] = []; trackElsGlobal[domain] = []; 
 
-        let maxCurves = 0; state.tracks.forEach(t => { if(t.length > maxCurves) maxCurves = t.length; });
-        // Altura de cabecera (v1.4.1): la formula anterior (35 + 24/curva)
-        // no reservaba la fila de titulo ni la altura real de cada linea,
-        // y con 4-5 curvas la ultima etiqueta se encimaba con la grafica.
-        // Ahora se estima con la geometria CSS real y despues se mide el
-        // contenido ya pintado para igualar todas las cabeceras.
-        HEADER_H = Math.max(88, 54 + maxCurves * 30);
+        // Cabecera compacta con tope (v1.4.2): en v1.4.1 la altura se
+        // igualaba a la pista con mas curvas y una pista de 10 obligaba a
+        // todas a ~354px, aplastando la grafica. Ahora filas densas de
+        // 18px y maximo 4 filas visibles: la pista con mas curvas desplaza
+        // su lista por dentro (o se despliega con el boton «n ▾») sin
+        // empujar la grafica ni a las demas pistas. La grafica manda.
+        const HEADER_MAX_ROWS = 4;
+        let maxCurves = 0;
+        state.tracks.forEach((t) => {
+          const visible = t.filter((entry) => { const r = resolveEntry(entry, state, domain); return r && r.style.visible !== false; }).length;
+          if (visible > maxCurves) maxCurves = visible;
+        });
+        const headerRows = Math.min(Math.max(maxCurves, 1), HEADER_MAX_ROWS);
+        HEADER_H = 30 + headerRows * 18;
         const trackHeaders = [];
 
         const depthCol = document.createElement('div'); depthCol.className = 'las-depth-col'; 
         const depthHeader = document.createElement('div');
         depthHeader.className = 'las-track-header';
-        depthHeader.style.cssText = `border-bottom:2px solid var(--accent);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--text);text-transform:uppercase;z-index:5;`;
+        depthHeader.classList.add('las-depth-header');
+        depthHeader.style.cssText = `border-bottom:2px solid var(--accent);display:flex;align-items:flex-end;justify-content:center;padding-bottom:5px;font-size:11px;font-weight:700;color:var(--text);text-transform:uppercase;letter-spacing:.05em;z-index:5;`;
         if(!isHorizontal) depthHeader.style.height = HEADER_H + 'px';
         depthHeader.textContent = state.indexIsTime ? 'Fecha / Hora' : 'Prof.'; depthCol.appendChild(depthHeader); trackHeaders.push(depthHeader);
         
@@ -2829,8 +2841,10 @@
                 </div>
               </div><div class="pxv-j-28">Vacía</div>`;
           } else {
-            header.className = 'las-track-header'; 
+            header.className = 'las-track-header';
             if(!isHorizontal) header.style.height = `${HEADER_H}px`;
+            const visibleCount = mnems.filter((entry) => { const r = resolveEntry(entry, state, domain); return r && r.style.visible !== false; }).length;
+            const hasOverflow = !isHorizontal && visibleCount > HEADER_MAX_ROWS;
             let html = `
               <div class="pxv-j-21">
                 <div class="las-track-grip pxv-j-22" draggable="true" data-ti="${ti}">
@@ -2838,17 +2852,28 @@
                     <span class="pxv-j-24">${tName}</span>
                 </div>
                 <div class="pxv-j-25">
-                    <button class="las-icon-btn las-gear-btn pxv-j-26" title="Configurar pista" aria-label="Configurar pista"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></button>
-                    <button class="las-icon-btn las-close-track-btn pxv-j-27" title="Eliminar Pista">✖</button>
+                    ${hasOverflow ? `<button type="button" class="las-th-expand" aria-expanded="false" title="${visibleCount} curvas en la pista: desplaza la lista con su barra o pulsa para verlas todas">+${visibleCount - HEADER_MAX_ROWS} ▾</button>` : ''}
+                    <button class="las-icon-btn las-gear-btn pxv-j-26" title="Configurar pista" aria-label="Configurar pista"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></button>
+                    <button class="las-icon-btn las-close-track-btn pxv-j-27" title="Eliminar Pista" aria-label="Eliminar pista">✖</button>
                 </div>
               </div>`;
+            html += `<div class="las-th-lines${hasOverflow ? ' has-overflow' : ''}"${hasOverflow ? ` title="${visibleCount} curvas: desplaza la lista o pulsa «${visibleCount} ▾» para verlas todas"` : ''}>`;
             html += mnems.map((entry, ei) => {
               const r = resolveEntry(entry, state, domain); if (!r) return ''; const s = r.style; if(s.visible === false) return '';
               const c = r.curve;
               let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
               const badge = (r.isCompare ? ' ⇄' : '') + (c.calculated ? ' ƒx' : '') + (s.smoothing ? ' ~' : '');
-              return `<div class="las-th-line" draggable="true" data-entry-idx="${ei}" title="${escapeHTML(r.label)}${r.isCompare ? ' — comparación, ' + escapeHTML(r.sourceWell.fileName || '') : ''}"><span class="las-th-scale" title="Escala mínima">${fmt(cMin)}</span><span class="las-th-name pxv-th-name" data-key="${escapeHTML(r.key)}" data-px-color="${validColor(r.color)}">${escapeHTML(r.label)}${badge}</span><span class="las-th-live-val pxv-j-29" data-key="${escapeHTML(r.key)}"></span><span class="las-th-scale" title="Escala máxima">${fmt(cMax)}</span><button type="button" class="las-th-remove" data-entry-idx="${ei}" title="Quitar ${escapeHTML(r.label)} de la pista" aria-label="Quitar ${escapeHTML(r.label)} de la pista">×</button></div>`;
-            }).join(''); header.innerHTML = html; applyPxColors(header);
+              const unit = s.customUnit || c.unit || '';
+              return `<div class="las-th-line" draggable="true" data-entry-idx="${ei}" title="${escapeHTML(r.label)}${unit ? ' (' + escapeHTML(unit) + ')' : ''} · escala ${fmt(cMin)} a ${fmt(cMax)}${r.isCompare ? ' — comparación, ' + escapeHTML(r.sourceWell.fileName || '') : ''}"><span class="las-th-scale" title="Escala mínima">${fmt(cMin)}</span><span class="las-th-name pxv-th-name" data-key="${escapeHTML(r.key)}" data-px-color="${validColor(r.color)}">${escapeHTML(r.label)}${badge}</span><span class="las-th-live-val pxv-j-29" data-key="${escapeHTML(r.key)}"></span><span class="las-th-scale" title="Escala máxima">${fmt(cMax)}</span><button type="button" class="las-th-remove" data-entry-idx="${ei}" title="Quitar ${escapeHTML(r.label)} de la pista" aria-label="Quitar ${escapeHTML(r.label)} de la pista">×</button></div>`;
+            }).join('') + '</div>'; header.innerHTML = html; applyPxColors(header);
+            const expandBtn = header.querySelector('.las-th-expand');
+            if (expandBtn) expandBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const lines = header.querySelector('.las-th-lines');
+              const open = lines.classList.toggle('expanded');
+              expandBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+              expandBtn.textContent = '+' + (visibleCount - HEADER_MAX_ROWS) + (open ? ' ▴' : ' ▾');
+            });
           }
           
           header.querySelector('.las-gear-btn').addEventListener('click', (e) => { e.stopPropagation(); openTrackConfig(ti, domain); });
@@ -2922,13 +2947,9 @@
         });
 
         if (!isHorizontal && trackHeaders.length) {
-          // Medir el contenido real (fuentes, valores, nombres largos) y
-          // reservar esa altura completa: ninguna etiqueta invade el canvas
-          // y todas las pistas arrancan la grafica a la misma altura.
-          trackHeaders.forEach((h) => { h.style.height = 'auto'; });
-          let needed = HEADER_H;
-          trackHeaders.forEach((h) => { needed = Math.max(needed, h.offsetHeight || 0, h.scrollHeight || 0); });
-          HEADER_H = needed;
+          // Altura fija con tope (v1.4.2): todas las cabeceras miden lo
+          // mismo y la grafica arranca alineada; el exceso de curvas se
+          // recorre con el scroll interno de cada pista, no creciendo.
           trackHeaders.forEach((h) => { h.style.height = HEADER_H + 'px'; });
         }
 
@@ -2995,7 +3016,7 @@
           const raw = r.isCompare ? U.interpolateAt(state.depth.data[idx], r.indexData, r.curve.data) : r.curve.data[idx];
           let v = isNaN(raw) ? NaN : raw * (s.multiplier || 1) + (s.offset || 0);
           let unit = s.customUnit || r.curve.unit;
-          span.textContent = `[ ${fmtValue(v)}${unit ? ' ' + unit : ''} ]`;
+          span.textContent = fmtValue(v) + (unit && fmtValue(v) !== '—' ? ' ' + unit : '');
         });
       }
 
@@ -3428,6 +3449,18 @@
       }
 
       function handleWheel(e, domain) {
+         // Rueda sobre la lista de curvas de una cabecera con scroll
+         // interno: desplaza la lista; al llegar a su extremo, la rueda
+         // vuelve a mandar sobre la grafica (no queda atrapada).
+         if (!e.ctrlKey && !e.metaKey && e.target.closest) {
+           const lines = e.target.closest('.las-th-lines.has-overflow:not(.expanded)');
+           if (lines) {
+             const canScroll = e.deltaY > 0
+               ? lines.scrollTop + lines.clientHeight < lines.scrollHeight - 1
+               : lines.scrollTop > 0;
+             if (canScroll) return;
+           }
+         }
          const state = getState(domain);
          if (!state || !state.depth || !hoverWrapRef[domain]) return; e.preventDefault(); const span = state.rangeBottom - state.rangeTop;
          if (e.ctrlKey || e.metaKey) {

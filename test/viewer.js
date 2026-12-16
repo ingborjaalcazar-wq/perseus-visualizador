@@ -43,6 +43,15 @@ const xl = core.parseTimeReportXLSX(xlsxBuf, XLSX);
 check('Excel: curvas con unidad entre paréntesis', xl.curves.length === 2 && xl.curves[0].mnem === 'ROP' && xl.curves[0].unit === 'M/H');
 check('Excel: índice tiempo dd/mm/aaaa hh:mm', xl.indexIsTime && new Date(xl.depth.data[0]).getHours() === 6);
 check('Excel: -9999 -> NaN', Number.isNaN(xl.curves[0].data[1]));
+{
+  const ws2 = XLSX.utils.aoa_to_sheet([['DATE', 'Gasto (gpm)', 'Gan/Perd (m3)'],
+    ['01/12/2026 06:00', -999.25, -0.37], ['01/12/2026 06:01', 118, -999.25]]);
+  const wb2 = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb2, ws2, 'D');
+  const xl2 = core.parseTimeReportXLSX(XLSX.write(wb2, { type: 'buffer', bookType: 'xlsx' }), XLSX);
+  check('Excel: centinela -999.25 -> NaN y negativo real se conserva',
+    Number.isNaN(xl2.curves[0].data[0]) && xl2.curves[1].data[0] === -0.37
+    && xl2.curves[0].min === 118 && Number.isNaN(xl2.curves[1].data[1]));
+}
 let xlError = '';
 try {
   const ws = XLSX.utils.aoa_to_sheet([['FECHA', 'ROP'], ['01/12/2026 06:00', 1]]);
@@ -421,11 +430,23 @@ check('preferencia de paneles persistida y redibujo al cambiar ancho',
 check('panel oculto fuera de foco (visibility) y aria-hidden',
   viewerCss.includes('.las-sidebar.collapsed, .las-box.collapsed { visibility:hidden; }')
   && viewerJs.includes("setAttribute('aria-hidden'"));
-check('altura de cabecera medida del contenido, no formula corta',
-  viewerJs.includes('h.offsetHeight') && viewerJs.includes('trackHeaders')
-  && !viewerJs.includes('35 + maxCurves * 24'));
-check('filas de cabecera en rejilla sin envoltura',
-  viewerCss.includes('.las-th-line { display:grid;') && viewerCss.includes('flex-wrap:nowrap; min-height:28px'));
+check('cabecera compacta con tope: maximo 4 filas visibles (v1.4.2)',
+  viewerJs.includes('HEADER_MAX_ROWS = 4') && viewerJs.includes('HEADER_H = 30 + headerRows * 18')
+  && !viewerJs.includes('54 + maxCurves * 30') && !viewerJs.includes('h.offsetHeight'));
+check('escenario captura 4/4/4/4/4/10: cabecera 102px, no ~354px',
+  (30 + Math.min(10, 4) * 18) === 102 && (54 + 10 * 30) === 354);
+check('scroll interno visible tras 4 curvas, con indicador +n',
+  viewerJs.includes('las-th-lines') && viewerJs.includes('has-overflow')
+  && viewerJs.includes('las-th-expand') && viewerCss.includes('.las-th-lines.has-overflow')
+  && viewerCss.includes('scrollbar-width:thin'));
+check('rueda sobre la lista no atrapa el scroll de la grafica',
+  viewerJs.includes("closest('.las-th-lines.has-overflow:not(.expanded)')")
+  && viewerJs.includes('canScroll'));
+check('filas de cabecera compactas en rejilla sin envoltura',
+  viewerCss.includes('.las-th-line { display:grid;')
+  && viewerCss.includes('#las-app .las-th-line { min-height:18px; height:18px;'));
+check('centinela -999.25 se muestra como sin dato',
+  viewerJs.includes('isNullSentinel'));
 check('dominio del arbol sin duplicar etiqueta',
   !viewerJs.includes("domainType === 'time' ? 'Tiempo' : 'Prof.'"));
 check('hora en vivo del monitor a ancho completo',

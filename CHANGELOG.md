@@ -1,5 +1,23 @@
 # Cambios
 
+## 1.4.2 — Cabeceras compactas con scroll interno (16 dic 2026)
+
+- **Ni encimado ni invasivo**: la cabecera de pista ya no crece con la
+  pista que más curvas tenga. Filas densas de 18 px y máximo 4 curvas
+  visibles (102 px de cabecera en el escenario de 6 pistas con una de
+  10 curvas, contra ~354 px en v1.4.1); la gráfica recupera la mayor
+  parte de la altura y todas las pistas siguen arrancando alineadas,
+  con Fecha/Hora junto al eje.
+- **Scroll interno tras 4 curvas**: la pista con más curvas recorre su
+  lista con barra visible e indicador «+n» en el título; pulsar «+n»
+  despliega todas las curvas sobre la gráfica sin empujarla. La rueda
+  sobre la lista la desplaza y al llegar a su extremo vuelve a mandar
+  sobre la gráfica.
+- **Sin dato, sin -999.25**: el centinela -999.25 de los reportes Excel
+  (y -9999) se trata como nulo al cargar y se muestra «—»; los
+  negativos reales pequeños se conservan. Nombre de curva con más
+  sitio y valor en vivo sin corchetes.
+
 ## 1.4.1 — Monitor cerrable y cabeceras de pista sin encimar (16 dic 2026)
 
 - **Cerrar el Monitor**: botón × visible en la cabecera del Monitor (y

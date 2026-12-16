@@ -231,7 +231,10 @@
       for (let c = 1; c < nCols; c++) {
         let v = row[c];
         v = (v === null || v === undefined || v === '') ? NaN : Number(v);
-        if (!isFinite(v) || Math.abs(v + 9999) < 1e-6) v = NaN;
+        // Centinelas de «sin dato» de los reportes de campo: -999.25
+        // (nulo LAS clasico) y -9999. Solo el valor exacto, para no
+        // ocultar negativos reales pequeños.
+        if (!isFinite(v) || Math.abs(v + 9999) < 1e-6 || Math.abs(v + 999.25) < 1e-6) v = NaN;
         columns[c - 1][r] = v;
       }
     }
