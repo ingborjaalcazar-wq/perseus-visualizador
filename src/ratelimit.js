@@ -10,6 +10,8 @@
  */
 'use strict';
 
+const { nameKey } = require('./services');
+
 const WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILED = 5;
 
@@ -37,7 +39,9 @@ function accountKey(req) {
   const raw = req.body && (typeof req.body.username === 'string'
     ? req.body.username
     : req.body.name);
-  const name = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  // Misma normalización que el login (sin acentos/mayúsculas): variar
+  // acentos ya no crea un bucket nuevo para la misma cuenta.
+  const name = typeof raw === 'string' ? nameKey(raw) : '';
   return name ? `acct:${name}` : null;
 }
 
@@ -64,7 +68,7 @@ function authLimiter(req, res, next) {
       // contando todos los fallos.
       const pw = req.body && (req.body.password !== undefined ? req.body.password : req.body.currentPassword);
       if (acct && typeof pw === 'string' && pw.length >= 8) recordFailure(acct);
-      console.log(`[auth] intento fallido en ${req.path} (IP ${req.ip}${acct ? ', cuenta ' + acct.slice(5) : ''})`);
+      console.log(`[auth] intento fallido en ${req.path} (IP ${String(req.ip || '').replace(/[^0-9a-fA-F.:]/g, '')}${acct ? ', cuenta ' + acct.slice(5).replace(/[^\p{L}\p{N}._-]/gu, '') : ''})`);
     } else if (res.statusCode < 400) {
       buckets.delete(ipKey);
       if (acct) buckets.delete(acct);
@@ -73,4 +77,21 @@ function authLimiter(req, res, next) {
   next();
 }
 
-module.exports = { authLimiter, MAX_FAILED, WINDOW_MS };
+/* Freno general por IP para toda la API: evita inundar la instancia Free
+ * (status/login bcrypt) sin bloquear a todo el grupo por un atacante.
+ * 300 peticiones/min por IP es muy por encima del uso normal del visor. */
+const generalBuckets = new Map();
+function generalLimiter(req, res, next) {
+  const now = Date.now();
+  const key = `gen:${req.ip || 'sin-ip'}`;
+  const list = (generalBuckets.get(key) || []).filter((t) => now - t < 60000);
+  list.push(now);
+  generalBuckets.set(key, list);
+  if (generalBuckets.size > 5000) generalBuckets.clear();
+  if (list.length > 300) {
+    return res.status(429).json({ error: 'Demasiadas peticiones. Espera un minuto.' });
+  }
+  next();
+}
+
+module.exports = { authLimiter, generalLimiter, MAX_FAILED, WINDOW_MS };

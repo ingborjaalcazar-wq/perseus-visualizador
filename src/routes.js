@@ -11,9 +11,12 @@ const crypto = require('crypto');
 const db = require('./db');
 const auth = require('./auth');
 const { ApiError } = require('./services');
-const { authLimiter } = require('./ratelimit');
+const { authLimiter, generalLimiter } = require('./ratelimit');
+const { nameKey } = require('./services');
 
 const router = express.Router();
+router.use(generalLimiter);
+router.use((req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 
 function asyncHandler(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -39,11 +42,16 @@ function tokensEqual(a, b) {
 
 /* ---------- Estado y acceso ---------- */
 
+let setupCache = { at: 0, needed: null };
 router.get('/status', asyncHandler(async (req, res) => {
-  const count = await db.get('SELECT COUNT(*) AS n FROM perseus_users');
-  res.setHeader('Cache-Control', 'no-store');
+  // COUNT cacheado 5 s: el keepalive sigue tocando la base en cada chequeo
+  // (cada 3 días) y una inundación de /status no golpea la base cada vez.
+  if (Date.now() - setupCache.at > 5000 || setupCache.needed === null) {
+    const count = await db.get('SELECT COUNT(*) AS n FROM perseus_users');
+    setupCache = { at: Date.now(), needed: Number(count.n) === 0 };
+  }
   res.json({
-    setupNeeded: Number(count.n) === 0,
+    setupNeeded: setupCache.needed,
     loggedIn: Boolean(req.user),
     user: auth.publicUser(req.user),
     // Expiración de la sesión propia (null sin sesión): el visor avisa
@@ -64,19 +72,36 @@ router.post('/setup', authLimiter, asyncHandler(async (req, res) => {
     throw new ApiError(403, 'Token de configuración inválido.');
   }
   const user = await auth.setupAdmin(username, displayName, password);
+  setupCache = { at: Date.now(), needed: false };
+  await auth.recordAudit('setup_admin', user, user, req.ip, null);
   await auth.createSession(res, user.id);
   res.json({ ok: true, user: auth.publicUser(user) });
 }));
 
 router.post('/auth/login', authLimiter, asyncHandler(async (req, res) => {
   const { username, password } = req.body || {};
-  if (!username || !password) throw new ApiError(400, 'Escribe tu usuario y tu contraseña.');
-  const user = await auth.loginUser(username, password);
-  await auth.createSession(res, user.id);
+  if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
+    throw new ApiError(400, 'Escribe tu usuario y tu contraseña.');
+  }
+  let user;
+  try {
+    user = await auth.loginUser(username, password);
+  } catch (err) {
+    if (err && err.status === 401) {
+      await auth.recordAudit('login_failed', null, { username: nameKey(username) }, req.ip, null);
+    }
+    throw err;
+  }
+  await db.run('UPDATE perseus_users SET last_login_at = ? WHERE id = ?', [new Date().toISOString(), user.id]);
+  user.last_login_at = new Date().toISOString();
+  await auth.recordAudit('login_ok', user, user, req.ip, null);
+  const previous = req.cookies && req.cookies[auth.COOKIE_NAME];
+  await auth.createSession(res, user.id, previous);
   res.json({ ok: true, user: auth.publicUser(user) });
 }));
 
 router.post('/auth/logout', asyncHandler(async (req, res) => {
+  if (req.user) await auth.recordAudit('logout', req.user, req.user, req.ip, null);
   await auth.destroySession(req, res);
   res.json({ ok: true });
 }));
@@ -85,14 +110,16 @@ router.post('/auth/logout', asyncHandler(async (req, res) => {
 // actual. Con rate limiting (5 fallos/15 min); sus 401 cuentan como fallos.
 router.post('/auth/change-password', authLimiter, auth.requireAuth, asyncHandler(async (req, res) => {
   const { currentPassword, newPassword, confirm } = req.body || {};
-  const token = req.cookies && req.cookies[auth.COOKIE_NAME];
-  await auth.changePassword(req.user.id, currentPassword, newPassword, confirm, token ? auth.hashToken(token) : null);
+  if (typeof currentPassword !== 'string') throw new ApiError(400, 'Escribe tu contraseña actual.');
+  await auth.changePassword(req.user.id, currentPassword, newPassword, confirm, null);
+  await auth.rotateSession(req, res, req.user.id);
+  await auth.recordAudit('password_changed', req.user, req.user, req.ip, null);
   res.json({ ok: true, message: 'Contraseña actualizada. Las demás sesiones se cerraron.' });
 }));
 
 router.get('/me', auth.requireAuth, asyncHandler(async (req, res) => {
   const row = await db.get(
-    'SELECT id, username, display_name, role, active FROM perseus_users WHERE id = ?',
+    'SELECT id, username, display_name, role, active, must_change_password, created_at, last_login_at FROM perseus_users WHERE id = ?',
     [req.user.id]
   );
   res.json({ user: auth.publicUser(row) });
@@ -102,26 +129,43 @@ router.get('/me', auth.requireAuth, asyncHandler(async (req, res) => {
 
 router.get('/admin/users', auth.requireAdmin, asyncHandler(async (req, res) => {
   const rows = await db.all(
-    'SELECT id, username, display_name, role, active, created_at FROM perseus_users ORDER BY username'
+    'SELECT id, username, display_name, role, active, must_change_password, created_at, last_login_at FROM perseus_users ORDER BY username'
   );
   res.json({ users: rows.map((u) => auth.publicUser(u)) });
 }));
 
 router.post('/admin/users', auth.requireAdmin, asyncHandler(async (req, res) => {
-  const { username, displayName, password } = req.body || {};
-  // El rol del body se ignora; por esta ruta solo se crean usuarios normales.
-  const user = await auth.createUser(username, displayName, password);
+  const { username, displayName, password, role } = req.body || {};
+  const user = await auth.createUser(username, displayName, password, role === undefined ? 'user' : role);
+  setupCache = { at: Date.now(), needed: false };
+  await auth.recordAudit('user_created', req.user, user, req.ip, 'rol ' + user.role);
   res.json({ ok: true, user: auth.publicUser(user) });
 }));
 
 router.post('/admin/users/:id/deactivate', auth.requireAdmin, asyncHandler(async (req, res) => {
   const out = await auth.setUserActive(req.user.id, paramId(req), false);
-  res.json({ ok: true, ...out });
+  await auth.recordAudit('user_deactivated', req.user, out.user, req.ip, null);
+  res.json({ ok: true, active: out.active });
 }));
 
 router.post('/admin/users/:id/activate', auth.requireAdmin, asyncHandler(async (req, res) => {
   const out = await auth.setUserActive(req.user.id, paramId(req), true);
-  res.json({ ok: true, ...out });
+  await auth.recordAudit('user_activated', req.user, out.user, req.ip, null);
+  res.json({ ok: true, active: out.active });
+}));
+
+router.post('/admin/users/:id/role', auth.requireAdmin, asyncHandler(async (req, res) => {
+  const { role } = req.body || {};
+  const out = await auth.setUserRole(req.user.id, paramId(req), role);
+  await auth.recordAudit(role === 'admin' ? 'user_promoted_admin' : 'user_demoted_admin', req.user, out.user, req.ip, null);
+  res.json({ ok: true, role: out.role });
+}));
+
+router.get('/admin/audit', auth.requireAdmin, asyncHandler(async (req, res) => {
+  const rows = await db.all(
+    'SELECT id, created_at, actor_username, action, target_username, ip, detail FROM perseus_audit ORDER BY id DESC LIMIT 100'
+  );
+  res.json({ events: rows });
 }));
 
 /** Restablecimiento de la contraseña de un usuario por el administrador.
@@ -130,7 +174,8 @@ router.post('/admin/users/:id/activate', auth.requireAdmin, asyncHandler(async (
 router.post('/admin/users/:id/reset-password', auth.requireAdmin, asyncHandler(async (req, res) => {
   const { password } = req.body || {};
   const id = paramId(req);
-  await auth.resetUserPassword(id, password);
+  const out = await auth.resetUserPassword(req.user.id, id, password);
+  await auth.recordAudit('password_reset', req.user, out.user, req.ip, null);
   res.json({ ok: true });
 }));
 

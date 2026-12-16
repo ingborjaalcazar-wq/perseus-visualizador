@@ -3,7 +3,7 @@ services:
     name: perseus-visualizador
     env: node
     plan: free
-    buildCommand: npm ci
+    buildCommand: npm ci && npm test
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
@@ -13,5 +13,5 @@ services:
         value: "26.13.1"
       - key: DATABASE_URL
         sync: false
-      - key: SETUP_TOKEN
-        generateValue: true
+      # SETUP_TOKEN NO se declara: solo se crea temporalmente en una
+      # recuperación (ver docs/RECUPERACION.md) y se retira después.

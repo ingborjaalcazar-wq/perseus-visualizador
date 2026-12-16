@@ -7,8 +7,8 @@
 <script>
   // Tema guardado en el visor (perseus_theme): el acceso lo respeta si existe.
   try {
-    if (localStorage.getItem('perseus_theme') === 'light') document.documentElement.dataset.theme = 'light';
-  } catch (_) { /* localStorage no disponible: tema oscuro por defecto */ }
+    document.documentElement.dataset.theme = localStorage.getItem('perseus_theme') === 'light' ? 'light' : 'dark';
+  } catch (_) { document.documentElement.dataset.theme = 'dark'; }
 </script>
 <style>
   * { box-sizing: border-box; }
@@ -22,7 +22,17 @@
   label { display: block; font-size: 13px; color: #b9b9c0; margin: 12px 0 4px; }
   input[type=text], input[type=password] { width: 100%; padding: 10px 12px; border-radius: 6px;
     border: 1px solid #3a3a40; background: #0f0f11; color: #e9e9ec; font-size: 15px; }
-  input:focus { outline: none; border-color: #c9822c; }
+  input:focus { border-color: #c9822c; }
+  :focus-visible { outline: 3px solid #c9822c; outline-offset: 2px; }
+  button, a, input, select { min-height: 40px; }
+  select { width:100%; padding:10px 12px; border-radius:6px; border:1px solid #3a3a40; background:#0f0f11; color:#e9e9ec; font-size:15px; }
+  .table-wrap { overflow-x:auto; }
+  .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:end; margin:18px 0 6px; }
+  .toolbar .grow { flex:1; min-width:180px; }
+  .theme-btn { position:absolute; top:18px; right:18px; margin:0; padding:8px 12px; }
+  .logo { display:block; margin:0 auto 8px; width:54px; height:54px; color:#c9822c; }
+  .audit { font-size:13px; }
+  .audit li { margin:6px 0; }
   button { background: #c9822c; color: #111; border: 0; border-radius: 6px; padding: 11px 18px;
     font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 18px; }
   button.secondary { background: transparent; color: #c9822c; border: 1px solid #c9822c; }
@@ -59,10 +69,20 @@
     background: #fff; border-color: #c9ced9; color: #171a21; }
   html[data-theme="light"] th, html[data-theme="light"] td { border-bottom-color: #dde1e9; }
   html[data-theme="light"] .badge { background: #eef0f4; }
+  html[data-theme="light"] h1 { color:#8a4b0f; }
+  html[data-theme="light"] .sub, html[data-theme="light"] .hint, html[data-theme="light"] .waking { color:#475569; }
+  html[data-theme="light"] .msg.err { color:#b42318; }
+  html[data-theme="light"] .msg.ok { color:#067647; }
+  html[data-theme="light"] th { color:#475569; }
+  html[data-theme="light"] select { background:#fff; border-color:#c9ced9; color:#171a21; }
+  html[data-theme="light"] button.secondary { color:#8a4b0f; border-color:#8a4b0f; }
+  @media (max-width:640px){ .wrap{padding:28px 14px 48px} .card{padding:18px} button{width:100%} .mini{width:auto} .theme-btn{width:auto} }
 </style>
 </head>
 <body>
+<button type="button" id="theme-btn" class="secondary theme-btn" aria-label="Cambiar tema claro u oscuro">Tema</button>
 <div class="wrap">
+  <svg class="logo" viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M35 55 Q50 80 65 55 L65 40 Q50 30 35 40 Z"/><path d="M40 50 L45 50 M55 50 L60 50"/><path d="M35 40 C20 30, 20 10, 40 20 C30 5, 50 5, 50 20 C50 5, 70 5, 60 20 C80 10, 80 30, 65 40"/><path d="M30 45 C10 40, 10 60, 25 55"/><path d="M70 45 C90 40, 90 60, 75 55"/></svg>
   <h1>PERSEUS</h1>
   <p class="sub">Análisis de Parámetros Operativos</p>
 
@@ -86,7 +106,7 @@
       <label for="su-token">Token de configuración</label>
       <input id="su-token" type="password" autocomplete="off" required>
       <button type="submit">Crear administrador y entrar</button>
-      <div id="setup-msg" class="msg"></div>
+      <div id="setup-msg" class="msg" aria-live="polite"></div>
     </form>
   </section>
 
@@ -98,8 +118,9 @@
       <input id="li-user" type="text" autocomplete="username" required>
       <label for="li-pass">Contraseña</label>
       <input id="li-pass" type="password" autocomplete="current-password" required>
+      <label class="show-pass"><input id="li-show" type="checkbox"> Mostrar contraseña</label>
       <button type="submit">Entrar</button>
-      <div id="login-msg" class="msg"></div>
+      <div id="login-msg" class="msg" aria-live="polite"></div>
     </form>
     <p class="hint">Acceso solo para el grupo cerrado. Si no tienes cuenta, pídele al administrador que te cree una.</p>
   </section>
@@ -108,12 +129,16 @@
   <section id="app-card" class="card hidden">
     <h2 id="welcome"></h2>
     <p class="hint">Mi cuenta</p>
+    <p id="must-change" class="msg err hidden" aria-live="polite">Debes cambiar tu contraseña temporal antes de entrar al visor.</p>
     <div class="row">
       <button id="open-viewer" type="button">Abrir visor</button>
       <button id="logout-btn" type="button" class="secondary">Cerrar sesión</button>
     </div>
-    <div id="app-msg" class="msg"></div>
+    <div id="app-msg" class="msg" aria-live="polite"></div>
 
+    <h2 style="margin-top:28px">Ayuda rápida</h2>
+    <p class="hint">LAS: secciones ~WELL, ~CURVE y ~ASCII; la primera curva es profundidad o tiempo. Excel: primera columna <b>DATE</b> con fecha dd/mm/aaaa hh:mm y una columna numérica por curva, p. ej. ROP (M/H). Máximo 50 MB por archivo.</p>
+    <div class="row"><a href="/ejemplo.las"><button type="button" class="secondary">Descargar LAS de ejemplo</button></a></div>
     <h2 style="margin-top:28px">Cambiar mi contraseña</h2>
     <form id="change-form">
       <label for="cp-current">Contraseña actual</label>
@@ -123,7 +148,7 @@
       <label for="cp-confirm">Confirmar contraseña nueva</label>
       <input id="cp-confirm" type="password" autocomplete="new-password" required minlength="8">
       <button type="submit">Actualizar contraseña</button>
-      <div id="change-msg" class="msg"></div>
+      <div id="change-msg" class="msg" aria-live="polite"></div>
     </form>
   </section>
 
@@ -135,16 +160,27 @@
       <input id="cu-user" type="text" autocomplete="off" required minlength="3">
       <label for="cu-name">Nombre visible</label>
       <input id="cu-name" type="text" autocomplete="off" required>
-      <label for="cu-pass">Contraseña inicial (mínimo 8 caracteres)</label>
+      <label for="cu-role">Rol</label>
+      <select id="cu-role"><option value="user">Usuario</option><option value="admin">Administrador</option></select>
+      <label for="cu-pass">Contraseña temporal (mínimo 8 caracteres; se le pedirá cambiarla al entrar)</label>
       <input id="cu-pass" type="password" autocomplete="new-password" required minlength="8">
+      <label class="show-pass"><input id="cu-show" type="checkbox"> Mostrar contraseña</label>
+      <div class="row">
+        <button type="button" id="cu-generate" class="secondary">Generar temporal</button>
+        <button type="button" id="cu-copy" class="secondary">Copiar contraseña</button>
+      </div>
       <button type="submit">Crear usuario</button>
-      <div id="create-msg" class="msg"></div>
+      <div id="create-msg" class="msg" aria-live="polite"></div>
     </form>
-    <table>
-      <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th>Acciones</th></tr></thead>
+    <div class="toolbar"><div class="grow"><label for="user-search">Buscar usuario</label>
+    <input id="user-search" type="text" placeholder="Usuario, nombre o rol"></div></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th>Alta</th><th>Último acceso</th><th>Acciones</th></tr></thead>
       <tbody id="users-body"></tbody>
-    </table>
-    <div id="admin-msg" class="msg"></div>
+    </table></div>
+    <div id="admin-msg" class="msg" aria-live="polite"></div>
+    <h2 style="margin-top:28px">Auditoría reciente</h2>
+    <ul id="audit-list" class="audit"></ul>
   </section>
 </div>
 
@@ -164,7 +200,7 @@
         <button type="submit" id="rp-submit">Restablecer</button>
         <button type="button" id="rp-cancel" class="secondary">Cancelar</button>
       </div>
-      <div id="reset-msg" class="msg"></div>
+      <div id="reset-msg" class="msg" aria-live="polite"></div>
     </form>
   </div>
 </div>
@@ -174,11 +210,37 @@
 
 const $ = (id) => document.getElementById(id);
 let me = null;
+let allUsers = [];
+let lastFocus = null;
 
 function showMsg(el, text, ok) {
   el.textContent = text || '';
   el.className = 'msg' + (text ? (ok ? ' ok' : ' err') : '');
 }
+
+function fmtDate(v) {
+  if (!v) return '—';
+  const d = new Date(v);
+  return isNaN(d) ? '—' : d.toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' });
+}
+$('theme-btn').addEventListener('click', () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('perseus_theme', next); } catch (_) {}
+});
+$('li-show').addEventListener('change', (e) => { $('li-pass').type = e.target.checked ? 'text' : 'password'; });
+$('cu-show').addEventListener('change', (e) => { $('cu-pass').type = e.target.checked ? 'text' : 'password'; });
+$('cu-generate').addEventListener('click', () => {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const bytes = new Uint8Array(14); crypto.getRandomValues(bytes);
+  $('cu-pass').value = Array.from(bytes, (b) => chars[b % chars.length]).join('');
+  $('cu-pass').type = 'text'; $('cu-show').checked = true;
+  showMsg($('create-msg'), 'Contraseña temporal generada. Cópiala y entrégala por un canal seguro.', true);
+});
+$('cu-copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('cu-pass').value); showMsg($('create-msg'), 'Contraseña copiada.', true); }
+  catch (_) { $('cu-pass').select(); showMsg($('create-msg'), 'No se pudo copiar automáticamente; cópiala manualmente.'); }
+});
 
 async function api(path, method, body) {
   const res = await fetch(path, {
@@ -200,62 +262,108 @@ function render(status) {
   $('admin-card').classList.toggle('hidden', !status.loggedIn || !status.user || status.user.role !== 'admin');
   if (status.loggedIn && status.user) {
     me = status.user;
+    $('must-change').classList.toggle('hidden', !status.user.must_change_password);
+    $('open-viewer').disabled = Boolean(status.user.must_change_password);
     $('welcome').textContent = 'Hola, ' + (status.user.display_name || status.user.username);
     if (status.user.role === 'admin') loadUsers();
   }
 }
 
 async function refresh() {
+  $('waking-card').classList.remove('hidden');
   try {
-    render(await api('/api/status'));
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    const res = await fetch('/api/status', { signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error('Error ' + res.status);
+    render(await res.json());
   } catch (e) {
-    $('waking-card').classList.add('hidden');
-    showMsg($('login-msg'), 'No se pudo contactar al servidor: ' + e.message);
-    $('login-card').classList.remove('hidden');
+    $('waking-card').innerHTML = 'No se pudo contactar al servidor. <button type="button" class="secondary" onclick="location.reload()">Reintentar</button>';
   }
 }
 
 async function loadUsers() {
   try {
     const data = await api('/api/admin/users');
-    const tb = $('users-body');
-    tb.innerHTML = '';
-    for (const u of data.users) {
-      const tr = document.createElement('tr');
-      const isMe = me && u.id === me.id;
-      tr.innerHTML =
-        '<td>' + esc(u.username) + '</td>' +
-        '<td>' + esc(u.display_name) + '</td>' +
-        '<td><span class="badge' + (u.role === 'admin' ? ' admin' : '') + '">' + esc(u.role) + '</span></td>' +
-        '<td>' + (u.active ? 'Activo' : '<span class="badge off">Inactivo</span>') + '</td>' +
-        '<td></td>';
-      const td = tr.lastElementChild;
-      if (u.role !== 'admin' && !isMe) {
-        const reset = document.createElement('button');
-        reset.type = 'button'; reset.className = 'mini secondary'; reset.textContent = 'Restablecer contraseña';
-        reset.onclick = () => openResetModal(u);
-        td.appendChild(reset);
-      }
-      if (!isMe) {
-        const tog = document.createElement('button');
-        tog.type = 'button'; tog.className = 'mini ' + (u.active ? 'danger' : 'secondary');
-        tog.textContent = u.active ? 'Desactivar' : 'Reactivar';
-        tog.onclick = async () => {
-          if (u.active && !confirm('¿Desactivar a ' + u.username + '? Se cerrarán sus sesiones y no podrá entrar hasta reactivarlo.')) return;
-          try {
-            await api('/api/admin/users/' + u.id + (u.active ? '/deactivate' : '/activate'), 'POST');
-            showMsg($('admin-msg'), 'Usuario ' + u.username + (u.active ? ' desactivado.' : ' reactivado.'), true);
-            loadUsers();
-          } catch (e) { showMsg($('admin-msg'), e.message); }
-        };
-        td.appendChild(tog);
-      }
-      tb.appendChild(tr);
-    }
+    allUsers = data.users;
+    renderUsers();
+    loadAudit();
   } catch (e) {
     showMsg($('admin-msg'), e.message);
   }
 }
+
+async function loadAudit() {
+  try {
+    const data = await api('/api/admin/audit');
+    const ul = $('audit-list');
+    ul.innerHTML = '';
+    if (!data.events.length) { ul.innerHTML = '<li>Sin eventos todavía.</li>'; return; }
+    const labels = { login_ok:'Inicio de sesión', login_failed:'Inicio fallido', logout:'Cierre de sesión',
+      user_created:'Usuario creado', user_deactivated:'Usuario desactivado', user_activated:'Usuario reactivado',
+      password_reset:'Contraseña restablecida', password_changed:'Contraseña cambiada',
+      user_promoted_admin:'Promovido a administrador', user_demoted_admin:'Degradado a usuario', setup_admin:'Administrador inicial creado' };
+    for (const ev of data.events) {
+      const li = document.createElement('li');
+      li.textContent = fmtDate(ev.created_at) + ' · ' + (labels[ev.action] || ev.action) +
+        (ev.actor_username ? ' · por ' + ev.actor_username : '') +
+        (ev.target_username ? ' · sobre ' + ev.target_username : '') +
+        (ev.ip ? ' · IP ' + ev.ip : '');
+      ul.appendChild(li);
+    }
+  } catch (_) { /* la auditoría no bloquea el panel */ }
+}
+
+function renderUsers() {
+  const q = ($('user-search').value || '').toLowerCase().trim();
+  const tb = $('users-body');
+  tb.innerHTML = '';
+  const list = allUsers.filter((u) => !q || (u.username + ' ' + u.display_name + ' ' + u.role).toLowerCase().includes(q));
+  if (!list.length) {
+    tb.innerHTML = '<tr><td colspan="7">Ningún usuario coincide con la búsqueda.</td></tr>';
+    return;
+  }
+  for (const u of list) {
+    const tr = document.createElement('tr');
+    const isMe = me && u.id === me.id;
+    tr.innerHTML =
+      '<td>' + esc(u.username) + '</td>' +
+      '<td>' + esc(u.display_name) + '</td>' +
+      '<td><span class="badge' + (u.role === 'admin' ? ' admin' : '') + '">' + (u.role === 'admin' ? 'Administrador' : 'Usuario') + '</span></td>' +
+      '<td>' + (u.active ? 'Activo' : '<span class="badge off">Inactivo</span>') + (u.must_change_password ? ' <span class="badge">Debe cambiar contraseña</span>' : '') + '</td>' +
+      '<td>' + esc(fmtDate(u.created_at)) + '</td>' +
+      '<td>' + esc(fmtDate(u.last_login_at)) + '</td>' +
+      '<td></td>';
+    const td = tr.lastElementChild;
+    const mkBtn = (text, cls, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'mini ' + cls; b.textContent = text;
+      b.onclick = async () => { b.disabled = true; try { await fn(); } finally { b.disabled = false; } };
+      td.appendChild(b);
+    };
+    if (!isMe) mkBtn('Restablecer contraseña', 'secondary', async () => openResetModal(u));
+    if (!isMe) mkBtn(u.role === 'admin' ? 'Degradar a usuario' : 'Promover a administrador', 'secondary', async () => {
+      const role = u.role === 'admin' ? 'user' : 'admin';
+      if (!confirm('¿' + (role === 'admin' ? 'Promover a administrador' : 'Degradar a usuario') + ' a ' + u.username + '?')) return;
+      try {
+        await api('/api/admin/users/' + u.id + '/role', 'POST', { role });
+        showMsg($('admin-msg'), 'Rol de ' + u.username + ' actualizado.', true);
+        loadUsers();
+      } catch (e) { showMsg($('admin-msg'), e.message); }
+    });
+    if (!isMe) mkBtn(u.active ? 'Desactivar' : 'Reactivar', u.active ? 'danger' : 'secondary', async () => {
+      if (u.active && !confirm('¿Desactivar a ' + u.username + '? Se cerrarán sus sesiones y no podrá entrar hasta reactivarlo.')) return;
+      try {
+        await api('/api/admin/users/' + u.id + (u.active ? '/deactivate' : '/activate'), 'POST');
+        showMsg($('admin-msg'), 'Usuario ' + u.username + (u.active ? ' desactivado.' : ' reactivado.'), true);
+        loadUsers();
+      } catch (e) { showMsg($('admin-msg'), e.message); }
+    });
+    tb.appendChild(tr);
+  }
+}
+$('user-search').addEventListener('input', renderUsers);
 
 let resetTarget = null;
 function openResetModal(u) {
@@ -265,6 +373,7 @@ function openResetModal(u) {
   $('rp-new').type = 'password';
   $('rp-confirm').type = 'password';
   showMsg($('reset-msg'), '');
+  lastFocus = document.activeElement;
   $('reset-overlay').classList.remove('hidden');
   $('rp-new').focus();
 }
@@ -272,7 +381,16 @@ function closeResetModal() {
   resetTarget = null;
   $('reset-overlay').classList.add('hidden');
   $('reset-form').reset();
+  if (lastFocus && lastFocus.focus) lastFocus.focus();
 }
+$('reset-overlay').addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Tab') return;
+  const items = Array.from($('reset-overlay').querySelectorAll('input, button')).filter((x) => !x.disabled);
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1];
+  if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+  else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+});
 $('rp-cancel').addEventListener('click', closeResetModal);
 $('reset-overlay').addEventListener('click', (ev) => { if (ev.target === $('reset-overlay')) closeResetModal(); });
 document.addEventListener('keydown', (ev) => {
@@ -334,12 +452,11 @@ $('login-form').addEventListener('submit', async (ev) => {
   btn.disabled = true;
   btn.textContent = 'Entrando…';
   try {
-    await api('/api/auth/login', 'POST', {
+    const data = await api('/api/auth/login', 'POST', {
       username: $('li-user').value.trim(),
       password: $('li-pass').value,
     });
-    // Directo al visor; Mi cuenta / Administración quedan en / y en la
-    // barra del visor.
+    if (data.user && data.user.must_change_password) { refresh(); btn.disabled = false; btn.textContent = 'Entrar'; return; }
     location.href = '/viewer';
     return;
   } catch (e) { showMsg($('login-msg'), e.message); }
@@ -359,19 +476,23 @@ $('change-form').addEventListener('submit', async (ev) => {
     });
     showMsg($('change-msg'), data.message || 'Contraseña actualizada.', true);
     ev.target.reset();
+    refresh();
   } catch (e) { showMsg($('change-msg'), e.message); }
   btn.disabled = false;
 });
 
 $('create-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
-  const btn = ev.target.querySelector('button');
+  const btn = ev.target.querySelector('button[type=submit]');
+  const roleLabel = $('cu-role').value === 'admin' ? 'Administrador' : 'Usuario';
+  if (!confirm('Crear cuenta ' + $('cu-user').value.trim() + ' (' + $('cu-name').value.trim() + ') como ' + roleLabel + '. Deberá cambiar la contraseña temporal al entrar. ¿Continuar?')) return;
   btn.disabled = true;
   try {
     const data = await api('/api/admin/users', 'POST', {
       username: $('cu-user').value.trim(),
       displayName: $('cu-name').value.trim(),
       password: $('cu-pass').value,
+      role: $('cu-role').value,
     });
     showMsg($('create-msg'), 'Usuario ' + data.user.username + ' creado.', true);
     ev.target.reset();

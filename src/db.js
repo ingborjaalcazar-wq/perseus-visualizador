@@ -45,7 +45,10 @@ function init() {
       // (MITM) sin que el cliente lo detecte; la conexión sigue cifrada,
       // pero la identidad del servidor no se verifica.
       ssl: { rejectUnauthorized: false },
-      max: 10,
+      max: 5,
+      connectionTimeoutMillis: 5000,
+      query_timeout: 10000,
+      idleTimeoutMillis: 30000,
     });
     pool.on('error', (err) => console.error('[pg] error del pool:', err.message));
   } else {
@@ -155,6 +158,8 @@ CREATE TABLE IF NOT EXISTS perseus_users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user',
   active INTEGER NOT NULL DEFAULT 1,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  last_login_at TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS perseus_sessions (
@@ -162,9 +167,17 @@ CREATE TABLE IF NOT EXISTS perseus_sessions (
   token_hash TEXT NOT NULL UNIQUE,
   user_id INTEGER NOT NULL REFERENCES perseus_users(id),
   expires_at TEXT NOT NULL,
+  last_seen_at TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_perseus_sessions_user ON perseus_sessions(user_id);
+CREATE TABLE IF NOT EXISTS perseus_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL, actor_id INTEGER, actor_username TEXT,
+  action TEXT NOT NULL, target_id INTEGER, target_username TEXT,
+  ip TEXT, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_perseus_audit_created ON perseus_audit(created_at DESC);
 `;
 
 const DDL_PG = `
@@ -176,6 +189,8 @@ CREATE TABLE IF NOT EXISTS perseus_users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'user',
   active INTEGER NOT NULL DEFAULT 1,
+  must_change_password INTEGER NOT NULL DEFAULT 0,
+  last_login_at TEXT,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS perseus_sessions (
@@ -183,13 +198,63 @@ CREATE TABLE IF NOT EXISTS perseus_sessions (
   token_hash TEXT NOT NULL UNIQUE,
   user_id INTEGER NOT NULL REFERENCES perseus_users(id),
   expires_at TEXT NOT NULL,
+  last_seen_at TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_perseus_sessions_user ON perseus_sessions(user_id);
+CREATE TABLE IF NOT EXISTS perseus_audit (
+  id SERIAL PRIMARY KEY,
+  created_at TEXT NOT NULL, actor_id INTEGER, actor_username TEXT,
+  action TEXT NOT NULL, target_id INTEGER, target_username TEXT,
+  ip TEXT, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_perseus_audit_created ON perseus_audit(created_at DESC);
 `;
+
+async function columnExists(table, column) {
+  if (USE_PG) {
+    const row = await get(
+      'SELECT 1 AS ok FROM information_schema.columns WHERE table_name = ? AND column_name = ?',
+      [table, column]
+    );
+    return Boolean(row);
+  }
+  const rows = await all(`PRAGMA table_info(${table})`);
+  return rows.some((r) => r.name === column);
+}
 
 async function migrate() {
   await exec(USE_PG ? DDL_PG : DDL_SQLITE);
+  // Migración compatible hacia adelante para bases ya existentes.
+  // must_change_password nace en 0: el admin actual no queda bloqueado;
+  // solo cuentas creadas/restablecidas tras este despliegue lo llevan en 1.
+  const additions = [
+    ['perseus_users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0'],
+    ['perseus_users', 'last_login_at', 'TEXT'],
+    ['perseus_sessions', 'last_seen_at', 'TEXT'],
+  ];
+  for (const [table, column, type] of additions) {
+    if (!(await columnExists(table, column))) {
+      await exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
+  }
+  await exec('UPDATE perseus_sessions SET last_seen_at = created_at WHERE last_seen_at IS NULL');
+}
+
+/** Prueba de base con timeout corto para /api/health (sin filtrar detalle). */
+async function ping(timeoutMs = 2000) {
+  let timer;
+  try {
+    await Promise.race([
+      get('SELECT 1 AS ok'),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); }),
+    ]);
+    return true;
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function close() {
@@ -207,5 +272,6 @@ module.exports = {
   insert,
   exec,
   tx,
+  ping,
   close,
 };

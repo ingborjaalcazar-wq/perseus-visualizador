@@ -207,14 +207,16 @@ async function main() {
 
     console.log('\n-- Permisos de usuario normal --');
     r = await req(BASE, 'POST', '/api/auth/login', { username: 'ana', password: 'ana12345' });
-    check('ana entra con su contraseña', r.status === 200);
+    check('ana entra con contraseña temporal y must_change_password', r.status === 200 && r.json.user.must_change_password === true);
     const anaCookie = sessionCookie(r);
+    r = await req(BASE, 'GET', '/viewer', null, anaCookie);
+    check('con cambio forzado pendiente, /viewer redirige a Mi cuenta', r.status === 302);
     r = await req(BASE, 'GET', '/api/admin/users', null, anaCookie);
     check('ana no puede listar usuarios -> 403', r.status === 403);
     r = await req(BASE, 'POST', '/api/admin/users', { username: 'x', displayName: 'X', password: 'xxxx1234' }, anaCookie);
     check('ana no puede crear usuarios -> 403', r.status === 403);
     r = await req(BASE, 'GET', '/viewer', null, anaCookie);
-    check('ana abre el visor -> 200', r.status === 200 && r.raw.includes('Perseus'));
+    check('ana aún no abre el visor hasta cambiar la temporal', r.status === 302);
     r = await req(BASE, 'POST', '/api/admin/users', { username: 'x', displayName: 'X', password: 'xxxx1234' });
     check('crear usuario sin sesión -> 401', r.status === 401);
 
@@ -222,7 +224,12 @@ async function main() {
     r = await req(BASE, 'POST', '/api/auth/change-password', { currentPassword: 'malactual', newPassword: 'anaNueva12', confirm: 'anaNueva12' }, anaCookie);
     check('cambio con contraseña actual incorrecta -> 401', r.status === 401);
     r = await req(BASE, 'POST', '/api/auth/change-password', { currentPassword: 'ana12345', newPassword: 'anaNueva12', confirm: 'anaNueva12' }, anaCookie);
-    check('cambio con contraseña actual correcta -> 200', r.status === 200);
+    check('cambio con contraseña actual correcta -> 200 y rota la sesión', r.status === 200 && Boolean(sessionCookie(r)) && sessionCookie(r) !== anaCookie);
+    const anaCookieRotated = sessionCookie(r);
+    r = await req(BASE, 'GET', '/viewer', null, anaCookie);
+    check('la cookie anterior al cambio ya no abre el visor', r.status === 302);
+    r = await req(BASE, 'GET', '/viewer', null, anaCookieRotated);
+    check('tras cambiar la temporal, ana abre el visor -> 200', r.status === 200 && r.raw.includes('Perseus'));
     r = await req(BASE, 'POST', '/api/auth/login', { username: 'ana', password: 'ana12345' });
     check('la contraseña vieja ya no sirve -> 401', r.status === 401);
     r = await req(BASE, 'POST', '/api/auth/login', { username: 'ana', password: 'anaNueva12' });
@@ -237,6 +244,10 @@ async function main() {
     r = await req(BASE, 'POST', '/api/auth/login', { username: 'ana', password: 'anaReset12' });
     check('tras el reset, la contraseña nueva sí sirve -> 200', r.status === 200);
     const anaCookie3 = sessionCookie(r);
+    check('tras reset del admin también hay cambio forzado', r.json.user.must_change_password === true);
+    r = await req(BASE, 'POST', '/api/auth/change-password', { currentPassword: 'anaReset12', newPassword: 'anaFinal123', confirm: 'anaFinal123' }, anaCookie3);
+    check('ana cambia la temporal del reset -> 200', r.status === 200);
+    const anaCookieFinal = sessionCookie(r);
     const adminRow = await req(BASE, 'GET', '/api/admin/users', null, adminCookie2);
     const adminId = adminRow.json.users.find((u) => u.username === 'admin').id;
     r = await req(BASE, 'POST', `/api/admin/users/${adminId}/reset-password`, { password: 'adminReset12' }, adminCookie2);
@@ -245,16 +256,39 @@ async function main() {
     console.log('\n-- Desactivar / reactivar --');
     r = await req(BASE, 'POST', `/api/admin/users/${anaId}/deactivate`, {}, adminCookie2);
     check('admin desactiva a ana -> 200', r.status === 200);
-    r = await req(BASE, 'GET', '/viewer', null, anaCookie3);
+    r = await req(BASE, 'GET', '/viewer', null, anaCookieFinal);
     check('la sesión de ana deja de abrir el visor -> 302', r.status === 302);
-    r = await req(BASE, 'POST', '/api/auth/login', { username: 'ana', password: 'anaReset12' });
+    r = await req(BASE, 'POST', '/api/auth/login', { username: 'ana', password: 'anaFinal123' });
     check('ana desactivada no puede entrar -> 401', r.status === 401);
     r = await req(BASE, 'POST', `/api/admin/users/${adminId}/deactivate`, {}, adminCookie2);
     check('el admin no puede desactivar su propia cuenta -> 400', r.status === 400);
     r = await req(BASE, 'POST', `/api/admin/users/${anaId}/activate`, {}, adminCookie2);
     check('admin reactiva a ana -> 200', r.status === 200);
-    r = await req(BASE, 'POST', '/api/auth/login', { username: 'ana', password: 'anaReset12' });
+    r = await req(BASE, 'POST', '/api/auth/login', { username: 'ana', password: 'anaFinal123' });
     check('ana reactivada entra de nuevo -> 200', r.status === 200);
+
+    console.log('\n-- Fase 3/4: segundo admin, auditoría, tipos --');
+    r = await req(BASE, 'POST', '/api/auth/login', { username: { x: 1 }, password: 'admin1234' }, adminCookie2);
+    check('login con username no-string -> 400 (no 500)', r.status === 400);
+    r = await req(BASE, 'POST', '/api/admin/users', { username: 'segundo', displayName: 'Segundo Admin', password: 'segundo123', role: 'admin' }, adminCookie2);
+    check('admin crea segundo administrador -> 200 rol admin', r.status === 200 && r.json.user.role === 'admin');
+    const segundoId = r.json.user.id;
+    r = await req(BASE, 'POST', `/api/admin/users/${adminId}/role`, { role: 'user' }, adminCookie2);
+    check('no degradarse a sí mismo -> 400', r.status === 400);
+    r = await req(BASE, 'POST', `/api/admin/users/${segundoId}/role`, { role: 'user' }, adminCookie2);
+    check('degradar al segundo admin -> 200', r.status === 200);
+    r = await req(BASE, 'POST', `/api/admin/users/${adminId}/role`, { role: 'user' }, adminCookie2);
+    check('no degradar al último admin -> 400', r.status === 400);
+    r = await req(BASE, 'GET', '/api/admin/users', null, adminCookie2);
+    check('lista trae alta y último acceso', r.json.users.every((u) => 'created_at' in u && 'last_login_at' in u));
+    check('last_login del admin registrado', Boolean(r.json.users.find((u) => u.username === 'admin').last_login_at));
+    r = await req(BASE, 'GET', '/api/admin/audit', null, adminCookie2);
+    check('auditoría con eventos de login/alta/rol', r.status === 200 && r.json.events.some((e) => e.action === 'login_ok')
+      && r.json.events.some((e) => e.action === 'user_created') && r.json.events.some((e) => e.action === 'user_demoted_admin'));
+    r = await req(BASE, 'GET', '/ejemplo.las', null, adminCookie2);
+    check('LAS de ejemplo con sesión -> 200', r.status === 200 && r.raw.includes('~CURVE'));
+    r = await req(BASE, 'GET', '/ejemplo.las');
+    check('LAS de ejemplo sin sesión -> 302', r.status === 302);
 
     console.log('\n-- Logout --');
     r = await req(BASE, 'POST', '/api/auth/logout', {}, adminCookie2);
@@ -266,14 +300,17 @@ async function main() {
     r = await req(BASE2, 'POST', '/api/setup', { username: 'admin', displayName: 'Admin', password: 'admin1234', setupToken: SETUP_TOKEN });
     check('setup en servidor 2 -> 200', r.status === 200);
     let blocked = false;
+    const variantes = ['admin', 'ádmin', 'ADMIN', 'admín', ' admin ', 'admin'];
     for (let i = 1; i <= 6; i++) {
-      r = await req(BASE2, 'POST', '/api/auth/login', { username: 'victima', password: 'incorrecta1' });
-      if (i <= 5) check(`intento fallido ${i} -> 401`, r.status === 401);
-      else { check('6º intento fallido -> 429', r.status === 429); blocked = r.status === 429; }
+      // IP distinta cada vez: solo el bucket de cuenta (normalizado sin
+      // acentos) puede bloquear el 6º intento.
+      r = await req(BASE2, 'POST', '/api/auth/login', { username: variantes[i - 1], password: 'incorrecta1' }, null, { 'X-Forwarded-For': '203.0.113.' + i });
+      if (i <= 5) check(`intento fallido ${i} (${variantes[i - 1]}) -> 401`, r.status === 401);
+      else { check('6º intento con variante de acento -> 429 por cuenta', r.status === 429); blocked = r.status === 429; }
     }
     check('el bloqueo por fuerza bruta se activó', blocked);
-    r = await req(BASE2, 'POST', '/api/auth/login', { username: 'admin', password: 'admin1234' });
-    check('con la IP bloqueada, hasta el login correcto da 429', r.status === 429);
+    r = await req(BASE2, 'POST', '/api/auth/login', { username: 'admin', password: 'admin1234' }, null, { 'X-Forwarded-For': '203.0.113.99' });
+    check('con la cuenta bloqueada, hasta el login correcto da 429', r.status === 429);
 
     console.log('\n-- Setup sin SETUP_TOKEN (servidor 3) --');
     r = await req(BASE3, 'GET', '/api/status');
@@ -281,6 +318,26 @@ async function main() {
     r = await req(BASE3, 'POST', '/api/setup', { username: 'admin', displayName: 'Admin', password: 'admin1234', setupToken: 'lo-que-sea' });
     check('/setup sin SETUP_TOKEN en el entorno -> 403 desactivado',
       r.status === 403 && String(r.json.error || '').includes('desactivada'));
+    console.log('\n-- Fase 3/4: respaldo cifrado y contraste paleta clara --');
+    const backup = require('../scripts/respaldo-usuarios');
+    const enc = backup.encrypt('{"users":[]}', 'frase-de-prueba-larga');
+    check('respaldo cifrado no contiene el texto plano', !enc.includes('"users"'));
+    check('respaldo descifra con la frase correcta', backup.decrypt(enc, 'frase-de-prueba-larga') === '{"users":[]}');
+    const viewerHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'viewer.html'), 'utf8');
+    const lightPalette = viewerHtml.match(/PALETTE_LIGHT = \[([^\]]+)\]/)[1].match(/#[0-9a-f]{6}/gi);
+    const lum = (hex) => {
+      const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+        .map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    check('paleta clara contraste >= 4.5:1 sobre blanco',
+      lightPalette.length === 10 && lightPalette.every((hex) => 1.05 / (lum(hex) + 0.05) >= 4.5),
+      lightPalette.map((hex) => (1.05 / (lum(hex) + 0.05)).toFixed(2)).join(', '));
+    check('visor sin alert() y con ayuda/renovación/resumen',
+      !viewerHtml.includes('alert(') && viewerHtml.includes('lasHelpModal')
+      && viewerHtml.includes('lasRenewModal') && viewerHtml.includes('lasSummaryModal'));
+    const renderYaml = fs.readFileSync(path.join(__dirname, '..', 'render.yaml'), 'utf8');
+    check('render.yaml no resucita SETUP_TOKEN', !renderYaml.includes('generateValue'));
   } finally {
     srv1.kill();
     srv2.kill();

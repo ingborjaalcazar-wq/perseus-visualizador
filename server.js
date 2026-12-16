@@ -1,7 +1,7 @@
 /**
  * Servidor de Perseus (visualizador de parámetros, web con login).
  * - Sirve la API en /api y la pantalla de acceso en /.
- * - El visor (public/viewer.html, el medusa.html original sin cambios) se
+ * - El visor (public/viewer.html) se
  *   sirve SOLO en /viewer y SOLO con sesión iniciada; sin login, el
  *   navegador recibe la pantalla de acceso.
  * - Base de datos: PostgreSQL si DATABASE_URL está definida, SQLite local
@@ -51,7 +51,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '256kb' }));
 
 // Cookies sin dependencia extra: parseo mínimo para la cookie de sesión.
 app.use((req, res, next) => {
@@ -92,7 +92,13 @@ app.use((req, res, next) => {
 app.use(auth.loadUser);
 app.use('/api', routes);
 
-app.get('/api/health', (req, res) => res.json({ ok: true }));
+// Salud profunda: prueba la base con timeout corto y no filtra detalle.
+// Con Supabase pausado responde 503, así Render no lo ve sano en falso.
+app.get('/api/health', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ok = await db.ping(2000);
+  res.status(ok ? 200 : 503).json({ ok });
+});
 
 // Páginas con sesión: nunca se guardan en caché del navegador ni de
 // intermediarios (evita ver el visor/panel con el botón Atrás tras salir).
@@ -104,6 +110,7 @@ function noStore(res) {
 app.get('/viewer', (req, res) => {
   noStore(res);
   if (!req.user) return res.redirect('/');
+  if (req.user.must_change_password) return res.redirect('/?cambiar=1');
   res.sendFile(path.join(__dirname, 'public', 'viewer.html'));
 });
 
@@ -115,6 +122,23 @@ app.get('/vendor/xlsx-0.20.3.full.min.js', (req, res) => {
   res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
   res.type('application/javascript');
   res.sendFile(path.join(__dirname, 'public', 'vendor', 'xlsx-0.20.3.full.min.js'));
+});
+
+// Archivo de ejemplo LAS, solo con sesión (se genera aquí, sin datos reales).
+app.get('/ejemplo.las', (req, res) => {
+  if (!req.user) return res.redirect('/');
+  noStore(res);
+  res.type('text/plain; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="perseus-ejemplo.las"');
+  res.send([
+    '~VERSION INFORMATION', 'VERS. 2.0 : CWLS LOG ASCII STANDARD', '',
+    '~WELL INFORMATION', 'WELL. POZO-EJEMPLO : Nombre del pozo', 'NULL. -999.25 : Valor nulo', '',
+    '~CURVE INFORMATION', 'DEPT.M : Profundidad', 'ROP .M/H : Velocidad de perforación',
+    'WOB .KLB : Peso sobre la barrena', 'TORQ.KLBFT : Torque', '',
+    '~ASCII LOG SECTION',
+    '1000 12.5 8.2 3.1', '1001 13.1 8.4 3.3', '1002 11.8 8.1 3.0',
+    '1003 14.0 8.6 3.5', '1004 13.4 8.3 3.2', '',
+  ].join('\n'));
 });
 
 // Pantalla de acceso (login / configuración inicial / administración).

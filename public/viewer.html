@@ -4,9 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perseus - Análisis de Parámetros Operativos</title>
-  <script src="/vendor/xlsx-0.20.3.full.min.js"></script>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem('perseus_theme')==='light'?'light':'dark';}catch(_){document.documentElement.dataset.theme='dark';}</script>
+  <script defer src="/vendor/xlsx-0.20.3.full.min.js"></script>
   <style>
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #eef0f4; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+    html[data-theme="light"], html[data-theme="light"] body { background:#eef0f4; }
     #las-app, #las-app * { box-sizing: border-box; }
     
     /* Splash Screen */
@@ -26,11 +28,11 @@
     #las-app {
       --bg: #000000; --panel: #0a0a0a; --panel-2: #151515; --line: #2d2d2d; --text: #e9e9ec; --text-dim: #8a8d97;
       --accent: #c9822c; --accent-soft: #c9822c33; --grid-major: #1f1f1f; --grid-minor: #121212; --good: #3fbf6f;
-      --bad: #e0555a; --track-bg: #000000; --mono: 'JetBrains Mono', Consolas, 'Courier New', monospace;
+      --bad: #e0555a; --track-bg: #000000; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
       --sans: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif; 
-      background: var(--bg); color: var(--text); font-family: var(--sans); width: 100vw; height: 100vh; display: flex; flex-direction: column; transition: background .15s, color .15s;
+      background: var(--bg); color: var(--text); font-family: var(--sans); width: 100vw; height: 100dvh; display: flex; flex-direction: column; transition: background .15s, color .15s;
     }
-    #las-app[data-theme="light"] {
+    #las-app[data-theme="light"], html[data-theme="light"] #las-app {
       --bg: #eef0f4; --panel: #ffffff; --panel-2: #f4f5f8; --line: #dde1e9; --text: #171a21; --text-dim: #6b7280;
       --accent: #a8611a; --accent-soft: #a8611a22; --grid-major: #e4e7ee; --grid-minor: #eef0f4; --track-bg: #ffffff; 
     }
@@ -64,7 +66,7 @@
     .las-tree-domain-header:hover { background: rgba(255,255,255,0.05); }
     .las-tree-job-header { display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: transparent; border-radius: 4px; font-size: 10.5px; font-weight: 600; color: var(--text-dim); cursor: pointer; user-select: none; transition: background 0.2s; margin-top: 2px; }
     .las-tree-job-header:hover { background: rgba(255,255,255,0.03); }
-    #las-app[data-theme="light"] .las-tree-job-header:hover { background: rgba(0,0,0,0.03); }
+    html[data-theme="light"] #las-app .las-tree-job-header:hover { background: rgba(0,0,0,0.03); }
     
     .las-curve-row { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 6px; margin-bottom: 2px; cursor: grab; background: transparent; transition: background 0.15s; }
     .las-curve-row:hover { background: var(--panel-2); }
@@ -109,7 +111,7 @@
     .las-track-resizer:hover, .las-track-resizer:active { background: var(--accent); opacity: 0.8; }
 
     .las-track-header { flex-shrink: 0; background: linear-gradient(180deg, var(--panel-2) 0%, var(--bg) 100%); border-bottom: 2px solid var(--accent); padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; justify-content: center; position: relative; box-shadow: 0 4px 6px rgba(0,0,0,0.3); z-index: 5; }
-    #las-app[data-theme="light"] .las-track-header { background: linear-gradient(180deg, #f4f5f8 0%, #ffffff 100%); box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
+    html[data-theme="light"] #las-app .las-track-header { background: linear-gradient(180deg, #f4f5f8 0%, #ffffff 100%); box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
 
     /* MODO HORIZONTAL DINÁMICO */
     .is-horizontal .las-view-container { flex-direction: column; }
@@ -199,6 +201,38 @@
     @media (prefers-reduced-motion: reduce) {
       .las-splash, .las-splash-logo, .las-splash-title, .las-splash-prompt { animation:none !important; transition:none !important; }
     }
+
+    /* Fase 3/4: foco, densidad, responsive, táctil */
+    #las-app :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+    #las-app button, #las-app a, #las-app input, #las-app select { min-height:36px; }
+    .las-icon-btn { min-width:36px; min-height:36px; }
+    .las-icon-btn svg, .las-demo-btn svg, .las-theme-btn svg { width:18px; height:18px; flex-shrink:0; }
+    .las-curve-desc,.las-box-card-desc { font-size:11px; }
+    .las-box-card-range,.las-gauge-unit,.sel-table th { font-size:10px; }
+    .las-sidebar-head,.las-box-head,.las-pane-header { font-size:12px; }
+    .las-search-input,.las-template-select,.las-range-panel { font-size:12px; }
+    .las-selection-tooltip { min-width:0; max-width:min(560px,94vw); max-height:80dvh; overflow:auto; }
+    .las-modal { max-width:96vw; max-height:92dvh; }
+    .las-config-wrap { overflow:auto; }
+    html[data-theme="light"] #las-app { --text-dim:#526075; --good:#067647; --bad:#b42318; }
+    html[data-theme="light"] #las-app .las-icon-btn:hover, html[data-theme="light"] #las-app .las-th-line:hover { background:rgba(0,0,0,.06); }
+    .las-add-curve-btn { flex-shrink:0; border:1px solid var(--line); background:var(--panel-2); color:var(--text); border-radius:6px; padding:4px 8px; cursor:pointer; font-size:12px; }
+    .las-scale-btn { font-size:10px; padding:2px 6px; border-radius:4px; background:var(--bg); border:1px solid var(--line); cursor:pointer; color:var(--text); min-height:28px; }
+    @media (max-width: 1020px) {
+      .las-topbar { flex-wrap:wrap; }
+      .las-central-title { position:static; transform:none; max-width:100%; order:3; flex-basis:100%; text-align:center; }
+      .las-body { flex-direction:column; overflow:auto; }
+      .las-sidebar { width:100%; max-height:42dvh; border-right:none; border-bottom:1px solid var(--line); }
+      .las-sidebar.collapsed { max-height:0; }
+      .las-view-container { min-height:52dvh; flex:none; }
+      .las-box { width:100%; max-height:36dvh; border-left:none; border-top:1px solid var(--line); }
+      .las-box.collapsed { max-height:0; }
+      .las-user-name { max-width:90px; }
+      .las-footer { flex-wrap:wrap; gap:6px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #las-app *, .las-splash { animation:none !important; transition:none !important; scroll-behavior:auto !important; }
+    }
   </style>
 </head>
 <body>
@@ -217,9 +251,9 @@
     <div class="las-splash-prompt">Cargando…</div>
   </div>
 
-  <div id="las-app" data-theme="light">
+  <div id="las-app">
     <div class="las-topbar">
-      <button class="las-icon-btn" id="lasToggleSidebar" title="Ocultar/Mostrar Panel Lateral">☰</button>
+      <button class="las-icon-btn" id="lasToggleSidebar" title="Ocultar/Mostrar Panel Lateral" aria-label="Ocultar o mostrar panel lateral"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
       <div class="las-brand">
           <svg viewBox="0 0 100 100" style="width:22px;height:22px;color:var(--accent);" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
               <path d="M35 55 Q50 80 65 55 L65 40 Q50 30 35 40 Z"/>
@@ -234,7 +268,7 @@
       </div>
       <div id="lasCentralWellName" class="las-central-title">PERSEUS</div>
       <div style="margin-left:auto; display:flex; gap:12px; align-items:center;">
-        <button class="las-demo-btn" id="lasExportBtn" style="display:none;" title="Exportar rango visible a CSV">📤 Exportar</button>
+        <button class="las-demo-btn" id="lasExportBtn" style="display:none;" title="Exportar rango visible a CSV" aria-label="Exportar rango visible a CSV">Exportar CSV</button>
         
         <div style="display:flex; align-items:center; gap:12px;">
           <label title="Si está activo, las curvas de los archivos seleccionados se unirán al pozo actual." style="font-size:11px; color:var(--text-dim); display:flex; align-items:center; gap:4px; cursor:pointer;">
@@ -247,8 +281,9 @@
         </div>
 
         <div style="display:flex; gap:6px; align-items:center;">
-          <button class="las-theme-btn" id="lasThemeBtn" title="Cambiar tema claro/oscuro">☀️</button>
-          <button class="las-icon-btn" id="lasToggleBoxBtn" title="Ocultar/Mostrar Panel Derecho">◨</button>
+          <button class="las-demo-btn" id="lasHelpBtn" type="button" aria-label="Ayuda y formatos de archivo">Ayuda</button>
+          <button class="las-theme-btn" id="lasThemeBtn" title="Cambiar tema claro/oscuro" aria-label="Cambiar tema claro u oscuro"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg></button>
+          <button class="las-icon-btn" id="lasToggleBoxBtn" title="Ocultar/Mostrar Panel Derecho" aria-label="Ocultar o mostrar monitor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
           <div class="las-user-bar">
             <span class="las-user-name" id="lasUserName" title="Usuario actual"></span>
             <a class="las-user-link" href="/" title="Mi cuenta y administración">Mi cuenta / Admin</a>
@@ -260,7 +295,7 @@
     
     <div id="lasSessionBanner" class="las-session-banner" role="alert">
       <span id="lasSessionBannerText"></span>
-      <a href="/" target="_blank" rel="noopener">Iniciar sesión de nuevo</a>
+      <button type="button" id="lasSessionRenewBtn">Renovar sesión</button>
       <button type="button" id="lasSessionBannerClose">Entendido</button>
     </div>
     <div id="lasNotice" class="las-notice" aria-live="polite"></div>
@@ -278,11 +313,11 @@
                 <option value="pressures">Presiones (SPP/GPM/RPM)</option>
             </optgroup>
           </select>
-          <button id="lasSaveTemplateBtn" class="las-icon-btn" title="Guardar cambios en plantilla actual" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">💾</button>
-          <button id="lasSaveAsTemplateBtn" class="las-icon-btn" title="Guardar como nueva plantilla" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">💾+</button>
-          <button id="lasDeleteTemplateBtn" class="las-icon-btn" title="Eliminar plantilla seleccionada" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">🗑️</button>
-          <button id="lasExportTemplateBtn" class="las-icon-btn" title="Exportar Plantillas" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">📤</button>
-          <button id="lasImportTemplateBtn" class="las-icon-btn" title="Importar Plantillas" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">📥</button>
+          <button id="lasSaveTemplateBtn" class="las-demo-btn" aria-label="Guardar plantilla" title="Guardar cambios en plantilla actual" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">Guardar</button>
+          <button id="lasSaveAsTemplateBtn" class="las-demo-btn" aria-label="Guardar como plantilla" title="Guardar como nueva plantilla" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">Guardar como</button>
+          <button id="lasDeleteTemplateBtn" class="las-demo-btn" aria-label="Eliminar plantilla" title="Eliminar plantilla seleccionada" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">Eliminar</button>
+          <button id="lasExportTemplateBtn" class="las-demo-btn" aria-label="Exportar plantilla" title="Exportar Plantillas" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">Exportar</button>
+          <button id="lasImportTemplateBtn" class="las-demo-btn" aria-label="Importar plantilla" title="Importar Plantillas" style="border:1px solid var(--line); font-size:12px; padding:0 6px; margin-left: 4px;">Importar</button>
           <input type="file" id="lasImportTemplateInput" accept=".json,application/json" style="display:none;">
         </div>
 
@@ -300,7 +335,7 @@
              <div class="las-range-row">
                <button id="lasApplyRangeDepth">Aplicar</button>
                <button id="lasResetRangeDepth">Completo</button>
-               <button id="lasScrollBottomDepth" title="Ir al fondo">⬇️</button>
+               <button id="lasScrollBottomDepth" title="Ir al fondo" aria-label="Ir al fondo">Fondo</button>
              </div>
           </div>
           
@@ -313,14 +348,14 @@
              <div class="las-range-row">
                <button id="lasApplyRangeTime">Aplicar</button>
                <button id="lasResetRangeTime">Completo</button>
-               <button id="lasScrollBottomTime" title="Ir al final">⬇️</button>
+               <button id="lasScrollBottomTime" title="Ir al final" aria-label="Ir al final">Final</button>
              </div>
           </div>
           
           <div class="las-tools-bar" style="justify-content:center; display:flex; gap:4px; flex-wrap:wrap;">
-            <button id="lasToggleOriBtn" class="las-demo-btn" title="Alternar Vista Horizontal / Vertical">🔄 Modo</button>
-            <button id="lasAddTrack" class="las-demo-btn" title="Añadir nueva pista (Panel Activo)">➕ Pista</button>
-            <button id="lasClearMarkers" class="las-demo-btn" title="Borrar marcas hechas">🚩 Borrar Marcas</button>
+            <button id="lasToggleOriBtn" class="las-demo-btn" title="Alternar Vista Horizontal / Vertical">Modo</button>
+            <button id="lasAddTrack" class="las-demo-btn" title="Añadir nueva pista (Panel Activo)">Añadir pista</button>
+            <button id="lasClearMarkers" class="las-demo-btn" title="Borrar marcas hechas">Borrar marcas</button>
           </div>
           <div style="color:var(--text-dim);font-size:9.5px;margin-top:8px;text-align:center; line-height:1.4;">
             <b>Scroll:</b> Mover &nbsp;·&nbsp; <b>Ctrl+Scroll:</b> Zoom <br>
@@ -372,7 +407,7 @@
               <span id="lasBoxLiveTime"></span>
           </div>
           <div class="las-box-head-icons">
-             <button id="lasBoxConfigBtn" class="las-demo-btn" style="padding:4px 8px; font-size:10px;" title="Configurar las curvas a monitorear">⚙️ Curvas</button>
+             <button id="lasBoxConfigBtn" class="las-demo-btn" style="padding:4px 8px; font-size:10px;" title="Configurar las curvas a monitorear">Curvas</button>
           </div>
         </div>
         <div class="las-box-body las-scrollbar" id="lasBoxBody">
@@ -382,39 +417,68 @@
     </div>
     
     <div class="las-footer">
-      <div></div>
-      <div id="lasCurrentTime" style="color:var(--accent); font-weight:bold; letter-spacing:0.05em;"></div>
+      <div id="lasFooterStatus" aria-live="polite">Sin datos cargados.</div>
+      <div id="lasCurrentTime"></div>
     </div>
     
-    <div id="lasConfigModal" class="las-modal-overlay">
+    <div id="lasConfigModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasModalTitle">
       <div class="las-modal">
         <div class="las-modal-header">
-          <span id="lasModalTitle">⚙️ Configuración de Pista</span>
-          <button class="las-icon-btn" onclick="document.getElementById('lasConfigModal').style.display='none'">✖</button>
+          <span id="lasModalTitle">Configuración de pista</span>
+          <button class="las-icon-btn las-modal-close" data-close="lasConfigModal" aria-label="Cerrar">×</button>
         </div>
         <div class="las-modal-body las-scrollbar" id="lasModalBody"></div>
         <div class="las-modal-footer">
-          <button class="las-demo-btn" onclick="document.getElementById('lasConfigModal').style.display='none'">Cancelar</button>
+          <button class="las-demo-btn las-modal-close" data-close="lasConfigModal">Cancelar</button>
           <button class="las-file-btn" id="lasModalSaveBtn">Guardar Cambios</button>
         </div>
       </div>
     </div>
 
-    <div id="lasMonitorModal" class="las-modal-overlay">
+    <div id="lasMonitorModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-label="Seleccionar curvas para el monitor">
       <div class="las-modal" style="width: 500px;">
         <div class="las-modal-header">
-          <span>⚙️ Seleccionar Curvas para el Monitor</span>
-          <button class="las-icon-btn" onclick="document.getElementById('lasMonitorModal').style.display='none'">✖</button>
+          <span>Seleccionar curvas para el monitor</span>
+          <button class="las-icon-btn las-modal-close" data-close="lasMonitorModal" aria-label="Cerrar">×</button>
         </div>
         <div class="las-modal-body las-scrollbar" id="lasMonitorModalBody" style="max-height: 400px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
         </div>
         <div class="las-modal-footer">
-          <button class="las-demo-btn" onclick="document.getElementById('lasMonitorModal').style.display='none'">Cancelar</button>
+          <button class="las-demo-btn las-modal-close" data-close="lasMonitorModal">Cancelar</button>
           <button class="las-file-btn" id="lasMonitorSaveBtn">Aplicar Selección</button>
         </div>
       </div>
     </div>
     
+
+    <div id="lasHelpModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasHelpTitle">
+      <div class="las-modal" style="width:620px;"><div class="las-modal-header"><span id="lasHelpTitle">Ayuda y formatos</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasHelpModal" aria-label="Cerrar ayuda">×</button></div>
+      <div class="las-modal-body" style="font-size:14px;line-height:1.55;">
+        <p><b>LAS:</b> secciones ~WELL, ~CURVE y ~ASCII. La primera curva es profundidad (m) o tiempo. Valor nulo típico -999.25.</p>
+        <p><b>Excel (.xlsx/.xls):</b> primera columna <b>DATE</b> con dd/mm/aaaa hh:mm y una columna numérica por curva, p. ej. <b>ROP (M/H)</b>, <b>WOB (KLB)</b>.</p>
+        <p>Máximo 50 MB por archivo y 10 archivos por carga. Puedes arrastrar archivos a la ventana. «Fusionar datos» interpola las curvas nuevas sobre el índice del pozo activo y renombra duplicados con sufijo; el resumen de carga lo detalla.</p>
+        <p>Atajos: scroll para mover, Ctrl+scroll para zoom, arrastrar para seleccionar, clic derecho para marcador. Cada curva tiene botón Añadir/Quitar como alternativa a arrastrar.</p>
+        <p><a href="/ejemplo.las" style="color:var(--accent);font-weight:700;">Descargar LAS de ejemplo</a></p>
+      </div><div class="las-modal-footer"><button class="las-demo-btn las-modal-close" data-close="lasHelpModal">Cerrar</button></div></div>
+    </div>
+    <div id="lasRenewModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasRenewTitle">
+      <div class="las-modal" style="width:420px;"><div class="las-modal-header"><span id="lasRenewTitle">Renovar sesión</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasRenewModal" aria-label="Cerrar">×</button></div>
+      <form id="lasRenewForm"><div class="las-modal-body">
+        <p style="margin:0;font-size:14px;">Tu trabajo cargado no se pierde. Confirma tu contraseña para renovar.</p>
+        <label>Usuario<input id="lasRenewUser" type="text" autocomplete="username" required style="width:100%;padding:10px;margin-top:4px;"></label>
+        <label>Contraseña<input id="lasRenewPass" type="password" autocomplete="current-password" required style="width:100%;padding:10px;margin-top:4px;"></label>
+        <div id="lasRenewMsg" aria-live="polite" style="font-size:14px;"></div>
+      </div><div class="las-modal-footer"><button type="button" class="las-demo-btn las-modal-close" data-close="lasRenewModal">Cancelar</button>
+      <button type="submit" class="las-file-btn" id="lasRenewSubmit">Renovar</button></div></form></div>
+    </div>
+    <div id="lasSummaryModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasSummaryTitle">
+      <div class="las-modal" style="width:620px;"><div class="las-modal-header"><span id="lasSummaryTitle">Resumen de carga</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasSummaryModal" aria-label="Cerrar resumen">×</button></div>
+      <div class="las-modal-body" id="lasSummaryBody" style="font-size:14px;line-height:1.5;"></div>
+      <div class="las-modal-footer"><button class="las-file-btn las-modal-close" data-close="lasSummaryModal">Entendido</button></div></div>
+    </div>
     <div id="lasLoadingModal" class="las-modal-overlay" style="z-index: 100000;">
       <div class="las-modal" style="width: 350px; padding: 24px; text-align: center; display: flex; flex-direction: column; gap: 12px; align-items: center;">
         <div id="lasLoadingTitle" style="font-size: 14px; font-weight: bold; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em;">Cargando Archivo...</div>
@@ -475,7 +539,7 @@
             setTimeout(() => { splash.style.display = 'none'; }, reduced ? 0 : 300);
          }
          splash.addEventListener('click', () => dismiss(true));
-         splash.addEventListener('keydown', (e) => { e.preventDefault(); dismiss(true); });
+         splash.addEventListener('keydown', (e) => { if (['Enter',' ','Escape'].includes(e.key)) { e.preventDefault(); dismiss(true); } });
          document.addEventListener('keydown', function onKey() {
             document.removeEventListener('keydown', onKey);
             dismiss(false);
@@ -483,17 +547,18 @@
          setTimeout(() => dismiss(false), reduced ? 0 : 1100);
       })();
 
-      // Reloj en Tiempo Real
-      setInterval(() => {
+      function updateFooterClock() {
          const clockEl = document.getElementById('lasCurrentTime');
-         if(clockEl) {
-             const now = new Date();
-             clockEl.textContent = now.toLocaleString('es-MX', { dateStyle: 'long', timeStyle: 'medium' });
-         }
-      }, 1000);
+         if (clockEl) clockEl.textContent = new Date().toLocaleDateString('es-MX', { dateStyle: 'medium' });
+      }
+      updateFooterClock(); setInterval(updateFooterClock, 60000);
 
       // ESTADO GLOBAL
-      const PALETTE = ['#4fd6c9','#e0b23e','#e05a5a','#5a9ee0','#8ce05a','#c07de0','#e08a4f','#5ae0a8','#e0d75a','#7d9de0'];
+      const PALETTE_DARK = ['#4fd6c9','#e0b23e','#e05a5a','#5a9ee0','#8ce05a','#c07de0','#e08a4f','#5ae0a8','#e0d75a','#7d9de0'];
+      // Paleta clara oscurecida: contraste >= 4.5:1 sobre blanco (verificado por cálculo).
+      const PALETTE_LIGHT = ['#0f766e','#92400e','#b91c1c','#1d4ed8','#15803d','#7e22ce','#c2410c','#047857','#854d0e','#4338ca'];
+      function currentPalette() { return document.documentElement.dataset.theme === 'light' ? PALETTE_LIGHT : PALETTE_DARK; }
+      let PALETTE = currentPalette();
       
       let lasWells = [];
       let stateDepth = null;
@@ -661,7 +726,8 @@
 
           renderWellInfo();
           renderBoxCards();
-          renderCurveList(); 
+          renderCurveList();
+          if (typeof updateFooterStatus === 'function') updateFooterStatus();
       }
       
       if(el('lasCloseDepthBtn')) el('lasCloseDepthBtn').addEventListener('click', () => closeDomain('depth'));
@@ -782,26 +848,67 @@
       }
 
       // EVENTOS UI GLOBALES
-      // Tema guardado (perseus_theme, compartido con la pantalla de acceso).
-      // Sin preferencia guardada se mantiene el claro de siempre.
-      (function applySavedTheme() {
-          let saved = null;
-          try { saved = localStorage.getItem('perseus_theme'); } catch (_) { /* sin localStorage */ }
-          if (saved === 'dark') {
-              root.setAttribute('data-theme', '');
-              if (themeBtn) themeBtn.textContent = '🌙';
-          } else if (saved === 'light') {
-              root.setAttribute('data-theme', 'light');
-              if (themeBtn) themeBtn.textContent = '☀️';
+      // Tema: defecto oscuro coherente con acceso; preferencia guardada manda.
+      function applyTheme(theme, remap) {
+          const light = theme === 'light';
+          document.documentElement.dataset.theme = light ? 'light' : 'dark';
+          root.setAttribute('data-theme', light ? 'light' : '');
+          const nextPalette = light ? PALETTE_LIGHT : PALETTE_DARK;
+          if (remap && PALETTE !== nextPalette) {
+              const from = PALETTE;
+              lasWells.forEach(w => {
+                  Object.keys(w.colors || {}).forEach(m => {
+                      const i = from.indexOf(String(w.colors[m]).toLowerCase());
+                      if (i >= 0) w.colors[m] = nextPalette[i];
+                  });
+              });
           }
-      })();
+          PALETTE = nextPalette;
+          if (themeBtn) themeBtn.setAttribute('aria-label', light ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro');
+          if (stateDepth) { renderCurveList(); renderTracks('depth'); }
+          if (stateTime) { renderCurveList(); renderTracks('time'); }
+      }
+      applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark', false);
       if(themeBtn) themeBtn.addEventListener('click', () => {
-          const isLight = root.getAttribute('data-theme') === 'light';
-          root.setAttribute('data-theme', isLight ? '' : 'light');
-          themeBtn.textContent = isLight ? '🌙' : '☀️';
-          try { localStorage.setItem('perseus_theme', isLight ? 'dark' : 'light'); } catch (_) { /* sin localStorage */ }
-          if(stateDepth) updateCanvases('depth');
-          if(stateTime) updateCanvases('time');
+          const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+          try { localStorage.setItem('perseus_theme', next); } catch (_) {}
+          applyTheme(next, true);
+      });
+
+      // Modales accesibles: Esc, foco atrapado y retorno de foco.
+      let modalReturnFocus = null;
+      function openModal(id) {
+          const m = el(id); if (!m) return;
+          modalReturnFocus = document.activeElement;
+          m.style.display = 'flex';
+          const first = m.querySelector('input, select, button:not(.las-modal-close), button');
+          if (first) first.focus();
+      }
+      function closeModal(id) {
+          const m = el(id); if (!m) return;
+          m.style.display = 'none';
+          if (modalReturnFocus && modalReturnFocus.focus) modalReturnFocus.focus();
+      }
+      document.querySelectorAll('.las-modal-close').forEach(b => b.addEventListener('click', () => closeModal(b.dataset.close)));
+      document.querySelectorAll('.las-modal-overlay').forEach(m => {
+          m.addEventListener('click', (e) => { if (e.target === m && m.id !== 'lasLoadingModal') closeModal(m.id); });
+          m.addEventListener('keydown', (e) => {
+              if (e.key === 'Escape' && m.id !== 'lasLoadingModal') { e.preventDefault(); closeModal(m.id); return; }
+              if (e.key !== 'Tab') return;
+              const items = Array.from(m.querySelectorAll('input, select, button, a[href]')).filter(x => !x.disabled && x.offsetParent !== null);
+              if (!items.length) return;
+              const first = items[0], last = items[items.length - 1];
+              if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+              else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+          });
+      });
+      if (el('lasHelpBtn')) el('lasHelpBtn').addEventListener('click', () => openModal('lasHelpModal'));
+      window.addEventListener('beforeunload', (e) => {
+          if (lasWells.length) { e.preventDefault(); e.returnValue = ''; }
+      });
+      const accountLink = document.querySelector('.las-user-link');
+      if (accountLink) accountLink.addEventListener('click', (e) => {
+          if (lasWells.length && !confirm('Ir a Mi cuenta saldrá del visor y se perderán los pozos cargados en esta pestaña. ¿Continuar?')) e.preventDefault();
       });
 
       if(toggleOriBtn) toggleOriBtn.addEventListener('click', () => {
@@ -830,94 +937,110 @@
           renderCurveList(); 
       });
 
-      // CARGA DE ARCHIVOS E INTERPOLACIÓN INTELIGENTE (FUSIÓN PROF/TIEMPO)
-      if(fileInput) fileInput.addEventListener('change', e => {
-        const files = Array.from(e.target.files); 
+      // CARGA DE ARCHIVOS: límites, resumen único y fusión explicada.
+      const MAX_FILE_BYTES = 50 * 1024 * 1024;
+      const MAX_FILES = 10;
+      function showLoadSummary(lines) {
+          const body = el('lasSummaryBody');
+          if (!body) { showNotice(lines.join(' ')); return; }
+          body.innerHTML = '<ul>' + lines.map(l => '<li>' + escapeHTML(l) + '</li>').join('') + '</ul>';
+          openModal('lasSummaryModal');
+      }
+      function handleFiles(fileList) {
+        let files = Array.from(fileList || []);
+        const summary = [];
         if (!files.length) return;
-        
+        if (files.length > MAX_FILES) {
+          summary.push('Solo se cargan los primeros ' + MAX_FILES + ' archivos; se omitieron ' + (files.length - MAX_FILES) + '.');
+          files = files.slice(0, MAX_FILES);
+        }
         const loadingModal = el('lasLoadingModal');
         const loadingTitle = el('lasLoadingTitle');
         const loadingFileName = el('lasLoadingFileName');
         const loadingBar = el('lasLoadingBar');
         const loadingStatus = el('lasLoadingStatus');
-        
         let currentIndex = 0;
-
+        function finish() {
+          loadingModal.style.display = 'none';
+          if (fileInput) fileInput.value = '';
+          if (summary.length) showLoadSummary(summary);
+          updateFooterStatus();
+        }
         function processNext() {
-            if(currentIndex >= files.length) {
-                loadingModal.style.display = 'none';
-                e.target.value = '';
-                return;
-            }
-
+            if (currentIndex >= files.length) { finish(); return; }
             const f = files[currentIndex];
-            const isExcel = /\.(xlsx|xls)$/i.test(f.name); 
+            const next = () => { currentIndex++; processNext(); };
+            if (f.size > MAX_FILE_BYTES) {
+              summary.push(f.name + ': omitido, supera el máximo de 50 MB.');
+              next(); return;
+            }
+            if (!/\.(las|txt|xlsx|xls)$/i.test(f.name)) {
+              summary.push(f.name + ': omitido, formato no soportado (usa .las, .txt, .xlsx o .xls).');
+              next(); return;
+            }
+            const isExcel = /\.(xlsx|xls)$/i.test(f.name);
             const reader = new FileReader();
-
             loadingModal.style.display = 'flex';
-            loadingTitle.textContent = `Cargando Archivo (${currentIndex + 1} de ${files.length})`;
+            loadingTitle.textContent = 'Cargando archivo (' + (currentIndex + 1) + ' de ' + files.length + ')';
             loadingFileName.textContent = f.name;
             loadingBar.style.width = '0%';
             loadingStatus.textContent = 'Iniciando lectura... 0%';
-
             reader.onprogress = ev => {
                 if (ev.lengthComputable) {
                     const pct = Math.round((ev.loaded / ev.total) * 100);
                     loadingBar.style.width = pct + '%';
-                    loadingStatus.textContent = `Leyendo archivo... ${pct}%`;
+                    loadingStatus.textContent = 'Leyendo archivo... ' + pct + '%';
                 }
             };
-
             reader.onload = ev => {
                 loadingBar.style.width = '100%';
-                loadingStatus.textContent = 'Procesando y renderizando datos...';
-                
+                loadingStatus.textContent = 'Procesando datos...';
                 setTimeout(() => {
-                    try { 
-                        let parsed = isExcel ? parseTimeReportXLSX(ev.target.result) : parseLAS(ev.target.result); 
-                        
+                    try {
+                        const parsed = isExcel ? parseTimeReportXLSX(ev.target.result) : parseLAS(ev.target.result);
+                        if (!parsed.depth || !parsed.depth.data || !parsed.depth.data.length) {
+                          throw new Error('el archivo no trae filas de datos. Revisa el formato en Ayuda.');
+                        }
                         const mergeCheckbox = el('lasMergeCheckbox');
                         const targetIdx = parsed.indexIsTime ? activeTimeIdx : activeDepthIdx;
-
                         if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0) {
                             const refWell = lasWells[targetIdx];
-                            const currentWellName = (refWell.wellInfo && refWell.wellInfo.WELL) || refWell.fileName || `Pozo ${targetIdx+1}`;
-                            
+                            const currentWellName = (refWell.wellInfo && refWell.wellInfo.WELL) || refWell.fileName || ('Pozo ' + (targetIdx + 1));
                             const realTargetIdx = lasWells.findIndex((w, idx) => {
-                                const wName = (w.wellInfo && w.wellInfo.WELL) || w.fileName || `Pozo ${idx+1}`;
+                                const wName = (w.wellInfo && w.wellInfo.WELL) || w.fileName || ('Pozo ' + (idx + 1));
                                 return wName === currentWellName && w.indexIsTime === !!parsed.indexIsTime;
                             });
-
                             if (realTargetIdx !== -1) {
-                                mergeParsedIntoActive(parsed, f.name, realTargetIdx);
+                                const renamed = mergeParsedIntoActive(parsed, f.name, realTargetIdx);
+                                summary.push(f.name + ': fusionado en ' + currentWellName + ' interpolando sobre su índice' +
+                                  (renamed && renamed.length ? '; curvas renombradas por duplicado: ' + renamed.join(', ') : '') + '.');
                             } else {
                                 if (!parsed.wellInfo) parsed.wellInfo = {};
                                 if (!parsed.wellInfo.WELL) parsed.wellInfo.WELL = currentWellName;
                                 applyParsed(parsed, f.name);
+                                summary.push(f.name + ': cargado como pozo nuevo.');
                             }
                         } else {
-                            applyParsed(parsed, f.name); 
+                            applyParsed(parsed, f.name);
+                            summary.push(f.name + ': cargado (' + parsed.curves.length + ' curvas).');
                         }
-                    } catch (err) { 
-                        console.error(err); 
-                        alert(`Error al procesar ${f.name}: ${err.message}`); 
+                    } catch (err) {
+                        console.error(err);
+                        summary.push(f.name + ': no se pudo cargar. ' + err.message);
                     }
-                    currentIndex++;
-                    processNext();
+                    next();
                 }, 50);
             };
-
-            reader.onerror = () => {
-                alert(`Error al leer el archivo ${f.name}`);
-                currentIndex++;
-                processNext();
-            };
-
-            if (isExcel) reader.readAsArrayBuffer(f); 
-            else reader.readAsText(f);
+            reader.onerror = () => { summary.push(f.name + ': error al leer el archivo.'); next(); };
+            if (isExcel) reader.readAsArrayBuffer(f); else reader.readAsText(f);
         }
-
         processNext();
+      }
+      if (fileInput) fileInput.addEventListener('change', e => handleFiles(e.target.files));
+      ['dragenter','dragover'].forEach(ev => document.addEventListener(ev, e => e.preventDefault()));
+      document.addEventListener('drop', e => {
+          e.preventDefault();
+          if (e.dataTransfer && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
       });
 
       // EXPORTAR DATOS
@@ -933,17 +1056,21 @@
              targetState = stateDepth || stateTime;
           }
 
-          if (!targetState || !targetState.depth || !targetState.curves || targetState.curves.length === 0) return;
+          if (!targetState || !targetState.depth || !targetState.curves || targetState.curves.length === 0) { showNotice('No hay datos para exportar. Carga un archivo primero.'); return; }
           const depths = targetState.depth.data;
           const allCurves = [targetState.depth, ...targetState.curves.filter(c => c !== targetState.depth)];
           
-          let csv = allCurves.map(c => c.mnem).join(',') + '\n';
+          const csvCell = (v) => {
+              let t = v == null || (typeof v === 'number' && !isFinite(v)) ? '' : String(v);
+              if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+              return '"' + t.replace(/"/g, '""') + '"';
+          };
+          let csv = allCurves.map(c => csvCell(c.mnem)).join(',') + '\n';
           
           for (let i = 0; i < depths.length; i++) {
               let d = depths[i];
               if (d >= targetState.rangeTop && d <= targetState.rangeBottom) {
-                  let row = allCurves.map(c => c.data[i]);
-                  csv += row.join(',') + '\n';
+                  csv += allCurves.map(c => csvCell(c.data[i])).join(',') + '\n';
               }
           }
           
@@ -1007,11 +1134,13 @@
               const file = e.target.files && e.target.files[0];
               e.target.value = '';
               if (!file) return;
+              if (file.size > 1024 * 1024) { showNotice('El archivo de plantillas supera 1 MB; no se importó.'); return; }
               try {
                   const parsed = JSON.parse(await file.text());
                   const incoming = sanitizeTemplates(parsed && parsed.templates ? parsed.templates : parsed);
                   const names = Object.keys(incoming);
                   if (!names.length) { showNotice('El archivo no trae plantillas válidas.'); return; }
+                  if (names.length > 100) { showNotice('El archivo trae más de 100 plantillas; no se importó.'); return; }
                   let added = 0;
                   names.forEach(name => {
                       let finalName = name;
@@ -1030,17 +1159,34 @@
           });
       }
 
-      // Usuario actual, aviso de sesión y cerrar sesión
+      // Usuario actual, aviso/renovación de sesión y cerrar sesión.
+      // El descarte se guarda contra la expiración, no contra el texto con
+      // minutos: no reaparece cada 5 min.
+      let currentUsername = '';
+      function updateFooterStatus() {
+          const f = el('lasFooterStatus');
+          if (!f) return;
+          if (!lasWells.length) { f.textContent = 'Sin datos cargados.'; return; }
+          const parts = [lasWells.length + (lasWells.length === 1 ? ' pozo cargado' : ' pozos cargados')];
+          [['Profundidad', stateDepth], ['Tiempo', stateTime]].forEach(([label, st]) => {
+              if (st && st.rangeTop > st.fullMin) {
+                  parts.push(label + ': vista recortada a ' + (st.indexIsTime ? 'las últimas 24 h' : 'los últimos 1000 m') + ' (hay datos anteriores; usa Completo)');
+              }
+          });
+          f.textContent = parts.join(' · ');
+      }
       (function initSessionBar() {
           const banner = el('lasSessionBanner');
           const bannerText = el('lasSessionBannerText');
-          let bannerDismissedFor = null;
+          let dismissedExpiry = null;
+          let currentExpiry = null;
           if (el('lasSessionBannerClose')) el('lasSessionBannerClose').addEventListener('click', () => {
               banner.style.display = 'none';
-              bannerDismissedFor = bannerText.textContent;
+              dismissedExpiry = currentExpiry || 'invalid';
           });
-          function showBanner(text) {
-              if (bannerDismissedFor === text) return;
+          function showBanner(text, expiryKey) {
+              currentExpiry = expiryKey;
+              if (dismissedExpiry === expiryKey) return;
               bannerText.textContent = text;
               banner.style.display = 'flex';
           }
@@ -1050,26 +1196,60 @@
                   if (!res.ok) return;
                   const data = await res.json();
                   if (data.loggedIn && data.user) {
+                      currentUsername = data.user.username || '';
                       el('lasUserName').textContent = data.user.display_name || data.user.username || '';
+                      if (data.user.must_change_password) { location.href = '/?cambiar=1'; return; }
                       if (data.sessionExpiresAt) {
                           const msLeft = new Date(data.sessionExpiresAt).getTime() - Date.now();
                           if (msLeft <= 30 * 60 * 1000 && msLeft > 0) {
-                              showBanner('Tu sesión expira en ' + Math.max(1, Math.ceil(msLeft / 60000)) + ' min. Tu trabajo sigue en pantalla; inicia sesión de nuevo en otra pestaña para renovarla sin perderlo.');
+                              showBanner('Tu sesión expira en ' + Math.max(1, Math.ceil(msLeft / 60000)) + ' min por inactividad o antigüedad. Renueva sin perder tu trabajo.', data.sessionExpiresAt);
                               return;
                           }
                       }
                       banner.style.display = 'none';
-                      bannerDismissedFor = null;
+                      dismissedExpiry = null;
                   } else {
-                      showBanner('Tu sesión ya no es válida. Tu trabajo sigue en pantalla; inicia sesión de nuevo en otra pestaña para seguir sin perderlo.');
+                      showBanner('Tu sesión ya no es válida. Tu trabajo sigue en pantalla; renueva la sesión para seguir sin perderlo.', 'invalid');
                   }
               } catch (_) { /* sin red: no interrumpir el trabajo */ }
           }
           checkSession();
           setInterval(checkSession, 5 * 60 * 1000);
+          if (el('lasSessionRenewBtn')) el('lasSessionRenewBtn').addEventListener('click', () => {
+              el('lasRenewUser').value = currentUsername;
+              el('lasRenewMsg').textContent = '';
+              openModal('lasRenewModal');
+          });
+          if (el('lasRenewForm')) el('lasRenewForm').addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const btn = el('lasRenewSubmit');
+              btn.disabled = true; btn.textContent = 'Renovando…';
+              try {
+                  const res = await fetch('/api/auth/login', {
+                      method: 'POST', headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ username: el('lasRenewUser').value.trim(), password: el('lasRenewPass').value }),
+                  });
+                  const data = await res.json().catch(() => null);
+                  if (!res.ok) throw new Error((data && data.error) || 'No se pudo renovar.');
+                  if (data.user && data.user.must_change_password) { location.href = '/?cambiar=1'; return; }
+                  dismissedExpiry = null;
+                  banner.style.display = 'none';
+                  closeModal('lasRenewModal');
+                  showNotice('Sesión renovada.');
+                  checkSession();
+              } catch (err) {
+                  el('lasRenewMsg').textContent = err.message;
+              }
+              btn.disabled = false; btn.textContent = 'Renovar';
+          });
           if (el('lasLogoutBtn')) el('lasLogoutBtn').addEventListener('click', async () => {
               if (lasWells.length && !confirm('Cerrar sesión saldrá del visor y se perderán los pozos cargados en esta pestaña. ¿Continuar?')) return;
-              try { await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch (_) { /* igual se sale */ }
+              try {
+                  const res = await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                  if (!res.ok) throw new Error('logout');
+              } catch (_) {
+                  if (!confirm('No se pudo confirmar el cierre en el servidor; tu sesión podría seguir activa en esta computadora. ¿Salir de todas formas?')) return;
+              }
               location.href = '/';
           });
       })();
@@ -1090,7 +1270,7 @@
           let options = [];
           if(stateDepth) options.push('Profundidad (1)');
           if(stateTime) options.push('Tiempo (2)');
-          if(options.length === 0) { alert('No hay datos cargados para guardar plantilla.'); return; }
+          if(options.length === 0) { showNotice('No hay datos cargados para guardar plantilla.'); return; }
           
           let choice = 1;
           if(stateDepth && stateTime) {
@@ -1104,18 +1284,23 @@
 
           const st = choice === 1 ? stateDepth : stateTime;
           const domain = choice === 1 ? 'depth' : 'time';
-          const name = prompt("Nombre de la nueva plantilla:"); 
-          if (!name) return; 
-          doSaveTemplate(name, st, domain);
+          const name = prompt("Nombre de la nueva plantilla:");
+          if (!name) return;
+          const cleanName = name.trim().slice(0, 80);
+          if (['__proto__','constructor','prototype'].includes(cleanName)) { showNotice('Ese nombre de plantilla no está permitido.'); return; }
+          if (customTemplates[cleanName] && !confirm('Ya existe una plantilla llamada "' + cleanName + '". ¿Sobrescribirla?')) return;
+          doSaveTemplate(cleanName, st, domain);
+          showNotice('Plantilla guardada: ' + cleanName);
       });
       
       if(el('lasSaveTemplateBtn')) el('lasSaveTemplateBtn').addEventListener('click', () => { 
           if (currentTemplateName && customTemplates[currentTemplateName]) {
               const domain = customTemplates[currentTemplateName].domain || 'depth';
               const st = getState(domain);
-              if (!st) { alert('El dominio de esta plantilla no está activo.'); return; }
+              if (!st) { showNotice('El dominio de esta plantilla no está activo.'); return; }
+              if (!confirm('¿Sobrescribir la plantilla "' + currentTemplateName + '" con la vista actual?')) return;
               doSaveTemplate(currentTemplateName, st, domain);
-              alert("Plantilla actualizada: " + currentTemplateName);
+              showNotice("Plantilla actualizada: " + currentTemplateName);
           } else {
               el('lasSaveAsTemplateBtn').click();
           }
@@ -1123,7 +1308,7 @@
       
       if(el('lasDeleteTemplateBtn')) el('lasDeleteTemplateBtn').addEventListener('click', () => {
           const val = templateSelect.value;
-          if (!val.startsWith('custom_')) { alert("Selecciona una plantilla personalizada para eliminarla."); return; }
+          if (!val.startsWith('custom_')) { showNotice("Selecciona una plantilla personalizada para eliminarla."); return; }
           const name = val.replace('custom_', '');
           if (confirm(`¿Eliminar la plantilla "${name}"?`)) {
               delete customTemplates[name]; saveCustomTemplates();
@@ -1153,7 +1338,7 @@
                 renderCurveList(); 
                 renderBoxCards();
             } else {
-                alert("No hay datos cargados en el dominio de " + (d==='depth'?'Profundidad':'Tiempo') + " para aplicar esta plantilla.");
+                showNotice("No hay datos cargados en el dominio de " + (d==='depth'?'Profundidad':'Tiempo') + " para aplicar esta plantilla.");
                 templateSelect.value = '';
             }
         } 
@@ -1191,7 +1376,7 @@
             let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
             html += `<tr data-mnem="${escapeHTML(m)}"><td style="font-weight:bold; color:var(--text); font-family:var(--mono);">${escapeHTML(m)}</td><td style="text-align:center;"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''}></td><td><input type="color" class="las-native-color cfg-color" value="${validColor(color)}" style="width:24px;height:24px;padding:0;"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Punteada</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><input type="number" class="cfg-factor" value="${s.multiplier || 1}" step="any" style="width:55px;"></td><td><input type="number" class="cfg-offset" value="${s.offset || 0}" step="any" style="width:55px;"></td></tr>`;
          });
-         html += `</tbody></table></div>`; body.innerHTML = html; modal.style.display = 'flex'; el('lasModalSaveBtn').onclick = () => saveTrackConfig(ti, targetConfigDomain);
+         html += `</tbody></table></div>`; body.innerHTML = html; openModal('lasConfigModal'); el('lasModalSaveBtn').onclick = () => saveTrackConfig(ti, targetConfigDomain);
       }
       function saveTrackConfig(ti, domain) {
          const state = getState(domain); if(!state) return;
@@ -1205,7 +1390,7 @@
             let pFact = parseFloat(tr.querySelector('.cfg-factor').value); s.multiplier = isNaN(pFact) ? 1 : pFact;
             let pOff = parseFloat(tr.querySelector('.cfg-offset').value); s.offset = isNaN(pOff) ? 0 : pOff;
          });
-         el('lasConfigModal').style.display = 'none'; renderCurveList(); renderTracks(domain);
+         closeModal('lasConfigModal'); renderCurveList(); renderTracks(domain);
       }
 
       if(el('lasBoxConfigBtn')) el('lasBoxConfigBtn').addEventListener('click', () => {
@@ -1221,7 +1406,7 @@
                  body.innerHTML += `<label style="display:flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;"><input type="checkbox" data-domain="${d}" value="${escapeHTML(c.mnem)}" ${isChecked ? 'checked' : ''}> ${escapeHTML(c.mnem)}</label>`;
              });
          });
-         el('lasMonitorModal').style.display = 'flex';
+         openModal('lasMonitorModal');
       });
 
       if(el('lasMonitorSaveBtn')) el('lasMonitorSaveBtn').addEventListener('click', () => {
@@ -1233,7 +1418,7 @@
              const st = getState(d);
              if(st) st.monitorCurves.push(cb.value);
          });
-         el('lasMonitorModal').style.display = 'none';
+         closeModal('lasMonitorModal');
          renderBoxCards();
       });
 
@@ -1244,7 +1429,7 @@
         function parseInfoLine(line) { const m = line.match(/^\s*([^.\s]+)\s*\.(\S*)\s+([^:]*?)\s*:\s*(.*)$/); if (!m) return null; return { mnem: m[1], unit: m[2], value: m[3].trim(), desc: m[4].trim() }; }
         const wellInfo = {}; (sections['W'] || []).forEach(l => { const p = parseInfoLine(l); if (p) wellInfo[p.mnem] = p.value || p.desc; });
         const nullMatch = (sections['W'] || []).map(parseInfoLine).find(p => p && p.mnem.toUpperCase() === 'NULL'); const nullValue = nullMatch ? parseFloat(nullMatch.value) : -999.25;
-        const curveDefs = (sections['C'] || []).map(parseInfoLine).filter(Boolean); if (curveDefs.length === 0) throw new Error('No se encontró ~CURVE');
+        const curveDefs = (sections['C'] || []).map(parseInfoLine).filter(Boolean); if (curveDefs.length === 0) throw new Error('no se encontró la sección ~CURVE. Un LAS válido trae ~WELL, ~CURVE y ~ASCII (ver Ayuda).');
         const dataLines = (sections['A'] || []).filter(l => l.trim().length); const nCurves = curveDefs.length; const columns = curveDefs.map(() => []); let isTimeIndex = false;
         for (const line of dataLines) {
           const parts = line.trim().split(/\s+/);
@@ -1264,9 +1449,9 @@
 
       function parseDMYDateTime(str) { const m = String(str).trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/); if (!m) return NaN; return new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], m[6] ? +m[6] : 0).getTime(); }
       function parseTimeReportXLSX(arrayBuffer) {
-        if (typeof XLSX === 'undefined') throw new Error('XLSX no disponible.');
+        if (typeof XLSX === 'undefined') throw new Error('la librería de Excel aún no cargó; espera unos segundos y reintenta.');
         const wb = XLSX.read(arrayBuffer, { type: 'array', cellDates: false }); const sheet = wb.Sheets[wb.SheetNames[0]]; const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: null });
-        const headerRowIdx = rows.findIndex(r => r[0] && String(r[0]).trim().toUpperCase() === 'DATE'); if (headerRowIdx === -1) throw new Error('Falta columna "DATE".');
+        const headerRowIdx = rows.findIndex(r => r[0] && String(r[0]).trim().toUpperCase() === 'DATE'); if (headerRowIdx === -1) throw new Error('falta la columna DATE en la primera columna. Excel esperado: DATE con dd/mm/aaaa hh:mm y una columna por curva (ver Ayuda).');
         const headerRow = rows[headerRowIdx];
         const colDefs = headerRow.map((cell, i) => { if (i === 0) return { mnem: 'DATE', unit: '', desc: 'Fecha y hora' }; const s = String(cell == null ? '' : cell).trim(); const m = s.match(/^(.*)\(([^()]*)\)\s*$/); let mnem = s, unit = ''; if (m) { mnem = m[1].trim(); unit = m[2].trim(); } return { mnem: mnem || ('Col' + i), unit, desc: mnem || ('Col' + i) }; });
         const dataRows = rows.slice(headerRowIdx + 1).filter(r => r && r[0] != null && String(r[0]).trim().length);
@@ -1296,6 +1481,7 @@
       }
 
       function mergeParsedIntoActive(parsed, fileName, targetIdx) {
+          const renamed = [];
           const targetWell = lasWells[targetIdx];
           const targetDepth = targetWell.depth.data;
           const sourceDepth = parsed.depth.data;
@@ -1305,6 +1491,7 @@
               while (targetWell.curves.find(tc => tc.mnem === mnem)) {
                   mnem = `${c.mnem}_${counter}`; counter++;
               }
+              if (mnem !== c.mnem) renamed.push(c.mnem + ' → ' + mnem);
               c.mnem = mnem;
               const mergedData = new Float64Array(targetDepth.length);
               let cMin = Infinity, cMax = -Infinity;
@@ -1329,6 +1516,7 @@
           renderCurveList();
           if(targetWell === stateDepth) updateCanvases('depth');
           if(targetWell === stateTime) updateCanvases('time');
+          return renamed;
       }
 
       function applyParsed(parsed, fileName) {
@@ -1411,13 +1599,14 @@
             const isWellExpanded = isSearching ? true : navState.wells[wName];
 
             const wellEl = document.createElement('div'); wellEl.className = 'las-tree-well';
-            const wellHeader = document.createElement('div');
+            const wellHeader = document.createElement('div'); wellHeader.tabIndex = 0; wellHeader.setAttribute('role','button');
             wellHeader.className = 'las-tree-well-header' + (isActiveWellGroup ? ' active' : '');
-            wellHeader.innerHTML = `<span style="font-size:14px;">🛢️</span><span style="flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(wName)}">${escapeHTML(wName)}</span><span class="las-file-toggle" style="font-size:10px;">${isWellExpanded ? '▼' : '▶'}</span>`;
+            wellHeader.innerHTML = `<span aria-hidden="true">●</span><span style="flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(wName)}">${escapeHTML(wName)}</span><span class="las-file-toggle" style="font-size:10px;">${isWellExpanded ? '▼' : '▶'}</span>`;
             
             const wellContent = document.createElement('div');
             wellContent.style.cssText = `margin-left:8px; padding-left:8px; border-left:2px solid ${isActiveWellGroup ? 'var(--accent)' : 'var(--line)'}; display:${isWellExpanded ? 'block' : 'none'}; padding-top:4px; padding-bottom:4px;`;
 
+            wellHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); wellHeader.click(); } });
             wellHeader.addEventListener('click', () => {
                 const isCol = wellContent.style.display === 'none';
                 wellContent.style.display = isCol ? 'block' : 'none';
@@ -1435,14 +1624,15 @@
                 const isDomainExpanded = isSearching ? true : navState.domains[domainKey];
 
                 const domGroup = document.createElement('div');
-                const domHeader = document.createElement('div');
+                const domHeader = document.createElement('div'); domHeader.tabIndex = 0; domHeader.setAttribute('role','button');
                 domHeader.className = 'las-tree-domain-header';
-                domHeader.innerHTML = `<span style="font-size:12px;">${domainType === 'time' ? '⏱️' : '📏'}</span><span style="flex:1;">${domainType === 'time' ? 'Tiempo' : 'Profundidad'}</span><span class="las-file-toggle" style="font-size:9px; color:var(--text-dim);">${isDomainExpanded ? '▼' : '▶'}</span>`;
+                domHeader.innerHTML = `<span style="font-size:12px;">${domainType === 'time' ? 'Tiempo' : 'Prof.'}</span><span style="flex:1;">${domainType === 'time' ? 'Tiempo' : 'Profundidad'}</span><span class="las-file-toggle" style="font-size:9px; color:var(--text-dim);">${isDomainExpanded ? '▼' : '▶'}</span>`;
 
                 const domContent = document.createElement('div');
                 domContent.style.cssText = `display:${isDomainExpanded ? 'block' : 'none'};`;
 
-                domHeader.addEventListener('click', () => {
+                domHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); domHeader.click(); } });
+            domHeader.addEventListener('click', () => {
                     const isCol = domContent.style.display === 'none';
                     domContent.style.display = isCol ? 'block' : 'none';
                     navState.domains[domainKey] = isCol;
@@ -1469,14 +1659,15 @@
                         const isJobExpanded = isSearching ? true : navState.jobs[jobKey];
 
                         const jobGroup = document.createElement('div');
-                        const jobHeader = document.createElement('div');
+                        const jobHeader = document.createElement('div'); jobHeader.tabIndex = 0; jobHeader.setAttribute('role','button');
                         jobHeader.className = 'las-tree-job-header';
-                        jobHeader.innerHTML = `<span style="font-size:12px;">📄</span><span style="flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span>(${curves.length})</span><span class="las-file-toggle" style="font-size:8px;">${isJobExpanded ? '▼' : '▶'}</span>`;
+                        jobHeader.innerHTML = `<span aria-hidden="true">▸</span><span style="flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span>(${curves.length})</span><span class="las-file-toggle" style="font-size:8px;">${isJobExpanded ? '▼' : '▶'}</span>`;
 
                         const jobContent = document.createElement('div');
                         jobContent.style.cssText = `margin-left:14px; padding-left:8px; border-left:1px dashed var(--line); display:${isJobExpanded ? 'block' : 'none'}; margin-top:2px;`;
 
-                        jobHeader.addEventListener('click', () => {
+                        jobHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); jobHeader.click(); } });
+            jobHeader.addEventListener('click', () => {
                             const isCol = jobContent.style.display === 'none';
                             jobContent.style.display = isCol ? 'block' : 'none';
                             navState.jobs[jobKey] = isCol;
@@ -1494,13 +1685,30 @@
                             const currentTrack = isTargetActive ? well.tracks.findIndex(t => t.includes(c.mnem)) : -1; 
                             const scaleType = well.curveScales[c.mnem] || 'lin';
                             
-                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${isTargetActive ? '⠿' : '🔒'}</div><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)} <span style="font-size:9px;padding:2px 4px;border-radius:3px;background:var(--bg);border:1px solid var(--line);cursor:pointer;" class="las-scale-btn">${validScale(scaleType).toUpperCase()}</span><span style="color:var(--text-dim);font-weight:400;"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : '—'}</div>`;
+                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${isTargetActive ? '⠿' : '·'}</div><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)} <button type="button" class="las-scale-btn" aria-label="Cambiar escala de ${escapeHTML(c.mnem)}">${validScale(scaleType).toUpperCase()}</button><span style="color:var(--text-dim);font-weight:400;"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : '—'}</div>${isTargetActive ? '<button type="button" class="las-add-curve-btn" aria-label="' + (currentTrack >= 0 ? 'Quitar ' : 'Añadir ') + escapeHTML(c.mnem) + (currentTrack >= 0 ? ' de su pista' : ' a una pista') + '">' + (currentTrack >= 0 ? 'Quitar' : 'Añadir') + '</button>' : ''}`;
                             
                             if (isTargetActive) {
                                 row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: c.mnem, domain: domainType })); row.classList.add('las-dragging'); });
                                 row.addEventListener('dragend', () => row.classList.remove('las-dragging'));
                                 row.querySelector('.las-swatch-input').addEventListener('input', (e) => { well.colors[c.mnem] = e.target.value; updateHeaderColor(c.mnem, e.target.value, domainType); updateCanvases(domainType); });
                                 row.querySelector('.las-scale-btn').addEventListener('click', (e) => { e.stopPropagation(); well.curveScales[c.mnem] = scaleType === 'lin' ? 'log' : 'lin'; renderCurveList(); renderTracks(domainType); });
+                                const addBtn = row.querySelector('.las-add-curve-btn');
+                                if (addBtn) addBtn.addEventListener('click', (e) => {
+                                    e.stopPropagation();
+                                    if (currentTrack >= 0) {
+                                        well.tracks.forEach(t => { const i = t.indexOf(c.mnem); if (i > -1) t.splice(i, 1); });
+                                    } else {
+                                        let ti = well.tracks.findIndex(t => t.length < 10);
+                                        if (ti < 0) {
+                                            if (well.tracks.length >= 8) { showNotice('No hay pista con espacio (máximo 8 pistas, 10 curvas por pista).'); return; }
+                                            well.tracks.push([]); well.trackWidths.push(240); well.trackNames.push('');
+                                            ti = well.tracks.length - 1;
+                                        }
+                                        well.tracks[ti].push(c.mnem);
+                                        showNotice(c.mnem + ' añadida a la pista ' + (ti + 1) + '.');
+                                    }
+                                    renderCurveList(); renderTracks(domainType);
+                                });
                             } else {
                                 row.addEventListener('click', () => switchWell(idx));
                             }
@@ -1513,8 +1721,13 @@
             });
             wellEl.appendChild(wellHeader); wellEl.appendChild(wellContent); curveList.appendChild(wellEl);
         }
+        const q = (stateDepth && stateDepth.searchQuery) || (stateTime && stateTime.searchQuery);
+        if (q && !curveList.querySelector('.las-curve-row')) {
+            curveList.innerHTML = '<div style="padding:16px;color:var(--text-dim);font-size:12px;text-align:center;">Ninguna curva coincide con «' + escapeHTML(q) + '». Borra el filtro para ver todas.</div>';
+        }
       }
 
+      // (estado vacío de búsqueda se pinta dentro de renderCurveList)
       if(curveList) {
           curveList.addEventListener('dragover', e => { e.preventDefault(); curveList.classList.add('las-drop-hover'); });
           curveList.addEventListener('dragleave', () => curveList.classList.remove('las-drop-hover'));
@@ -1644,7 +1857,7 @@
                     <span style="font-weight:bold;">${tName}</span>
                 </div>
                 <div style="display:flex; gap:4px;">
-                    <button class="las-icon-btn las-gear-btn" title="Configurar" style="font-size:12px; padding:0;">⚙️</button>
+                    <button class="las-icon-btn las-gear-btn" title="Configurar pista" aria-label="Configurar pista" style="font-size:12px; padding:0;"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></button>
                     <button class="las-icon-btn las-close-track-btn" title="Eliminar Pista" style="font-size:12px; padding:0; color:#e0555a;">✖</button>
                 </div>
               </div><div style="flex:1; display:flex; align-items:center; justify-content:center;">Vacía</div>`;
@@ -1658,7 +1871,7 @@
                     <span style="font-weight:bold;">${tName}</span>
                 </div>
                 <div style="display:flex; gap:4px;">
-                    <button class="las-icon-btn las-gear-btn" title="Configurar" style="font-size:12px; padding:0;">⚙️</button>
+                    <button class="las-icon-btn las-gear-btn" title="Configurar pista" aria-label="Configurar pista" style="font-size:12px; padding:0;"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></button>
                     <button class="las-icon-btn las-close-track-btn" title="Eliminar Pista" style="font-size:12px; padding:0; color:#e0555a;">✖</button>
                 </div>
               </div>`;
@@ -1723,11 +1936,11 @@
             const data = e.dataTransfer.getData('text/plain'); if (!data) return;
             const payload = JSON.parse(data);
             if (payload.domain !== domain) {
-                alert("No puedes mezclar variables de tiempo y profundidad en la misma pista.");
+                showNotice("No puedes mezclar variables de tiempo y profundidad en la misma pista.");
                 return;
             }
             const { mnem } = payload; 
-            if (state.tracks[ti].length >= 10 && !state.tracks[ti].includes(mnem)) { alert("Max 10 curvas por carril."); return; }
+            if (state.tracks[ti].length >= 10 && !state.tracks[ti].includes(mnem)) { showNotice("Máximo 10 curvas por pista."); return; }
             state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); state.tracks[ti].push(mnem); renderCurveList(); renderTracks(domain);
           });
 
@@ -1757,7 +1970,7 @@
               let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
               let unit = s.customUnit || c.unit;
               const card = document.createElement('div'); card.className = 'las-box-card';
-              card.innerHTML = `<div class="las-gauge-ring" style="--gcolor:${validColor(st.colors[m])};--pct:0;"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name">${escapeHTML(m)} <span style="font-weight:normal; font-size:9px; color:var(--text-dim);">${d==='depth'?'📏':'⏱️'}</span></div><div class="las-box-card-desc">${escapeHTML(c.desc)}</div><div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div></div>`;
+              card.innerHTML = `<div class="las-gauge-ring" style="--gcolor:${validColor(st.colors[m])};--pct:0;"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name">${escapeHTML(m)} <span style="font-weight:normal; font-size:9px; color:var(--text-dim);">${d==='depth'?'Profundidad':'Tiempo'}</span></div><div class="las-box-card-desc">${escapeHTML(c.desc)}</div><div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div></div>`;
               boxBody.appendChild(card); boxCardRefs.push({ mnem: m, domain: d, ringEl: card.querySelector('.las-gauge-ring'), valEl: card.querySelector('.las-gauge-val') });
             });
             updateBoxValues(lastRenderIdx[d], d);
@@ -1770,7 +1983,7 @@
         const state = getState(domain);
         if (!state || !state.depth) return; lastRenderIdx[domain] = idx;
         const liveEl = domain === 'depth' ? el('lasBoxLiveDepth') : el('lasBoxLiveTime');
-        if(liveEl) liveEl.textContent = (domain==='depth'?'📏 ':'⏱️ ') + fullIndexLabel(state.depth.data[idx], state);
+        if(liveEl) liveEl.textContent = (domain==='depth'?'Profundidad: ':'Tiempo: ') + fullIndexLabel(state.depth.data[idx], state);
         
         boxCardRefs.forEach(ref => {
           if(ref.domain !== domain) return;
@@ -1806,7 +2019,7 @@
             else ctx.fillRect(0, Math.min(p1, p2), w, Math.abs(p2 - p1));
         }
 
-        ctx.font = '10px var(--mono)'; ctx.fillStyle = themeColor('--text-dim'); ctx.strokeStyle = themeColor('--line'); 
+        ctx.font = '11px ui-monospace, Consolas, monospace'; ctx.fillStyle = themeColor('--text-dim'); ctx.strokeStyle = themeColor('--line'); 
         const span = state.rangeBottom - state.rangeTop; if (span <= 0) return;
         const step = niceStep(span / 8); if (!step || isNaN(step) || step <= 0) return;
 
@@ -1891,7 +2104,7 @@
                        ctx.fillStyle = m.color; ctx.beginPath(); ctx.arc(x, y, 5.5, 0, Math.PI * 2); ctx.fill();
                        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
 
-                       ctx.font = '10px var(--sans)'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+                       ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
                        const unit = s.customUnit || c.unit || '';
                        const text = `${fmtValue(v)} ${unit}`.trim();
                        const tW = ctx.measureText(text).width;
@@ -2208,14 +2421,14 @@
           const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
           const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
           const t = parseIndexInputValue(tInput.value, state), b = parseIndexInputValue(bInput.value, state); 
-          if (!isNaN(t) && !isNaN(b) && t < b) { state.rangeTop = t; state.rangeBottom = b; updateCanvases(domain); }
+          if (!isNaN(t) && !isNaN(b) && t < b) { state.rangeTop = t; state.rangeBottom = b; updateCanvases(domain); updateFooterStatus(); } else { showNotice('Rango inválido: el inicio debe ser menor que el fin.'); }
       };
       const resetRange = (domain) => {
           const state = getState(domain); if(!state || !state.depth) return;
           state.rangeTop = state.fullMin; state.rangeBottom = state.fullMax; 
           const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
           const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
-          tInput.value = indexInputValue(state.rangeTop, state); bInput.value = indexInputValue(state.rangeBottom, state); updateCanvases(domain);
+          tInput.value = indexInputValue(state.rangeTop, state); bInput.value = indexInputValue(state.rangeBottom, state); updateCanvases(domain); updateFooterStatus();
       };
       const scrollBottom = (domain) => {
           const state = getState(domain); if(!state || !state.depth) return;
@@ -2238,13 +2451,19 @@
           if(stateTime) { stateTime.markers = []; stateTime.selection = null; updateCanvases('time'); } 
           selectionTooltipEl.style.display = 'none'; 
       });
-      if(el('lasAddTrack')) el('lasAddTrack').addEventListener('click', () => { 
+      if(el('lasAddTrack')) el('lasAddTrack').addEventListener('click', () => {
+          let added = 0, full = 0;
           ['depth', 'time'].forEach(d => {
               const state = getState(d);
-              if (!state || !state.depth || state.tracks.length >= 8) return; 
-              state.tracks.push([]); state.trackWidths.push(240); renderTracks(d);
+              if (!state || !state.depth) return;
+              if (state.tracks.length >= 8) { full++; return; }
+              state.tracks.push([]); state.trackWidths.push(240); if (!state.trackNames) state.trackNames = []; state.trackNames.push('');
+              renderTracks(d); added++;
           });
-          renderCurveList(); 
+          if (!added && !full) showNotice('Carga datos primero para añadir una pista.');
+          else if (full && !added) showNotice('Ya hay 8 pistas, el máximo.');
+          else if (full) showNotice('Pista añadida donde había espacio; un dominio ya tiene 8 pistas.');
+          renderCurveList();
       });
 
     })();
