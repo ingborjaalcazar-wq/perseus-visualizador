@@ -16,6 +16,12 @@ const WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILED = 5;
 
 const buckets = new Map(); // clave -> [timestamps de fallos]
+// Carrera éxito/fallo: un fallo que empezó antes de que un éxito
+// limpiara el contador y termina después no debe re-sumarse y bloquear
+// el login correcto siguiente. Cada limpieza anota la secuencia global
+// y solo cuentan fallos que empezaron después de la última limpieza.
+const clearedAtSeq = new Map(); // clave -> secuencia de la limpieza
+let requestSeq = 0;
 
 function prune(key, now) {
   const list = (buckets.get(key) || []).filter((t) => now - t < WINDOW_MS);
@@ -46,6 +52,7 @@ function accountKey(req) {
 }
 
 function authLimiter(req, res, next) {
+  const startSeq = ++requestSeq;
   const ipKey = `ip:${req.ip || 'sin-ip'}`;
   const acct = accountKey(req);
   if (isBlocked(ipKey) || (acct && isBlocked(acct))) {
@@ -59,7 +66,7 @@ function authLimiter(req, res, next) {
     const failed = [400, 401, 404].includes(res.statusCode)
       || (res.statusCode === 403 && req.path === '/setup');
     if (failed) {
-      recordFailure(ipKey);
+      if (startSeq > (clearedAtSeq.get(ipKey) || 0)) recordFailure(ipKey);
       // Mitigación del bloqueo por cuenta: el bucket de cuenta (acct:)
       // solo se alimenta cuando la contraseña enviada tiene formato válido
       // (string de longitud >= 8). Si no, cualquiera podría bloquear la
@@ -67,11 +74,14 @@ function authLimiter(req, res, next) {
       // y cualquier texto corto como contraseña. El bucket por IP sigue
       // contando todos los fallos.
       const pw = req.body && (req.body.password !== undefined ? req.body.password : req.body.currentPassword);
-      if (acct && typeof pw === 'string' && pw.length >= 8) recordFailure(acct);
+      if (acct && typeof pw === 'string' && pw.length >= 8
+        && startSeq > (clearedAtSeq.get(acct) || 0)) recordFailure(acct);
       console.log(`[auth] intento fallido en ${req.path} (IP ${String(req.ip || '').replace(/[^0-9a-fA-F.:]/g, '')}${acct ? ', cuenta ' + acct.slice(5).replace(/[^\p{L}\p{N}._-]/gu, '') : ''})`);
     } else if (res.statusCode < 400) {
       buckets.delete(ipKey);
-      if (acct) buckets.delete(acct);
+      if (clearedAtSeq.size > 5000) clearedAtSeq.clear();
+      clearedAtSeq.set(ipKey, requestSeq);
+      if (acct) { buckets.delete(acct); clearedAtSeq.set(acct, requestSeq); }
     }
   });
   next();
@@ -94,4 +104,5 @@ function generalLimiter(req, res, next) {
   next();
 }
 
-module.exports = { authLimiter, generalLimiter, MAX_FAILED, WINDOW_MS };
+function _resetForTests() { buckets.clear(); clearedAtSeq.clear(); generalBuckets.clear(); requestSeq = 0; }
+module.exports = { authLimiter, generalLimiter, MAX_FAILED, WINDOW_MS, _resetForTests, _buckets: buckets };

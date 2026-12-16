@@ -157,8 +157,12 @@ async function loadUser(req, res, next) {
           last_login_at: row.last_login_at,
         };
         // Tocar last_seen como máximo cada 15 min para no escribir en
-        // cada petición; el chequeo del visor cada 5 min cuenta actividad.
-        if (Date.now() - lastSeen > 15 * 60 * 1000) {
+        // cada petición. El chequeo automático de sesión
+        // (GET /api/status cada 5 min) NO cuenta como actividad: una
+        // pestaña abierta sin uso caduca por inactividad y el aviso de
+        // expiración sigue saliendo antes.
+        const isStatusCheck = req.method === 'GET' && req.path === '/api/status';
+        if (!isStatusCheck && Date.now() - lastSeen > 15 * 60 * 1000) {
           db.run('UPDATE perseus_sessions SET last_seen_at = ? WHERE token_hash = ?', [nowISO(), hashToken(token)])
             .catch((err) => console.error('[auth] last_seen:', err.message));
           req.sessionExpiresAt = new Date(Math.min(

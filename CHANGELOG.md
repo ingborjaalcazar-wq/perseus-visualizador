@@ -1,5 +1,46 @@
 # Cambios
 
+## 1.4.4 — Paquete 1: corrección de bugs P1/P2 (16 dic 2026)
+
+Sin rediseño visual ni utilidades nuevas. La versión sube a 1.4.4 (no
+1.5.0) porque los assets se sirven inmutables con `?v=<versión>` y la
+caché del service worker va por versión: sin bump, el navegador
+seguiría con el JS/CSS anterior.
+
+- **Archivo grande**: el parte de calidad ya no desborda con ~130 mil
+  filas y, si fallara, no tumba una carga ya parseada.
+- **Fusionar ya no es el defecto**: cada archivo carga como pozo
+  separado, listo para Comparar; fusionar solo si se marca, y siempre
+  en el pozo activo (nunca en un homónimo). Nuevo «Borrar pozo» en el
+  explorador, con confirmación y limpieza de comparaciones y
+  autoguardado.
+- **LAS wrapped (WRAP YES)** se lee agrupando valores por filas
+  completas (incompleto = error claro); fecha y hora en columnas
+  separadas se combinan; `NULL. N/A` usa -999.25 avisando.
+- **Fechas Excel serie** en hora local ingenua, igual que en texto
+  (sin desplazamiento por zona); el Worker reenvía los avisos de
+  calidad al resumen.
+- **CSV**: los negativos numéricos llegan a Excel como número; el
+  texto con pinta de fórmula sigue neutralizado.
+- **Calculadas**: recálculo en una pasada topológica, solo
+  dependientes al editar; renombrar no duplica y borrar avisa a las
+  dependientes (quedan en hueco, no con datos viejos).
+- **P2**: autoguardado que se marca sucio al editar y borra el
+  registro si no quedan pozos; comparación restaurada por identidad;
+  31+ curvas sin desaparición silenciosa; mnemotécnicos duplicados
+  desambiguados (`_2`); índice descendente/nulos en medición,
+  suavizado e interpolación sin inventar en huecos enormes; PNG/PDF
+  recorta a la selección con leyenda convertida y eventos truncados
+  avisados; preset de unidades ajusta Min/Max con validación;
+  habitual una vez por dominio y limpia al borrarla; referencia de
+  plantilla sincronizada y exportar sin colapsar por nombre; botones
+  vivos en filas no activas y recientes alcanzables; zoom/Añadir
+  pista por dominio activo y pie de vista honesto; renovar sesión
+  como otro usuario limpia la pantalla sin mezclar espacios y el
+  chequeo de sesión ya no cuenta como actividad.
+- **Tests**: puertos efímeros en la verificación (sin servidor ajeno)
+  y carrera del limitador de login corregida.
+
 ## 1.4.3 — Explorador sin amontonar: las curvas mandan (16 dic 2026)
 
 - **El árbol de curvas ya no queda aplastado**: buscador y curvas van

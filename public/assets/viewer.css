@@ -592,3 +592,6 @@ body.presentation #las-app .las-th-name { font-size:12.5px; }
   .las-sidebar { max-height:58dvh; }
   .las-curve-list { min-height:190px; }
 }
+/* Paquete 1: borrar pozo desde el explorador (sin rediseño). */
+.las-delete-well-btn { flex-shrink:0; border:1px solid var(--line); background:transparent; color:var(--text-dim); border-radius:6px; padding:2px 7px; cursor:pointer; font-size:11px; white-space:nowrap; }
+.las-delete-well-btn:hover, .las-delete-well-btn:focus-visible { border-color:#e05a5a; color:#e05a5a; }

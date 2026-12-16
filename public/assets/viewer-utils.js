@@ -233,9 +233,12 @@
       };
     }).filter(Boolean).sort((a, b) => a.val - b.val);
   }
+  const PURE_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
   function csvCell(v) {
     let t = v == null || (typeof v === 'number' && !isFinite(v)) ? '' : String(v);
-    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    const trimmed = t.trim();
+    if (typeof v !== 'number' && !PURE_NUMBER.test(trimmed) && /^[ \t\r]*[=+\-@]/.test(t)) t = "'" + t;
+    else if (/^[\t\r]/.test(t)) t = "'" + t;
     return '"' + t.replace(/"/g, '""') + '"';
   }
   function annotationsCsv(annotations, indexIsTime) {
@@ -277,7 +280,8 @@
     const idx = input.indexData || [];
     for (let i = 0; i < idx.length; i++) {
       const d = idx[i];
-      if (d == null || isNaN(d) || d < input.rangeTop || d > input.rangeBottom) continue;
+      const loR = Math.min(input.rangeTop, input.rangeBottom); const hiR = Math.max(input.rangeTop, input.rangeBottom);
+      if (d == null || isNaN(d) || d < loR || d > hiR) continue;
       const row = input.indexIsTime ? [formatDateTime(d), Math.round(d)] : [fmtNum(d, 3)];
       curves.forEach((c) => {
         const raw = c.indexData && c.indexData !== idx ? interpolateAt(d, c.indexData, c.data) : c.data[i];
@@ -299,17 +303,22 @@
     const n = idx.length;
     if (!n) return { lines: ['Calidad: sin filas de datos.'], warnings: 1 };
     let warnings = 0;
-    let duplicates = 0, disorder = 0, nullIndex = 0;
+    let duplicates = 0, disorder = 0, nullIndex = 0, upSteps = 0, downSteps = 0;
     const steps = [];
+    let idxMin = Infinity, idxMax = -Infinity;
     for (let i = 0; i < n; i++) {
       if (idx[i] == null || isNaN(idx[i]) || !isFinite(idx[i])) { nullIndex++; continue; }
+      if (idx[i] < idxMin) idxMin = idx[i];
+      if (idx[i] > idxMax) idxMax = idx[i];
       if (i > 0 && isFinite(idx[i - 1])) {
         const step = idx[i] - idx[i - 1];
         if (step === 0) duplicates++;
-        else if (step < 0) disorder++;
-        else steps.push(step);
+        else if (step < 0) { downSteps++; steps.push(-step); }
+        else { upSteps++; steps.push(step); }
       }
     }
+    const descending = downSteps > 0 && upSteps === 0;
+    disorder = descending ? 0 : Math.min(upSteps, downSteps);
     steps.sort((a, b) => a - b);
     const medianStep = steps.length ? percentile(steps, 50) : NaN;
     let bigGaps = 0, maxGap = 0;
@@ -324,7 +333,8 @@
       (isFinite(medianStep) ? ', paso mediano ' + (parsed.indexIsTime ? fmtNum(medianStep / 1000, 1) + ' s' : fmtNum(medianStep, 3) + ' m') : '') + '.');
     if (nullIndex) { warnings++; lines.push('Calidad: ' + nullIndex + ' filas con índice nulo.'); }
     if (duplicates) { warnings++; lines.push('Calidad: ' + duplicates + ' índices duplicados (misma ' + (parsed.indexIsTime ? 'hora' : 'profundidad') + ').'); }
-    if (disorder) { warnings++; lines.push('Calidad: índice desordenado en ' + disorder + ' pasos (no crece siempre); la navegación puede verse rara.'); }
+    if (descending) { warnings++; lines.push('Calidad: índice descendente (de abajo arriba); medición, monitor y suavizado lo tienen en cuenta.'); }
+    else if (disorder) { warnings++; lines.push('Calidad: índice desordenado en ' + disorder + ' pasos (cambia de dirección); la navegación puede verse rara.'); }
     if (bigGaps) {
       warnings++;
       lines.push('Calidad: ' + bigGaps + ' huecos grandes (mayores a 10× el paso mediano; el mayor: ' +
@@ -333,11 +343,24 @@
     const hints = parsed.qualityHints || {};
     if (hints.excelNumericDates) {
       warnings++;
-      lines.push('Calidad: ' + hints.excelNumericDates + ' fechas venían como número de serie de Excel y se convirtieron a fecha/hora.');
+      lines.push('Calidad: ' + hints.excelNumericDates + ' fechas venían como número de serie de Excel y se convirtieron a fecha/hora local (misma hora que en texto).');
     }
+    if (hints.wrapped) lines.push('Calidad: LAS en modo wrapped (WRAP YES), leído agrupando los valores por filas completas.');
+    if (hints.dateTimeCombined) lines.push('Calidad: fecha y hora venían en columnas separadas y se combinaron en un solo índice de tiempo.');
+    if (hints.nullDefaulted) { warnings++; lines.push('Calidad: el LAS declara NULL no numérico (p. ej. N/A); se usó -999.25 como valor nulo.'); }
+    if (hints.duplicateMnems && hints.duplicateMnems.length) {
+      warnings++;
+      lines.push('Calidad: mnemotécnicos duplicados desambiguados para poder usarlos todos: ' + hints.duplicateMnems.join(', ') + '.');
+    }
+    if (hints.emptyHeaders) { warnings++; lines.push('Calidad: ' + hints.emptyHeaders + ' columna(s) sin encabezado en Excel; se nombraron ColN.'); }
+    if (hints.invalidDates) { warnings++; lines.push('Calidad: ' + hints.invalidDates + ' filas con fecha no reconocida (quedan como hueco).'); }
+    if (hints.commaDecimals) lines.push('Calidad: ' + hints.commaDecimals + ' valores con coma decimal (12,5) se leyeron como número.');
+    if (hints.incompleteRows) { warnings++; lines.push('Calidad: ' + hints.incompleteRows + ' filas LAS con menos valores que curvas (faltantes = hueco).'); }
+    if (hints.extraTokenRows) { warnings++; lines.push('Calidad: ' + hints.extraTokenRows + ' filas LAS con valores de más (se ignoró el excedente); revisa si el archivo es wrapped sin declarar WRAP YES.'); }
+    if (hints.invalidIndexRows) { warnings++; lines.push('Calidad: ' + hints.invalidIndexRows + ' filas con índice no reconocido (quedan como hueco).'); }
     if (!parsed.indexIsTime) {
       const unit = normalizeText(parsed.depth && parsed.depth.unit);
-      const maxIdx = Math.max.apply(null, Array.from(idx).filter(isFinite));
+      const maxIdx = idxMax; // calculado en bucle: aplicar max sobre 130 mil filas desbordaba la pila
       if (['ft', 'feet', 'foot', 'pies', 'pie'].includes(unit)) {
         warnings++;
         lines.push('Calidad: la unidad del índice dice «' + parsed.depth.unit + '» (pies), no metros. Deducción: revisa si debes convertir con factor 0.3048.');
@@ -365,7 +388,7 @@
       lines.push('Calidad: curvas a revisar: ' + badCurves.slice(0, 12).join(', ') + (badCurves.length > 12 ? ' y ' + (badCurves.length - 12) + ' más' : '') + '.');
     }
     if (!warnings) lines.push('Calidad: sin avisos (índice ordenado, sin duplicados ni huecos grandes).');
-    return { lines, warnings, rows: n, duplicates, disorder, bigGaps, medianStep };
+    return { lines, warnings, rows: n, duplicates, disorder, descending, bigGaps, medianStep };
   }
 
   /* ---------- Encabezado/leyenda de imagen de reporte ---------- */
@@ -485,26 +508,28 @@
       return out;
     }
     const half = win / 2;
-    // Sumas prefijas de válidos y conteos (índice monótono creciente o
-    // decreciente: se trabaja con la posición ordenada por valor).
-    const asc = n < 2 || indexData[n - 1] >= indexData[0];
+    // Solo posiciones con índice finito, ordenadas por valor de índice:
+    // un índice nulo en medio ya no congela los punteros ni deja el
+    // resto de la serie sin suavizar. Descendente también funciona.
     const order = [];
-    for (let i = 0; i < n; i++) order.push(asc ? i : n - 1 - i);
-    const prefixSum = new Float64Array(n + 1);
-    const prefixCnt = new Float64Array(n + 1);
-    for (let k = 0; k < n; k++) {
+    for (let i = 0; i < n; i++) if (isFinite(indexData[i])) order.push(i);
+    order.sort((a, b) => indexData[a] - indexData[b]);
+    const m = order.length;
+    const prefixSum = new Float64Array(m + 1);
+    const prefixCnt = new Float64Array(m + 1);
+    for (let k = 0; k < m; k++) {
       const v = values[order[k]];
       const ok = v != null && isFinite(v);
       prefixSum[k + 1] = prefixSum[k] + (ok ? v : 0);
       prefixCnt[k + 1] = prefixCnt[k] + (ok ? 1 : 0);
     }
+    for (let i = 0; i < n; i++) if (!isFinite(indexData[i])) out[i] = NaN;
     let lo = 0, hi = 0;
-    for (let k = 0; k < n; k++) {
+    for (let k = 0; k < m; k++) {
       const x = indexData[order[k]];
-      if (!isFinite(x)) { out[order[k]] = NaN; continue; }
-      while (lo < n && indexData[order[lo]] < x - half) lo++;
+      while (lo < m && indexData[order[lo]] < x - half) lo++;
       if (hi < lo) hi = lo;
-      while (hi < n && indexData[order[hi]] <= x + half) hi++;
+      while (hi < m && indexData[order[hi]] <= x + half) hi++;
       const cnt = prefixCnt[hi] - prefixCnt[lo];
       out[order[k]] = cnt > 0 ? (prefixSum[hi] - prefixSum[lo]) / cnt : NaN;
     }
@@ -549,9 +574,11 @@
       if (!bucket.max || y > bucket.max.y) bucket.max = pt;
     }
     const out = [];
+    let started = false;
     for (let b = 0; b < pixels; b++) {
       const bucket = buckets[b];
-      if (!bucket) continue;
+      if (!bucket) { if (started) out.push({ break: true }); continue; }
+      started = true;
       if (!bucket.first) { out.push({ break: true }); continue; }
       const pts = [bucket.first, bucket.min, bucket.max, bucket.last]
         .filter(Boolean)
@@ -689,42 +716,143 @@
     else return NaN;
     return isFinite(r) ? r : NaN;
   }
+  // Serie limpia para interpolar: pares (x,y) con x finito, ordenados
+  // por x (ascendente aunque el archivo venga descendente o con
+  // índices nulos). Cacheada por identidad de arreglos.
+  const cleanSeriesCache = new WeakMap();
+  function cleanSeries(srcX, srcY) {
+    if (!srcX || !srcY) return { xs: [], ys: [], medianStep: NaN };
+    let byY = cleanSeriesCache.get(srcX);
+    if (!byY) { byY = new WeakMap(); cleanSeriesCache.set(srcX, byY); }
+    let clean = byY.get(srcY);
+    if (clean) return clean;
+    const pairs = [];
+    const n = Math.min(srcX.length, srcY.length);
+    for (let i = 0; i < n; i++) if (isFinite(srcX[i])) pairs.push([srcX[i], srcY[i]]);
+    pairs.sort((a, b) => a[0] - b[0]);
+    const xs = new Float64Array(pairs.length);
+    const ys = new Float64Array(pairs.length);
+    pairs.forEach((pr, i) => { xs[i] = pr[0]; ys[i] = pr[1]; });
+    const steps = [];
+    for (let i = 1; i < xs.length; i++) { const st = xs[i] - xs[i - 1]; if (st > 0) steps.push(st); }
+    steps.sort((a, b) => a - b);
+    clean = { xs, ys, medianStep: steps.length ? percentile(steps, 50) : NaN };
+    byY.set(srcY, clean);
+    return clean;
+  }
+  // Hueco enorme = más de 20× el paso mediano: interpolar ahí inventaría
+  // el promedio de un tramo sin datos; se devuelve hueco (NaN).
+  const MAX_GAP_STEPS = 20;
   function interpolateAt(targetX, srcX, srcY) {
-    const n = srcX ? srcX.length : 0;
-    if (!n || !isFinite(targetX)) return NaN;
-    const asc = srcX[n - 1] >= srcX[0];
-    if (asc ? (targetX < srcX[0] || targetX > srcX[n - 1]) : (targetX > srcX[0] || targetX < srcX[n - 1])) return NaN;
+    if (!isFinite(targetX)) return NaN;
+    const { xs, ys, medianStep } = cleanSeries(srcX, srcY);
+    const n = xs.length;
+    if (!n || targetX < xs[0] || targetX > xs[n - 1]) return NaN;
     let lo = 0, hi = n - 1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (srcX[mid] === targetX) return srcY[mid];
-      if (asc ? srcX[mid] < targetX : srcX[mid] > targetX) lo = mid + 1;
+      if (xs[mid] === targetX) return ys[mid];
+      if (xs[mid] < targetX) lo = mid + 1;
       else hi = mid - 1;
     }
     const i1 = lo, i0 = lo - 1;
     if (i0 < 0 || i1 >= n) return NaN;
-    const x0 = srcX[i0], x1 = srcX[i1], y0 = srcY[i0], y1 = srcY[i1];
+    const x0 = xs[i0], x1 = xs[i1], y0 = ys[i0], y1 = ys[i1];
     if (!isFinite(y0) || !isFinite(y1) || x1 === x0) return NaN;
+    if (isFinite(medianStep) && medianStep > 0 && (x1 - x0) > medianStep * MAX_GAP_STEPS) return NaN;
     return y0 + ((targetX - x0) * (y1 - y0)) / (x1 - x0);
   }
-  // seriesByVar: { MNEM: {index, data} }. Alinea sobre targetIndex por
-  // interpolación; donde una variable no tiene dato, el resultado es NaN.
+  // Alinea una serie sobre el índice destino en O(n+m): mismo arreglo
+  // de índice = copia directa sin buscar; si no, dos punteros sobre la
+  // serie limpia, con la misma guarda de huecos enormes.
+  function alignSeries(targetIndex, srcX, srcY) {
+    const n = targetIndex ? targetIndex.length : 0;
+    const out = new Float64Array(n);
+    if (!n) return out;
+    if (srcX === targetIndex && srcY && srcY.length === n) {
+      for (let i = 0; i < n; i++) out[i] = isFinite(targetIndex[i]) ? srcY[i] : NaN;
+      return out;
+    }
+    const { xs, ys, medianStep } = cleanSeries(srcX, srcY);
+    const m = xs.length;
+    if (!m) { out.fill(NaN); return out; }
+    const maxGap = isFinite(medianStep) && medianStep > 0 ? medianStep * MAX_GAP_STEPS : Infinity;
+    // Recorrer el destino en orden creciente de x (puede venir
+    // descendente o con nulos) con un solo puntero sobre la fuente.
+    const order = [];
+    for (let i = 0; i < n; i++) if (isFinite(targetIndex[i])) order.push(i);
+    order.sort((a, b) => targetIndex[a] - targetIndex[b]);
+    for (let i = 0; i < n; i++) if (!isFinite(targetIndex[i])) out[i] = NaN;
+    let j = 0;
+    order.forEach((i) => {
+      const x = targetIndex[i];
+      if (x < xs[0] || x > xs[m - 1]) { out[i] = NaN; return; }
+      while (j < m - 1 && xs[j + 1] <= x) j++;
+      if (xs[j] === x) { out[i] = ys[j]; return; }
+      const x0 = xs[j], x1 = xs[j + 1], y0 = ys[j], y1 = ys[j + 1];
+      if (x1 === undefined || !isFinite(y0) || !isFinite(y1) || x1 === x0 || (x1 - x0) > maxGap) { out[i] = NaN; return; }
+      out[i] = y0 + ((x - x0) * (y1 - y0)) / (x1 - x0);
+    });
+    return out;
+  }
+  // seriesByVar: { MNEM: {index, data} }. Cada variable se alinea una
+  // sola vez y la fórmula se evalúa por fila sobre arreglos ya
+  // alineados (sin búsqueda binaria por punto ni pasadas repetidas).
   function computeCalculated(targetIndex, seriesByVar, compiled) {
     const n = targetIndex ? targetIndex.length : 0;
     const out = new Float64Array(n);
+    const aligned = {};
+    compiled.vars.forEach((name) => {
+      const s = seriesByVar[name];
+      aligned[name] = s ? alignSeries(targetIndex, s.index, s.data) : new Float64Array(n).fill(NaN);
+    });
     let min = Infinity, max = -Infinity;
-    for (let i = 0; i < n; i++) {
-      const x = targetIndex[i];
-      const v = evaluateFormula(compiled.ast, (name) => {
-        const s = seriesByVar[name];
-        return s ? interpolateAt(x, s.index, s.data) : NaN;
-      });
-      out[i] = v;
+    let row = 0;
+    const getVar = (name) => aligned[name][row];
+    for (row = 0; row < n; row++) {
+      const v = isFinite(targetIndex[row]) ? evaluateFormula(compiled.ast, getVar) : NaN;
+      out[row] = v;
       if (isFinite(v)) { if (v < min) min = v; if (v > max) max = v; }
     }
     if (!isFinite(min)) { min = 0; max = 1; }
     return { data: out, min, max };
   }
+  // Orden topológico de calculadas: cada una se recalcula una sola vez,
+  // después de las calculadas de las que depende. Los ciclos se
+  // devuelven aparte para avisar, no para girar pasadas infinitas.
+  function orderCalculatedDefs(defs) {
+    const list = (defs || []).filter(Boolean);
+    const byMnem = new Map(list.map((d) => [d.mnem, d]));
+    const state = new Map(); // 1=en curso, 2=hecho
+    const order = []; const cycles = [];
+    const visit = (def, stack) => {
+      const st = state.get(def.mnem);
+      if (st === 2) return;
+      if (st === 1) { cycles.push(stack.concat([def.mnem]).join(' → ')); return; }
+      state.set(def.mnem, 1);
+      (def.vars || []).forEach((v) => { if (byMnem.has(v)) visit(byMnem.get(v), stack.concat([def.mnem])); });
+      state.set(def.mnem, 2);
+      order.push(def);
+    };
+    list.forEach((d) => visit(d, []));
+    return { order, cycles };
+  }
+  // Dependientes (directos e indirectos) de una calculada, para
+  // recalcular solo lo afectado y avisar al borrar/renombrar.
+  function calculatedDependents(defs, mnem) {
+    const list = (defs || []).filter(Boolean);
+    const affected = new Set();
+    let grew = true;
+    while (grew) {
+      grew = false;
+      list.forEach((d) => {
+        if (d.mnem === mnem || affected.has(d.mnem)) return;
+        if ((d.vars || []).some((v) => v === mnem || affected.has(v))) { affected.add(d.mnem); grew = true; }
+      });
+    }
+    return Array.from(affected);
+  }
+
   function sanitizeCalculatedDef(def) {
     if (!def || typeof def !== 'object' || Array.isArray(def)) return null;
     const mnem = safeStr(def.mnem, 64).trim();
@@ -738,6 +866,161 @@
     return { mnem, formula, vars, unit: safeStr(def.unit, 32) };
   }
 
+  /* ---------- Paquete 1: helpers puros de corrección ---------- */
+  // Distribución inicial de pistas: hasta 8 pistas × 10 series. Con
+  // 25+ curvas ya no se amontonan en la última ni desaparecen de la
+  // 31ª en adelante; lo que no cabe vuelve como overflow para avisar.
+  function planInitialTracks(curveCount) {
+    const n = Math.max(0, Math.floor(Number(curveCount) || 0));
+    if (!n) return { tracks: [[]], overflow: [] };
+    const trackCount = n <= 24
+      ? Math.min(6, Math.max(1, Math.ceil(n / 4)))
+      : Math.min(8, Math.ceil(n / 5));
+    const placed = Math.min(n, trackCount * 10);
+    const tracks = Array.from({ length: trackCount }, () => []);
+    const base = Math.floor(placed / trackCount);
+    const rem = placed % trackCount;
+    let idx = 0;
+    for (let t = 0; t < trackCount; t++) {
+      const size = base + (t < rem ? 1 : 0);
+      for (let k = 0; k < size; k++) tracks[t].push(idx++);
+    }
+    const overflow = [];
+    for (let i = placed; i < n; i++) overflow.push(i);
+    return { tracks, overflow };
+  }
+  // Comparación tras restaurar: la identidad (pozo+archivo+dominio)
+  // manda sobre el índice guardado. Si el índice apunta a un pozo con
+  // otra identidad, se busca por identidad; si hay homónimos ambiguos
+  // y el índice no desambigua, se devuelve -1 (se retira y se avisa)
+  // antes que mostrar la serie de otro pozo con etiqueta ajena.
+  function resolveCompareWellIndex(entry, wellsMeta, activeIdx, indexIsTime) {
+    const e = sanitizeTrackEntry(entry);
+    if (!e || typeof e === 'string' || !e.compare) return -1;
+    const meta = wellsMeta || [];
+    const sameDomain = (i) => meta[i] && !!meta[i].indexIsTime === !!indexIsTime && i !== activeIdx;
+    const hasIdentity = Boolean(e.wellName || e.fileName);
+    const identityMatch = (i) => {
+      if (!sameDomain(i)) return false;
+      if (e.wellName && meta[i].wellName !== e.wellName) return false;
+      if (e.fileName && (meta[i].fileName || '') !== e.fileName) return false;
+      return true;
+    };
+    if (hasIdentity) {
+      const candidates = meta.map((_, i) => i).filter(identityMatch);
+      if (Number.isInteger(e.wellIdx) && candidates.includes(e.wellIdx)) return e.wellIdx;
+      if (candidates.length === 1) return candidates[0];
+      return -1;
+    }
+    if (Number.isInteger(e.wellIdx) && sameDomain(e.wellIdx)) return e.wellIdx;
+    return -1;
+  }
+  // Borrar un pozo: retira de los demás pozos las comparaciones que
+  // apuntaban a él y reindexa las que apuntaban a pozos posteriores.
+  function cleanupAfterWellDeletion(wells, deletedIdx) {
+    let removedCompare = 0;
+    const list = wells || [];
+    const identityOf = (w) => ({
+      wellName: (w && w.wellInfo && w.wellInfo.WELL) || (w && w.fileName) || '',
+      fileName: (w && w.fileName) || '',
+      indexIsTime: !!(w && w.indexIsTime),
+    });
+    const deleted = list[deletedIdx] ? identityOf(list[deletedIdx]) : null;
+    const remaining = list.filter((_, i) => i !== deletedIdx).map(identityOf);
+    list.forEach((w, wi) => {
+      if (wi === deletedIdx || !w || !Array.isArray(w.tracks)) return;
+      w.tracks = w.tracks.map((track) => (track || []).filter((entry) => {
+        const e = sanitizeTrackEntry(entry);
+        if (!e || typeof e === 'string' || !e.compare) return Boolean(entryMnem(entry));
+        if (Number.isInteger(e.wellIdx)) {
+          if (e.wellIdx === deletedIdx) { removedCompare++; return false; }
+          if (e.wellIdx > deletedIdx) entry.wellIdx = e.wellIdx - 1;
+          return true;
+        }
+        // Sin índice (plantilla): si la identidad era la del pozo
+        // borrado y no queda otro pozo con esa identidad, se retira.
+        if (deleted && e.wellName === deleted.wellName && (e.fileName || '') === deleted.fileName
+          && !remaining.some((r) => r.wellName === e.wellName && r.fileName === (e.fileName || '')
+            && r.indexIsTime === deleted.indexIsTime)) {
+          removedCompare++;
+          return false;
+        }
+        return true;
+      }));
+    });
+    return { removedCompare };
+  }
+  // Validación de configuración de curva: factor 0, Min>Max y log con
+  // Min<=0 se avisan en vez de aceptarse en silencio.
+  function validateStyleInput(input) {
+    const { min, max, factor, scale } = input || {};
+    if (factor != null && (!isFinite(Number(factor)) || Number(factor) === 0)) {
+      return 'El factor (A) no puede ser 0 ni vacío: la curva quedaría plana. Escribe un factor distinto de cero.';
+    }
+    const hasMin = min !== null && min !== undefined && min !== '' && isFinite(Number(min));
+    const hasMax = max !== null && max !== undefined && max !== '' && isFinite(Number(max));
+    if (hasMin && hasMax && Number(min) >= Number(max)) {
+      return 'Min debe ser menor que Max (ahora Min ' + min + ' y Max ' + max + ').';
+    }
+    if (scale === 'log' && hasMin && Number(min) <= 0) {
+      return 'En escala LOG el Min debe ser mayor que 0 (ahora ' + min + ').';
+    }
+    return null;
+  }
+  // Color de plantilla (hex o rgba) -> #rrggbb para el input de color,
+  // sin que un rgba() válido se vuelva negro al abrir configuración.
+  function colorToHex(v, fallback) {
+    const fb = fallback || '#4fd6c9';
+    if (typeof v !== 'string') return fb;
+    const t = v.trim();
+    let m = t.match(/^#([0-9a-fA-F]{3})$/);
+    if (m) return '#' + m[1].split('').map((c) => c + c).join('').toLowerCase();
+    m = t.match(/^#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$/);
+    if (m) return '#' + m[1].toLowerCase();
+    m = t.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/);
+    if (m) {
+      return '#' + [m[1], m[2], m[3]].map((x) => Math.min(255, Number(x)).toString(16).padStart(2, '0')).join('');
+    }
+    return fb;
+  }
+  // Preset de unidades: Min/Max se transforman de la escala anterior a
+  // la nueva (antes quedaban en escala cruda y la curva se aplastaba).
+  function presetScaleAdjustment(preset, current) {
+    if (!preset) return null;
+    const cur = current || {};
+    const oldFactor = isFinite(Number(cur.factor)) && Number(cur.factor) !== 0 ? Number(cur.factor) : 1;
+    const oldOffset = isFinite(Number(cur.offset)) ? Number(cur.offset) : 0;
+    const convert = (displayed) => {
+      if (displayed === null || displayed === undefined || displayed === '' || !isFinite(Number(displayed))) return undefined;
+      const raw = (Number(displayed) - oldOffset) / oldFactor;
+      return raw * preset.factor + preset.offset;
+    };
+    let min = convert(cur.min);
+    let max = convert(cur.max);
+    if (min !== undefined && max !== undefined && min > max) { const t = min; min = max; max = t; }
+    return { factor: preset.factor, offset: preset.offset, unit: preset.to, min, max };
+  }
+  // Exportar plantillas sin colapsar por nombre: misma plantilla en
+  // profundidad y tiempo (o local y servidor) se exporta con clave
+  // desambiguada por dominio/origen; el dominio viaja dentro del dato.
+  function exportTemplateEntries(sources) {
+    const out = {};
+    const used = new Set();
+    (sources || []).forEach((src) => {
+      if (!src || !src.name || !src.data) return;
+      const domainLabel = src.data.domain === 'time' ? 'Tiempo' : 'Profundidad';
+      let key = src.name;
+      if (used.has(key)) key = src.name + ' (' + domainLabel + ')';
+      if (used.has(key) && src.origin) key = src.name + ' (' + domainLabel + ', ' + src.origin + ')';
+      let i = 2;
+      while (used.has(key)) { key = src.name + ' (' + domainLabel + ' ' + i + ')'; i++; }
+      used.add(key);
+      out[key] = src.data;
+    });
+    return out;
+  }
+
+
   const api = {
     normalizeText, formatDateTime, safeFilename, SYNONYMS, expandQuery, curveMatches,
     sanitizeMnemList, pushRecent, percentile, selectionStats, statsTableTSV, fmtNum,
@@ -747,7 +1030,10 @@
     sanitizeTrackEntry, entryMnem, isCompareEntry, entryKey, entryLabel,
     UNIT_PRESETS, unitPresetById, smoothSeries, sanitizeSmoothing,
     decimateMinMax, FORMULA_PRESETS, compileFormula, evaluateFormula,
-    interpolateAt, computeCalculated, sanitizeCalculatedDef,
+    interpolateAt, alignSeries, computeCalculated, sanitizeCalculatedDef,
+    orderCalculatedDefs, calculatedDependents, planInitialTracks,
+    resolveCompareWellIndex, cleanupAfterWellDeletion, validateStyleInput,
+    colorToHex, presetScaleAdjustment, exportTemplateEntries,
   };
   global.PerseusUtils = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

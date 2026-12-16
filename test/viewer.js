@@ -54,7 +54,7 @@ check('Excel: -9999 -> NaN', Number.isNaN(xl.curves[0].data[1]));
 }
 let xlError = '';
 try {
-  const ws = XLSX.utils.aoa_to_sheet([['FECHA', 'ROP'], ['01/12/2026 06:00', 1]]);
+  const ws = XLSX.utils.aoa_to_sheet([['TIEMPO', 'ROP'], ['01/12/2026 06:00', 1]]);
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'D');
   core.parseTimeReportXLSX(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), XLSX);
 } catch (e) { xlError = e.message; }
@@ -486,6 +486,231 @@ check('recientes sin repetir nombre, maximo 3 con ver mas',
   && viewerJs.includes('Ver más') && viewerHtml.includes('id="lasRecentsCount"'));
 check('fila de curva sin envoltura ni amontonar',
   viewerCss.includes('.las-curve-row { flex-wrap:nowrap;'));
+
+/* ---------- Paquete 1 v1.4.4: regresión P1/P2 ---------- */
+console.log('\n-- Paquete 1: P1 archivo grande / calidad --');
+{
+  const idx = Float64Array.from({ length: 150000 }, (_, i) => 1000 + i);
+  const q = U.qualityReport({ indexIsTime: false, depth: { mnem: 'DEPT', unit: 'M', data: idx },
+    curves: [{ mnem: 'ROP', data: idx }] }, 'grande.las');
+  check('P1-1 calidad 150k filas sin RangeError', q.rows === 150000 && q.lines[0].includes('150,000'));
+  const utilsJs = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'viewer-utils.js'), 'utf8');
+  check('P1-1 sin aplicar max sobre todo el índice', !utilsJs.includes('Math.max.apply'));
+  check('P1-1 parte de calidad aislado de la carga', viewerJs.includes('no se pudo generar el parte') && viewerJs.includes('el archivo sí se cargó'));
+}
+console.log('\n-- Paquete 1: P1 fusionar / borrar pozo --');
+check('P1-2 fusionar NO viene marcado', !viewerHtml.includes('id="lasMergeCheckbox" checked')
+  && viewerHtml.includes('Fusionar en el pozo activo'));
+check('P1-2 fusionar solo en pozo activo, sin buscar homónimo',
+  viewerJs.includes('mergeParsedIntoActive(parsed, f.name, targetIdx)')
+  && !viewerJs.includes('realTargetIdx'));
+check('P1-7 borrar pozo en explorador con confirmación', viewerJs.includes('function deleteWell(idx)')
+  && viewerJs.includes('las-delete-well-btn') && viewerJs.includes('Borrar pozo'));
+{
+  const wells = [
+    { tracks: [['ROP', { mnem: 'ROP', compare: true, wellIdx: 1, wellName: 'B', fileName: 'b.las' },
+      { mnem: 'WOB', compare: true, wellIdx: 2, wellName: 'C', fileName: 'c.las' }]] },
+    { tracks: [['ROP']] },
+    { tracks: [['ROP', { mnem: 'ROP', compare: true, wellIdx: 1, wellName: 'B', fileName: 'b.las' }]] },
+  ];
+  const out = U.cleanupAfterWellDeletion(wells, 1);
+  check('P1-7 borrar pozo retira comparaciones y reindexa',
+    out.removedCompare === 2 && wells[0].tracks[0].length === 2
+    && wells[0].tracks[0][1].wellIdx === 1 && wells[2].tracks[0].length === 1);
+}
+console.log('\n-- Paquete 1: P1 LAS wrapped / fecha+hora / NULL --');
+{
+  const wrapped = core.parseLAS([
+    '~VERSION', 'WRAP. YES :', '~WELL', 'WELL. P1 : x', 'NULL. N/A : n', '~CURVE',
+    'DEPT.M : d', 'ROP .M/H : r', 'WOB .KLB : w', 'TORQ. : t', '~ASCII',
+    '1000 -999.25', '8 5', '1001 11', '9 6',
+  ].join('\n'));
+  check('P1-3 wrapped agrupa filas completas', wrapped.depth.data.length === 2
+    && wrapped.curves[3].data[0] === 5 && wrapped.curves[3].data[1] === 6);
+  check('P1-3 NULL N/A usa -999.25 y avisa', Number.isNaN(wrapped.curves[1].data[0])
+    && wrapped.qualityHints.nullDefaulted === true && wrapped.qualityHints.wrapped === true);
+  let wrapError = '';
+  try {
+    core.parseLAS('~V\nWRAP. YES :\n~W\nNULL. -999.25 :\n~C\nDEPT.M :\nROP . :\n~A\n1000 1 2\n');
+  } catch (e) { wrapError = e.message; }
+  check('P1-3 wrapped incompleto = error claro, no basura', wrapError.includes('wrapped') && wrapError.includes('no se cargó'));
+  const dt = core.parseLAS([
+    '~WELL', 'WELL. P1 : x', 'NULL. -999.25 : n', '~CURVE',
+    'DATE. : f', 'TIME. : h', 'ROP .M/H : r', '~ASCII',
+    '2026-12-01 06:00:00 10', '2026-12-01 07:30:00 11',
+  ].join('\n'));
+  check('P1-3 fecha y hora separadas se combinan en hora local',
+    dt.indexIsTime && dt.curves.length === 2 && new Date(dt.depth.data[0]).getHours() === 6
+    && new Date(dt.depth.data[1]).getMinutes() === 30 && dt.curves[1].data[1] === 11
+    && dt.qualityHints.dateTimeCombined === true);
+  const dup = core.parseLAS('~W\nNULL. -999.25 :\n~C\nDEPT.M :\nROP . : primera\nROP . : segunda\n~A\n1000 1 2\n');
+  check('P2-11 mnem duplicado desambiguado alcanzable',
+    dup.curves[1].mnem === 'ROP' && dup.curves[2].mnem === 'ROP_2' && dup.curves[2].data[0] === 2
+    && dup.qualityHints.duplicateMnems.length === 1);
+}
+console.log('\n-- Paquete 1: P1 Excel serie / Worker hints --');
+{
+  const serial = (Date.UTC(2026, 11, 1, 6, 0, 0) / 86400000) + 25569;
+  const ws = XLSX.utils.aoa_to_sheet([['DATE', 'Gan/Perd (m3)'], [serial, -0.37], ['01/12/2026 06:00', -0.5]]);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'D');
+  const parsed = core.parseTimeReportXLSX(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), XLSX);
+  check('P1-4 serie Excel = misma hora local que texto (sin -6 h)',
+    new Date(parsed.depth.data[0]).getHours() === 6 && parsed.depth.data[0] === parsed.depth.data[1]
+    && parsed.qualityHints.excelNumericDates === 1);
+  check('P1-4 Worker reenvía qualityHints', workerJs.includes('qualityHints: parsed.qualityHints'));
+  const wsIso = XLSX.utils.aoa_to_sheet([['DATE', 'ROP', 'ROP', ''],
+    ['2026-12-01 06:00', '12,5', 1, 2], ['2026-12-01', 13, 1, 2]]);
+  const wbIso = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wbIso, wsIso, 'D');
+  const iso = core.parseTimeReportXLSX(XLSX.write(wbIso, { type: 'buffer', bookType: 'xlsx' }), XLSX);
+  check('P3 Excel ISO/solo fecha/coma decimal/duplicados/vacío avisados',
+    new Date(iso.depth.data[0]).getHours() === 6 && iso.curves[0].data[0] === 12.5
+    && iso.curves[1].mnem === 'ROP_2' && iso.qualityHints.emptyHeaders === 1
+    && iso.qualityHints.commaDecimals === 1);
+  // Excel tiempo 30 curvas
+  const header = ['DATE'].concat(Array.from({ length: 30 }, (_, i) => 'C' + i + ' (u)'));
+  const rows30 = [header];
+  for (let r = 0; r < 2000; r++) rows30.push(['01/12/2026 06:' + String(r % 60).padStart(2, '0')].concat(Array.from({ length: 30 }, (_, i) => r + i)));
+  const ws30 = XLSX.utils.aoa_to_sheet(rows30);
+  const wb30 = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb30, ws30, 'D');
+  const xl30 = core.parseTimeReportXLSX(XLSX.write(wb30, { type: 'buffer', bookType: 'xlsx' }), XLSX);
+  check('Excel tiempo 30 curvas parseado', xl30.curves.length === 30 && xl30.depth.data.length === 2000);
+}
+console.log('\n-- Paquete 1: P1 CSV negativos --');
+check('P1-5 negativo numérico llega como número (ambos módulos)',
+  core.csvCell('-0.3700') === '"-0.3700"' && U.csvCell('-0.3700') === '"-0.3700"'
+  && U.csvCell(-0.37) === '"-0.37"');
+check('P1-5 texto fórmula sigue neutralizado',
+  ['=1+1', '+1+1', '-1+1', '@SUM(A1)', ' =1+1'].every((v) => U.csvCell(v).startsWith('"\''))
+  && ['=1+1', '-1+1'].every((v) => core.csvCell(v).startsWith('"\' ' .trim())));
+{
+  const csv = U.buildReportCsv({ wellName: 'P', indexIsTime: false,
+    indexData: Float64Array.from([1000]), rangeTop: 1000, rangeBottom: 1000,
+    curves: [{ mnem: 'GP', unit: 'm3', data: Float64Array.from([-0.37]), multiplier: 1, offset: 0 }] });
+  check('P1-5 CSV reporte negativo sin apóstrofo', csv.includes('"-0.3700"') && !csv.includes("'-."));
+  const acsv = U.annotationsCsv([{ val: -100, domain: 'depth', category: 'Evento', text: 'nota', wellName: 'P' }], false);
+  check('P1-5 CSV eventos profundidad negativa como número', acsv.includes('"-100.00"'));
+}
+console.log('\n-- Paquete 1: P1 calculadas una pasada --');
+{
+  const defs = [{ mnem: 'C', formula: 'B+1', vars: ['B'] },
+    { mnem: 'B', formula: 'A+1', vars: ['A'] },
+    { mnem: 'A', formula: 'ROP+1', vars: ['ROP'] },
+    { mnem: 'Z', formula: 'ROP+2', vars: ['ROP'] }];
+  check('P1-6 orden topológico', U.orderCalculatedDefs(defs).order.map((d) => d.mnem).join(',') === 'A,B,C,Z');
+  check('P1-6 dependientes de A son B y C', U.calculatedDependents(defs, 'A').sort().join(',') === 'B,C');
+  check('P1-6 visor sin pasadas curvas+1', !viewerJs.includes('well.curves.length + 1')
+    && viewerJs.includes('orderCalculatedDefs') && viewerJs.includes('calculatedDependents'));
+  const N = 86400;
+  const idx = Float64Array.from({ length: N }, (_, i) => i * 1000);
+  const data = Float64Array.from({ length: N }, (_, i) => i % 100);
+  const t0 = Date.now();
+  const r = U.computeCalculated(idx, { A: { index: idx, data }, B: { index: idx, data } },
+    U.compileFormula('A + B', ['A', 'B']));
+  const ms = Date.now() - t0;
+  console.log('  calculada 86400 filas mismo índice: ' + ms + ' ms');
+  check('P1-6 calculada grande rápida y correcta', ms < 1000 && r.data[10] === 20);
+}
+console.log('\n-- Paquete 1: P2 varios --');
+{
+  const plan31 = U.planInitialTracks(31);
+  const placed31 = plan31.tracks.reduce((a, t) => a + t.length, 0);
+  check('P2-10 31 curvas todas en pistas, sin amontonar',
+    placed31 === 31 && plan31.overflow.length === 0 && plan31.tracks.length <= 8
+    && Math.max(...plan31.tracks.map((t) => t.length)) <= 5);
+  check('P2-10 100 curvas: overflow avisado, no silencioso',
+    U.planInitialTracks(100).overflow.length === 20 && viewerJs.includes('no entraron en las pistas iniciales'));
+  const meta = [
+    { wellName: 'A', fileName: 'a.las', indexIsTime: false },
+    { wellName: 'B', fileName: 'b.las', indexIsTime: false },
+    { wellName: 'B', fileName: 'b2.las', indexIsTime: false },
+  ];
+  check('P2-9 comparación por identidad, no por índice viejo',
+    U.resolveCompareWellIndex({ mnem: 'ROP', compare: true, wellIdx: 0, wellName: 'B', fileName: 'b2.las' }, meta, 0, false) === 2
+    && U.resolveCompareWellIndex({ mnem: 'ROP', compare: true, wellIdx: 1, wellName: 'B', fileName: '' }, meta, 0, false) === 1
+    && U.resolveCompareWellIndex({ mnem: 'ROP', compare: true, wellName: 'B', fileName: '' }, meta, 0, false) === -1);
+  const smNull = U.smoothSeries(Float64Array.from([0, 1, NaN, 3, 4]), Float64Array.from([0, 10, 20, 30, 40]), 2);
+  check('P2-12 suavizado con índice nulo no congela el resto',
+    smNull[0] === 5 && Number.isNaN(smNull[2]) && smNull[4] === 35);
+  const xs = Float64Array.from({ length: 101 }, (_, i) => (i < 50 ? i : i + 10000));
+  const ys = Float64Array.from({ length: 101 }, (_, i) => i);
+  check('P2-12 interpolación no inventa en hueco enorme',
+    Number.isNaN(U.interpolateAt(5000, xs, ys)) && U.interpolateAt(25, xs, ys) === 25);
+  const descQ = U.qualityReport({ indexIsTime: false,
+    depth: { mnem: 'DEPT', unit: 'M', data: Float64Array.from([2000, 1999, 1998]) },
+    curves: [{ mnem: 'ROP', data: Float64Array.from([1, 2, 3]) }] }, 'desc.las');
+  check('P2-12 índice descendente detectado sin contar desorden',
+    descQ.descending === true && descQ.disorder === 0 && descQ.lines.join(' ').includes('descendente'));
+  check('P2-14 validación factor/Min/Max/log',
+    Boolean(U.validateStyleInput({ min: 0, max: 10, factor: 0, scale: 'lin' }))
+    && Boolean(U.validateStyleInput({ min: 10, max: 5, factor: 1, scale: 'lin' }))
+    && Boolean(U.validateStyleInput({ min: 0, max: 10, factor: 1, scale: 'log' }))
+    && U.validateStyleInput({ min: 1, max: 10, factor: 2, scale: 'log' }) === null);
+  check('P2-14 color rgba de plantilla no se vuelve negro',
+    U.colorToHex('rgba(255,128,0,0.5)') === '#ff8000' && U.colorToHex('#abc') === '#aabbcc');
+  const adj = U.presetScaleAdjustment(U.unitPresetById('ft-m'), { factor: 1, offset: 0, min: 0, max: 10000 });
+  check('P2-14 preset ft→m ajusta Min/Max', adj.max === 3048 && adj.unit === 'm');
+  const tplSan = core.sanitizeTemplate({ domain: 'depth', tracks: [['ROP']],
+    curveStyles: { ROP: { multiplier: 0, customMin: 10, customMax: 5 } } });
+  check('P2-14 plantilla factor 0 y Min>Max saneados',
+    tplSan.curveStyles.ROP.multiplier === 1 && tplSan.curveStyles.ROP.customMin === 5
+    && tplSan.curveStyles.ROP.customMax === 10);
+  const exported = U.exportTemplateEntries([
+    { name: 'Oficial', data: { domain: 'depth' }, origin: 'local' },
+    { name: 'Oficial', data: { domain: 'time' }, origin: 'servidor' },
+    { name: 'Oficial', data: { domain: 'depth' }, origin: 'servidor' },
+  ]);
+  check('P2-16 exportar no colapsa por nombre+dominio', Object.keys(exported).length === 3);
+  check('P2-8 autoguardado sucio al editar y borra registro vacío',
+    viewerJs.includes('workspaceSavedOk = false;') && viewerJs.includes('Sin pozos no queda registro viejo')
+    && viewerJs.includes('pendingConfigTemplate'));
+  check('P2-13 PNG recorta selección y avisa eventos truncados',
+    viewerJs.includes('drawCropped') && viewerJs.includes('evento(s) más en el rango')
+    && viewerJs.includes('Leyenda en valores convertidos'));
+  check('P2-15 habitual una vez por dominio y limpia al borrar',
+    viewerJs.includes('habitualAppliedDomains') && viewerJs.includes('clearStaleHabitual')
+    && viewerJs.includes('Era tu habitual'));
+  check('P2-16 copiar a personal sincroniza referencia',
+    viewerJs.includes("currentTemplateRef = { kind: 'personal', id: data.template.id"));
+  check('P2-17 recientes alcanzables y botones vivos',
+    viewerJs.includes('recentsExpanded ? recents.slice()') && viewerJs.includes('favBtnAll')
+    && viewerJs.includes('scaleBtnAll'));
+  check('P2-18 borrar anotación borra marca; renombrar calculada no duplica',
+    viewerJs.includes('annotationId') && viewerJs.includes('renameCalculatedCurve')
+    && viewerJs.includes('Dependientes sin datos'));
+  check('P2-19 zoom/Añadir pista por dominio activo y pie honesto',
+    viewerJs.includes('zoomDomain(preferredDomain(), factor)')
+    && viewerJs.includes("showNotice('Pista añadida en '")
+    && !viewerJs.includes('vista recortada a'));
+  check('P2-20 otro usuario limpia pantalla; status no es actividad',
+    viewerJs.includes('clearWorkspaceScreen') && viewerJs.includes('Sesión de otro usuario'));
+  const authJs = fs.readFileSync(path.join(ROOT, 'src', 'auth.js'), 'utf8');
+  check('P2-20 chequeo de sesión no toca last_seen', authJs.includes("req.path === '/api/status'"));
+  const verifyJs = fs.readFileSync(path.join(ROOT, 'test', 'verify.js'), 'utf8');
+  check('P3 verify con puertos efímeros', verifyJs.includes("PORT: '0'") && !verifyJs.includes('3201'));
+}
+console.log('\n-- Paquete 1: limitador de login (carrera) --');
+{
+  const { EventEmitter } = require('events');
+  const limiter = require('../src/ratelimit');
+  limiter._resetForTests();
+  const mkReq = () => ({ ip: '203.0.113.7', path: '/auth/login',
+    body: { username: 'admin', password: 'incorrecta1' } });
+  const mkRes = () => { const r = new EventEmitter(); r.statusCode = 200; return r; };
+  // Fallo A empieza, éxito B limpia, fallo A termina tarde: no re-suma.
+  const resA = mkRes(); limiter.authLimiter(mkReq(), resA, () => {});
+  const resB = mkRes(); limiter.authLimiter(mkReq(), resB, () => {});
+  resB.statusCode = 200; resB.emit('finish');
+  resA.statusCode = 401; resA.emit('finish');
+  check('carrera limitador: fallo tardío no bloquea tras éxito',
+    !limiter._buckets.has('acct:admin') && !limiter._buckets.has('ip:203.0.113.7'));
+  // Un fallo nuevo sí cuenta.
+  const resC = mkRes(); limiter.authLimiter(mkReq(), resC, () => {});
+  resC.statusCode = 401; resC.emit('finish');
+  check('limitador: fallo posterior al éxito sí cuenta',
+    (limiter._buckets.get('acct:admin') || []).length === 1);
+  limiter._resetForTests();
+}
+
 
 console.log('\n-- PostgreSQL (migración/auditoría) --');
 if (process.env.PERSEUS_TEST_DATABASE_URL) {

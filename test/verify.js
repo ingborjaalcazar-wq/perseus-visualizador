@@ -29,16 +29,15 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const PORT = 3201;
-const BASE = `http://127.0.0.1:${PORT}`;
-const PORT2 = 3202;
-const BASE2 = `http://127.0.0.1:${PORT2}`;
+// Puertos efímeros (PORT=0): nunca puertos fijos que puedan estar
+// ocupados por un servidor ajeno ni aceptar respuestas de otro proceso.
+let BASE = null;
+let BASE2 = null;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'perseus-test-'));
 const DB_PATH = path.join(TMP, 'perseus.db');
 const TMP2 = fs.mkdtempSync(path.join(os.tmpdir(), 'perseus-test2-'));
 const DB_PATH2 = path.join(TMP2, 'perseus.db');
-const PORT3 = 3203;
-const BASE3 = `http://127.0.0.1:${PORT3}`;
+let BASE3 = null;
 const TMP3 = fs.mkdtempSync(path.join(os.tmpdir(), 'perseus-test3-'));
 const DB_PATH3 = path.join(TMP3, 'perseus.db');
 const SETUP_TOKEN = 'token-de-prueba-123';
@@ -81,17 +80,34 @@ function sessionCookie(res) {
   return m ? m[1] : null;
 }
 
-function startServer(port, dbPath, extraEnv) {
-  const env = { ...process.env, PORT: String(port), DB_PATH: dbPath, SETUP_TOKEN, ...(extraEnv || {}) };
-  if (extraEnv && extraEnv.SETUP_TOKEN === null) delete env.SETUP_TOKEN;
-  const child = spawn('node', ['server.js'], {
-    cwd: path.join(__dirname, '..'),
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
+function startServer(label, dbPath, extraEnv) {
+  return new Promise((resolve, reject) => {
+    const env = { ...process.env, PORT: '0', DB_PATH: dbPath, SETUP_TOKEN, ...(extraEnv || {}) };
+    if (extraEnv && extraEnv.SETUP_TOKEN === null) delete env.SETUP_TOKEN;
+    const child = spawn('node', ['server.js'], {
+      cwd: path.join(__dirname, '..'),
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) { settled = true; child.kill(); reject(new Error('servidor ' + label + ' no arrancó en 30 s')); }
+    }, 30000);
+    child.stdout.on('data', (d) => {
+      const text = String(d);
+      process.stdout.write(`[srv${label}] ${text}`);
+      const m = text.match(/http:\/\/localhost:(\d+)/);
+      if (m && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ child, base: `http://127.0.0.1:${m[1]}` });
+      }
+    });
+    child.stderr.on('data', (d) => process.stdout.write(`[srv${label} err] ${d}`));
+    child.on('exit', (code) => {
+      if (!settled) { settled = true; clearTimeout(timer); reject(new Error('servidor ' + label + ' salió con código ' + code)); }
+    });
   });
-  child.stdout.on('data', (d) => process.stdout.write(`[srv${port}] ${d}`));
-  child.stderr.on('data', (d) => process.stdout.write(`[srv${port} err] ${d}`));
-  return child;
 }
 
 async function waitReady(base, tries = 50) {
@@ -106,9 +122,12 @@ async function waitReady(base, tries = 50) {
 }
 
 async function main() {
-  const srv1 = startServer(PORT, DB_PATH);
-  const srv2 = startServer(PORT2, DB_PATH2);
-  const srv3 = startServer(PORT3, DB_PATH3, { SETUP_TOKEN: null });
+  const started1 = await startServer(1, DB_PATH);
+  const started2 = await startServer(2, DB_PATH2);
+  const started3 = await startServer(3, DB_PATH3, { SETUP_TOKEN: null });
+  const srv1 = started1.child; BASE = started1.base;
+  const srv2 = started2.child; BASE2 = started2.base;
+  const srv3 = started3.child; BASE3 = started3.base;
   try {
     check('servidor 1 listo', await waitReady(BASE));
     check('servidor 2 listo', await waitReady(BASE2));
@@ -373,10 +392,16 @@ async function main() {
     check('habitual de equipo guardada', r.json.prefs.autoApplyTemplate === true && r.json.prefs.habitualName === 'Equipo oficial');
     r = await req(BASE, 'GET', '/api/prefs', null, adminCookie2);
     check('prefs de otro usuario no se mezclan', r.json.prefs.autoApplyTemplate === false && !r.json.prefs.habitualName);
+    await req(BASE, 'POST', '/api/recents', { fileName: 'POZO1.LAS', wellName: 'pozo-1', domain: 'depth', curveCount: 14 }, opCookie2);
+    r = await req(BASE, 'GET', '/api/recents', null, opCookie2);
+    check('reciente no duplica por mayúsculas', r.json.recents.length === 1 && r.json.recents[0].curve_count === 14);
     r = await req(BASE, 'GET', '/api/admin/audit', null, adminCookie2);
     check('auditoría registra publicar compartida', r.json.events.some((e) => e.action === 'template_shared_published'));
     r = await req(BASE, 'DELETE', '/api/templates/' + sharedId, null, adminCookie2);
     check('admin borra compartida', r.status === 200);
+    r = await req(BASE, 'GET', '/api/prefs', null, opCookie2);
+    check('borrar la habitual compartida limpia la preferencia',
+      r.json.prefs.autoApplyTemplate === false && !r.json.prefs.habitualName);
     r = await req(BASE, 'GET', '/api/admin/audit', null, adminCookie2);
     check('auditoría registra borrar compartida', r.json.events.some((e) => e.action === 'template_shared_deleted'));
     r = await req(BASE, 'GET', '/manifest.webmanifest');
@@ -387,6 +412,17 @@ async function main() {
     r = await req(BASE, 'GET', '/icons/icon-192.png');
     check('icono PWA 192 servido', r.status === 200);
 
+    {
+      const badJson = await new Promise((resolve, reject) => {
+        const rq = http.request(BASE + '/api/auth/login', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' } }, (res) => {
+          let raw = ''; res.on('data', (c) => { raw += c; });
+          res.on('end', () => resolve({ status: res.statusCode, raw }));
+        });
+        rq.on('error', reject); rq.end('{no-json');
+      });
+      check('JSON inválido -> 400 en español', badJson.status === 400 && badJson.raw.includes('JSON válido'));
+    }
     console.log('\n-- Logout --');
     r = await req(BASE, 'POST', '/api/auth/logout', {}, adminCookie2);
     check('logout -> 200', r.status === 200);

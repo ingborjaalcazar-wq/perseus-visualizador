@@ -219,6 +219,9 @@ app.use((req, res, next) => {
 
 // Errores de la API en JSON y en español.
 app.use((err, req, res, next) => {
+  if (err && (err.type === 'entity.parse.failed' || err instanceof SyntaxError)) {
+    return res.status(400).json({ error: 'El cuerpo de la petición no es JSON válido.' });
+  }
   if (err && err.status) {
     return res.status(err.status).json({ error: err.message });
   }
@@ -247,8 +250,8 @@ async function cleanSessions() {
 async function main() {
   db.init();
   await db.migrate();
-  app.listen(PORT, () => {
-    console.log(`Perseus v${APP_VERSION} en http://localhost:${PORT}`);
+  const server = app.listen(PORT, () => {
+    console.log(`Perseus v${APP_VERSION} en http://localhost:${server.address().port}`);
     console.log(`Base de datos: ${db.USE_PG ? 'PostgreSQL (DATABASE_URL)' : 'SQLite local'}`);
     if (db.USE_PG) console.log(`TLS a PostgreSQL: ${db.tlsVerified ? 'identidad verificada con CA' : 'cifrado SIN verificar identidad (falta DATABASE_CA_CERT)'}`);
   });

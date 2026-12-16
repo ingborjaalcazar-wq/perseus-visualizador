@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perseus - Análisis de Parámetros Operativos</title>
-  <script src="/assets/theme.js?v=1.4.3"></script>
-  <link rel="stylesheet" href="/assets/viewer.css?v=1.4.3">
+  <script src="/assets/theme.js?v=1.4.4"></script>
+  <link rel="stylesheet" href="/assets/viewer.css?v=1.4.4">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
@@ -54,8 +54,8 @@
         <div class="las-menu-wrap">
           <button type="button" class="las-demo-btn las-menu-btn" data-menu="lasMenuArchivo" aria-haspopup="true" aria-expanded="false">Archivo</button>
           <div class="las-menu" id="lasMenuArchivo" role="menu">
-            <label class="las-menu-check" title="Si está activo, las curvas de los archivos seleccionados se unirán al pozo actual.">
-              <input type="checkbox" id="lasMergeCheckbox" checked> Fusionar datos al cargar
+            <label class="las-menu-check" title="Desmarcado (defecto): cada archivo carga como pozo separado, listo para Comparar. Márcalo solo si quieres interpolar las curvas nuevas dentro del pozo activo.">
+              <input type="checkbox" id="lasMergeCheckbox"> Fusionar en el pozo activo al cargar
             </label>
             <button type="button" class="las-menu-item" id="lasRecentsBtn">Archivos recientes</button>
             <a class="las-menu-item" href="/ejemplo.las">Descargar LAS de ejemplo</a>
@@ -257,7 +257,7 @@
     <div class="las-footer">
       <div id="lasFooterStatus" aria-live="polite">Sin datos cargados.</div>
       <div id="lasCurrentTime"></div>
-      <div id="lasVersion">Perseus v1.4.3</div>
+      <div id="lasVersion">Perseus v1.4.4</div>
     </div>
     
     <div id="lasConfigModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasModalTitle">
@@ -294,9 +294,9 @@
       <div class="las-modal pxv-19"><div class="las-modal-header"><span id="lasHelpTitle">Ayuda y formatos</span>
       <button class="las-icon-btn las-modal-close" data-close="lasHelpModal" aria-label="Cerrar ayuda">×</button></div>
       <div class="las-modal-body pxv-20">
-        <p><b>LAS:</b> secciones ~WELL, ~CURVE y ~ASCII. La primera curva es profundidad (m) o tiempo. Valor nulo típico -999.25.</p>
-        <p><b>Excel (.xlsx/.xls):</b> primera columna <b>DATE</b> con dd/mm/aaaa hh:mm y una columna numérica por curva, p. ej. <b>ROP (M/H)</b>, <b>WOB (KLB)</b>.</p>
-        <p>Máximo 50 MB por archivo y 10 archivos por carga. Puedes arrastrar archivos a la ventana. «Fusionar datos» interpola las curvas nuevas sobre el índice del pozo activo y renombra duplicados con sufijo; el resumen de carga lo detalla.</p>
+        <p><b>LAS:</b> secciones ~WELL, ~CURVE y ~ASCII. La primera curva es profundidad (m) o tiempo; también se acepta fecha y hora en columnas separadas (DATE + TIME) y modo wrapped (WRAP YES). Valor nulo típico -999.25 (si NULL viene como N/A se usa ese centinela y se avisa).</p>
+        <p><b>Excel (.xlsx/.xls):</b> una columna <b>DATE</b> con dd/mm/aaaa hh:mm, fecha ISO o número de serie de Excel (se lee en hora local, igual que en texto) y una columna numérica por curva, p. ej. <b>ROP (M/H)</b>, <b>WOB (KLB)</b>.</p>
+        <p>Máximo 50 MB por archivo y 10 archivos por carga. Puedes arrastrar archivos a la ventana. Por defecto cada archivo carga como pozo separado, listo para «Comparar» sin fusionar. Solo si marcas «Fusionar en el pozo activo» en Archivo se interpolan las curvas nuevas sobre el índice del pozo activo y se renombran duplicados con sufijo; el resumen de carga lo detalla. Un pozo cargado se borra con «Borrar pozo» en el explorador.</p>
         <p>Tu espacio de trabajo (pozos, pistas y plantilla aplicada) se autoguarda en este navegador, separado por usuario, y al volver se te ofrece restaurarlo o descartarlo. Los archivos se procesan en segundo plano sin congelar la pantalla y puedes cancelar una carga.</p>
         <p><b>Medir y documentar:</b> arrastra sobre una pista (o pulsa «Medir tramo») para ver estadísticas del tramo y copiarlas; clic derecho o «Anotar evento» crea una anotación con texto que queda en tu autoguardado y se exporta desde «Eventos». «Imagen PNG» e «Imprimir / PDF» exportan el tramo con encabezado y leyenda; «Exportar CSV» exporta valores convertidos como en pantalla.</p>
         <p><b>Encontrar y vigilar:</b> el buscador entiende sinónimos (torque, presión de bomba, ritmo…), la estrella marca favoritas y las recientes salen arriba del explorador. En la configuración de pista puedes poner umbrales mínimo/máximo por curva (referencia visual, no alarma certificada) y aplicar autoescala por percentiles.</p>
@@ -435,10 +435,10 @@
       <button type="button" class="las-demo-btn las-modal-close" data-close="lasRestoreModal">Ahora no</button>
       <button type="button" class="las-file-btn" id="lasRestoreBtn">Restaurar</button></div></div>
     </div>
-  <script defer src="/assets/parse-core.js?v=1.4.3"></script>
-  <script defer src="/assets/client-errors.js?v=1.4.3"></script>
-  <script defer src="/assets/viewer-utils.js?v=1.4.3"></script>
-  <script defer src="/assets/viewer.js?v=1.4.3"></script>
-  <script defer src="/assets/pwa.js?v=1.4.3"></script>
+  <script defer src="/assets/parse-core.js?v=1.4.4"></script>
+  <script defer src="/assets/client-errors.js?v=1.4.4"></script>
+  <script defer src="/assets/viewer-utils.js?v=1.4.4"></script>
+  <script defer src="/assets/viewer.js?v=1.4.4"></script>
+  <script defer src="/assets/pwa.js?v=1.4.4"></script>
 </body>
 </html>

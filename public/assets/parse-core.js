@@ -88,10 +88,10 @@
           visible: s.visible !== false,
           lineType: s.lineType === 'dashed' ? 'dashed' : 'solid',
           lineWidth: safeNum(s.lineWidth, 1.5, 0.5, 5),
-          customMin: isFinite(Number(s.customMin)) && s.customMin !== null && s.customMin !== '' ? Number(s.customMin) : undefined,
-          customMax: isFinite(Number(s.customMax)) && s.customMax !== null && s.customMax !== '' ? Number(s.customMax) : undefined,
+          customMin: (() => { const a = s.customMin !== null && s.customMin !== '' && isFinite(Number(s.customMin)) ? Number(s.customMin) : undefined; const b = s.customMax !== null && s.customMax !== '' && isFinite(Number(s.customMax)) ? Number(s.customMax) : undefined; return a !== undefined && b !== undefined && a > b ? b : a; })(),
+          customMax: (() => { const a = s.customMin !== null && s.customMin !== '' && isFinite(Number(s.customMin)) ? Number(s.customMin) : undefined; const b = s.customMax !== null && s.customMax !== '' && isFinite(Number(s.customMax)) ? Number(s.customMax) : undefined; return a !== undefined && b !== undefined && a > b ? a : b; })(),
           customUnit: safeStr(s.customUnit, 32),
-          multiplier: isFinite(Number(s.multiplier)) ? Number(s.multiplier) : 1,
+          multiplier: isFinite(Number(s.multiplier)) && Number(s.multiplier) !== 0 ? Number(s.multiplier) : 1,
           offset: isFinite(Number(s.offset)) ? Number(s.offset) : 0,
           thresholdMin: s.thresholdMin !== null && s.thresholdMin !== '' && isFinite(Number(s.thresholdMin)) ? Number(s.thresholdMin) : null,
           thresholdMax: s.thresholdMax !== null && s.thresholdMax !== '' && isFinite(Number(s.thresholdMax)) ? Number(s.thresholdMax) : null,
@@ -126,10 +126,65 @@
   }
 
   /* ---------- CSV seguro (anti inyección de fórmulas) ---------- */
+  // Anti-fórmulas sin corromper números: un negativo numérico puro
+  // (-0.3700) llega a Excel como número; solo el texto que Excel podría
+  // ejecutar como fórmula (=, +, -, @ seguidos de algo no numérico, o
+  // tras espacios/tabs) se neutraliza con apóstrofo.
+  const PURE_NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
   function csvCell(v) {
     let t = v == null || (typeof v === 'number' && !isFinite(v)) ? '' : String(v);
-    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+    const trimmed = t.trim();
+    if (typeof v !== 'number' && !PURE_NUMBER.test(trimmed) && /^[ \t\r]*[=+\-@]/.test(t)) t = "'" + t;
+    else if (/^[\t\r]/.test(t)) t = "'" + t;
     return '"' + t.replace(/"/g, '""') + '"';
+  }
+  // Fecha/hora ingenua (sin zona) = hora local, igual venga en texto
+  // (dd/mm/aaaa hh:mm, ISO) o como serie de Excel. Con zona explícita
+  // (Z o ±hh:mm) se respeta la zona indicada.
+  function parseNaiveDateTime(str) {
+    const t = String(str == null ? '' : str).trim();
+    if (!t) return NaN;
+    let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?)?(Z|[+-]\d{2}:?\d{2})?$/);
+    if (m) {
+      if (m[8]) { const d = Date.parse(t.replace(' ', 'T')); return isNaN(d) ? NaN : d; }
+      return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0), m[7] ? +m[7].padEnd(3, '0') : 0).getTime();
+    }
+    m = t.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
+    if (m) return new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)).getTime();
+    m = t.match(/^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?$/);
+    if (m) return new Date(1970, 0, 1, +m[1], +m[2], +(m[3] || 0), m[4] ? +m[4].padEnd(3, '0') : 0).getTime();
+    return NaN;
+  }
+  // Serie de Excel (días desde 1899-12-30, hora ingenua) -> ms locales:
+  // se toman los componentes de calendario de la serie y se construyen
+  // en hora local, sin desplazar por la zona del navegador.
+  function excelSerialToLocalMs(serial) {
+    const utcMs = Math.round((Number(serial) - 25569) * 86400000);
+    const d = new Date(utcMs);
+    return new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(),
+      d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()).getTime();
+  }
+  // Mnemotécnicos duplicados: la primera conserva el nombre (plantillas
+  // existentes siguen apuntando a ella) y las siguientes se desambiguan
+  // con _2, _3… para que sean alcanzables en pistas/monitor/estilos.
+  function dedupeMnems(defs) {
+    const seen = new Map(); const duplicates = [];
+    defs.forEach((d) => {
+      const base = d.mnem;
+      const count = (seen.get(base) || 0) + 1;
+      seen.set(base, count);
+      if (count > 1) {
+        let candidate = base + '_' + count; let extra = count;
+        while (seen.has(candidate)) { extra++; candidate = base + '_' + extra; }
+        seen.set(candidate, 1);
+        duplicates.push(base + ' → ' + candidate);
+        d.originalMnem = base;
+        d.mnem = candidate;
+        if (!d.desc || d.desc === base) d.desc = candidate;
+        else d.desc = d.desc + ' (' + candidate + ')';
+      }
+    });
+    return duplicates;
   }
 
   /* ---------- LAS ---------- */
@@ -154,30 +209,109 @@
     }
     const wellInfo = {};
     (sections.W || []).forEach((l) => { const p = parseInfoLine(l); if (p) wellInfo[p.mnem] = p.value || p.desc; });
+    const versionInfo = {};
+    (sections.V || []).forEach((l) => { const p = parseInfoLine(l); if (p) versionInfo[p.mnem.toUpperCase()] = p.value || p.desc; });
+    const wrapRaw = String(versionInfo.WRAP || wellInfo.WRAP || '').trim().toUpperCase();
+    const wrapped = /^(YES|Y|TRUE|SI|SÍ|1)\b/.test(wrapRaw);
+    // NULL. N/A (o vacío/no numérico): se usa el centinela clásico
+    // -999.25 en vez de dejarlo como dato real, y se avisa en calidad.
     const nullParsed = (sections.W || []).map(parseInfoLine).find((p) => p && p.mnem.toUpperCase() === 'NULL');
-    const nullValue = nullParsed ? parseFloat(nullParsed.value) : -999.25;
-    const curveDefs = (sections.C || []).map(parseInfoLine).filter(Boolean);
+    const nullDeclared = nullParsed ? parseFloat(String(nullParsed.value).replace(',', '.')) : NaN;
+    const nullValue = isFinite(nullDeclared) ? nullDeclared : -999.25;
+    const nullDefaulted = Boolean(nullParsed) && !isFinite(nullDeclared);
+    const isNullSentinel = (v) => isFinite(v)
+      && (Math.abs(v - nullValue) < 1e-6 || Math.abs(v + 999.25) < 1e-6 || Math.abs(v + 9999) < 1e-6);
+    let curveDefs = (sections.C || []).map(parseInfoLine).filter(Boolean);
     if (curveDefs.length === 0) throw new Error('no se encontró la sección ~CURVE. Un LAS válido trae ~WELL, ~CURVE y ~ASCII (ver Ayuda).');
     const dataLines = (sections.A || []).filter((l) => l.trim().length);
+    if (!dataLines.length) throw new Error('la sección ~ASCII no trae filas de datos. Revisa el formato en Ayuda.');
+
+    // Fecha y hora en columnas separadas (DATE + TIME o TIME + DATE):
+    // se combinan en un solo índice de tiempo y la columna de hora no
+    // queda como curva fantasma ni el índice en medianoche duplicada.
+    const mnemUp = (i) => String((curveDefs[i] || {}).mnem || '').trim().toUpperCase();
+    const isDateMnem = (m) => ['DATE', 'FECHA', 'DATETIME', 'FECHA_HORA'].includes(m);
+    const isTimeMnem = (m) => ['TIME', 'HORA', 'HOUR'].includes(m);
+    let dateTimePair = null; // {dateIdx, timeIdx}
+    if (curveDefs.length >= 2 && isDateMnem(mnemUp(0)) && isTimeMnem(mnemUp(1))) dateTimePair = { dateIdx: 0, timeIdx: 1 };
+    else if (curveDefs.length >= 2 && isTimeMnem(mnemUp(0)) && isDateMnem(mnemUp(1))) dateTimePair = { dateIdx: 1, timeIdx: 0 };
     const nCurves = curveDefs.length;
+    const qualityHints = { wrapped, nullDefaulted, dateTimeCombined: Boolean(dateTimePair) };
+
+    // Filas de tokens: en modo wrapped (WRAP YES) los valores continúan
+    // en las líneas siguientes, así que se agrupa el flujo completo de
+    // tokens de nCurves en nCurves; si sobran tokens, es error claro,
+    // nunca curvas mezcladas en silencio.
+    let rowsTokens;
+    if (wrapped) {
+      const tokens = [];
+      dataLines.forEach((l) => { l.trim().split(/\s+/).forEach((t) => { if (t) tokens.push(t); }); });
+      if (tokens.length % nCurves !== 0) {
+        throw new Error('LAS en modo wrapped (WRAP YES) incompleto: ' + tokens.length +
+          ' valores no forman filas completas de ' + nCurves + ' curvas. Revisa el archivo; no se cargó para no mezclar curvas.');
+      }
+      rowsTokens = [];
+      for (let i = 0; i < tokens.length; i += nCurves) rowsTokens.push(tokens.slice(i, i + nCurves));
+    } else {
+      rowsTokens = dataLines.map((l) => l.trim().split(/\s+/));
+    }
+
     const columns = curveDefs.map(() => []);
     let isTimeIndex = false;
-    for (let li = 0; li < dataLines.length; li++) {
-      if (onProgress && li > 0 && li % 20000 === 0) onProgress({ phase: 'parseando', rows: li, totalRows: dataLines.length });
-      const parts = dataLines[li].trim().split(/\s+/);
+    let incompleteRows = 0; let extraTokenRows = 0; let invalidIndexRows = 0;
+    for (let li = 0; li < rowsTokens.length; li++) {
+      if (onProgress && li > 0 && li % 20000 === 0) onProgress({ phase: 'parseando', rows: li, totalRows: rowsTokens.length });
+      let parts = rowsTokens[li].slice();
+      // Fecha y hora con espacio en una sola columna de índice
+      // («2026-12-01 06:00:00 10 …»): los dos primeros tokens son un
+      // solo instante, no índice + primera curva.
+      if (!wrapped && !dateTimePair && parts.length === nCurves + 1
+        && /^\d{4}-\d{1,2}-\d{1,2}$/.test(parts[0]) && /^\d{1,2}:\d{2}/.test(parts[1])) {
+        parts = [parts[0] + 'T' + parts[1]].concat(parts.slice(2));
+        qualityHints.dateTimeCombined = true;
+      }
+      if (parts.length < nCurves) incompleteRows++;
+      else if (parts.length > nCurves) extraTokenRows++;
       for (let i = 0; i < nCurves; i++) {
         const str = parts[i];
         let v;
-        if (i === 0 && str && (str.includes('T') || str.includes(':') || str.includes('-') || str.includes('/'))) {
-          const cleanStr = str.replace(/(\.\d{3})\d+/, '$1');
-          let d = new Date(cleanStr).getTime();
-          if (isNaN(d) && /^\d{1,2}:\d{2}:\d{2}/.test(cleanStr)) d = new Date('1970-01-01T' + cleanStr).getTime();
-          if (!isNaN(d)) { v = d; isTimeIndex = true; } else { v = Number(str); }
-        } else { v = Number(str); }
-        if (v === undefined || isNaN(v) || Math.abs(v - nullValue) < 1e-6) v = NaN;
+        const isIndexCol = dateTimePair ? i === dateTimePair.dateIdx : i === 0;
+        if (dateTimePair && i === dateTimePair.timeIdx) {
+          v = NaN; // se combina abajo; la columna se retira al final
+        } else if (isIndexCol && str && (/[T:\/-]/.test(str) || isDateMnem(mnemUp(i)) || isTimeMnem(mnemUp(i)))) {
+          let combined = str;
+          if (dateTimePair) {
+            const timeStr = parts[dateTimePair.timeIdx] || '';
+            combined = /^\d{4}-\d{1,2}-\d{1,2}$/.test(str) && /^\d{1,2}:\d{2}/.test(timeStr)
+              ? str + 'T' + timeStr : str;
+          }
+          const d = parseNaiveDateTime(combined);
+          if (!isNaN(d)) { v = d; isTimeIndex = true; }
+          else { v = Number(String(str).replace(',', '.')); if (isNaN(v)) invalidIndexRows++; }
+        } else {
+          v = str == null ? NaN : Number(String(str).replace(',', '.'));
+        }
+        if (v === undefined || isNaN(v) || (!isIndexCol && isNullSentinel(v)) || (isIndexCol && !isTimeIndex && isNullSentinel(v))) v = NaN;
         columns[i].push(v);
       }
     }
+    if (incompleteRows) qualityHints.incompleteRows = incompleteRows;
+    if (extraTokenRows) qualityHints.extraTokenRows = extraTokenRows;
+    if (invalidIndexRows) qualityHints.invalidIndexRows = invalidIndexRows;
+    if (dateTimePair) {
+      // Retirar la columna de hora ya combinada; el índice queda primero.
+      const drop = dateTimePair.timeIdx;
+      curveDefs = curveDefs.filter((_, i) => i !== drop);
+      columns.splice(drop, 1);
+      if (dateTimePair.dateIdx !== 0) {
+        const def = curveDefs.splice(0, 1)[0]; const col = columns.splice(0, 1)[0];
+        // dateIdx era 1 y timeIdx 0: tras retirar, la fecha ya es la 0.
+        curveDefs.unshift(def); columns.unshift(col);
+      }
+      curveDefs[0] = Object.assign({}, curveDefs[0], { mnem: 'DATE', desc: curveDefs[0].desc || 'Fecha y hora' });
+      isTimeIndex = true;
+    }
+    qualityHints.duplicateMnems = dedupeMnems(curveDefs);
     const curves = curveDefs.map((c, i) => {
       const arr = Float64Array.from(columns[i]);
       let min = Infinity; let max = -Infinity;
@@ -188,78 +322,106 @@
       if (!isFinite(min)) { min = 0; max = 1; }
       return { mnem: c.mnem, unit: c.unit, desc: c.desc || c.mnem, min, max, data: arr };
     });
-    return { curves, depth: curves[0], depthIndex: 0, wellInfo, indexIsTime: isTimeIndex };
+    return { curves, depth: curves[0], depthIndex: 0, wellInfo, indexIsTime: isTimeIndex, qualityHints };
   }
 
   /* ---------- Excel (reporte de tiempo) ---------- */
   function parseDMYDateTime(str) {
-    const m = String(str).trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/);
-    if (!m) return NaN;
-    return new Date(+m[3], +m[2] - 1, +m[1], +m[4], +m[5], m[6] ? +m[6] : 0).getTime();
+    // Compatibilidad: dd/mm/aaaa hh:mm en hora local (ver también
+    // parseNaiveDateTime para ISO y solo fecha).
+    const v = parseNaiveDateTime(str);
+    return v;
   }
   function parseTimeReportXLSX(arrayBuffer, XLSX, onProgress) {
     if (!XLSX) throw new Error('la librería de Excel aún no cargó; espera unos segundos y reintenta.');
     if (onProgress) onProgress({ phase: 'leyendo-excel' });
     const wb = XLSX.read(arrayBuffer instanceof ArrayBuffer ? new Uint8Array(arrayBuffer) : arrayBuffer, { type: 'array', cellDates: false });
-    const sheet = wb.Sheets[wb.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: null });
-    const headerRowIdx = rows.findIndex((r) => r[0] && String(r[0]).trim().toUpperCase() === 'DATE');
-    if (headerRowIdx === -1) throw new Error('falta la columna DATE en la primera columna. Excel esperado: DATE con dd/mm/aaaa hh:mm y una columna por curva (ver Ayuda).');
+    // DATE puede venir en otra hoja o no ser la primera columna: se
+    // busca la primera fila con una celda DATE/FECHA y esa columna es
+    // el índice; el resto son curvas.
+    let rows = null; let headerRowIdx = -1; let dateCol = -1; let sheetName = '';
+    for (const name of wb.SheetNames) {
+      const candidate = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null });
+      for (let r = 0; r < candidate.length && headerRowIdx === -1; r++) {
+        const row = candidate[r] || [];
+        for (let c = 0; c < row.length; c++) {
+          if (row[c] != null && ['DATE', 'FECHA', 'DATETIME', 'FECHA_HORA'].includes(String(row[c]).trim().toUpperCase())) {
+            rows = candidate; headerRowIdx = r; dateCol = c; sheetName = name; break;
+          }
+        }
+      }
+      if (headerRowIdx !== -1) break;
+    }
+    if (headerRowIdx === -1) throw new Error('falta la columna DATE. Excel esperado: una columna DATE con dd/mm/aaaa hh:mm (o serie de Excel) y una columna por curva (ver Ayuda).');
     const headerRow = rows[headerRowIdx];
-    const colDefs = headerRow.map((cell, i) => {
-      if (i === 0) return { mnem: 'DATE', unit: '', desc: 'Fecha y hora' };
+    let emptyHeaders = 0;
+    const colDefs = [];
+    headerRow.forEach((cell, i) => {
+      if (i === dateCol) return;
       const s = String(cell == null ? '' : cell).trim();
+      if (!s) emptyHeaders++;
       const m = s.match(/^(.*)\(([^()]*)\)\s*$/);
       let mnem = s; let unit = '';
       if (m) { mnem = m[1].trim(); unit = m[2].trim(); }
-      return { mnem: mnem || ('Col' + i), unit, desc: mnem || ('Col' + i) };
+      colDefs.push({ col: i, mnem: mnem || ('Col' + (i + 1)), unit, desc: mnem || ('Col' + (i + 1)) });
     });
-    const dataRows = rows.slice(headerRowIdx + 1).filter((r) => r && r[0] != null && String(r[0]).trim().length);
-    let excelNumericDates = 0;
-    const n = dataRows.length; const nCols = colDefs.length;
-    const timeArr = new Float64Array(n); const columns = [];
-    for (let c = 1; c < nCols; c++) columns.push(new Float64Array(n));
+    const duplicateMnems = dedupeMnems(colDefs);
+    const dataRows = rows.slice(headerRowIdx + 1).filter((r) => r && r[dateCol] != null && String(r[dateCol]).trim().length);
+    let excelNumericDates = 0; let invalidDates = 0; let commaDecimals = 0;
+    const n = dataRows.length;
+    const timeArr = new Float64Array(n);
+    const columns = colDefs.map(() => new Float64Array(n));
     for (let r = 0; r < n; r++) {
       if (onProgress && r > 0 && r % 20000 === 0) onProgress({ phase: 'parseando', rows: r, totalRows: n });
       const row = dataRows[r];
-      if (row[0] instanceof Date) timeArr[r] = row[0].getTime();
-      else if (typeof row[0] === 'number' && row[0] > 20000 && row[0] < 90000) {
-        // Fecha como número de serie de Excel (días desde 1899-12-30).
+      const rawDate = row[dateCol];
+      if (rawDate instanceof Date) {
+        // Componentes ingenuos de la celda, en hora local.
+        timeArr[r] = new Date(rawDate.getUTCFullYear(), rawDate.getUTCMonth(), rawDate.getUTCDate(),
+          rawDate.getUTCHours(), rawDate.getUTCMinutes(), rawDate.getUTCSeconds()).getTime();
+      } else if (typeof rawDate === 'number' && rawDate > 20000 && rawDate < 90000) {
+        // Serie de Excel = hora ingenua: misma hora local que si
+        // viniera en texto, sin desplazamiento por zona horaria.
         excelNumericDates++;
-        timeArr[r] = Math.round((row[0] - 25569) * 86400000);
-      } else timeArr[r] = parseDMYDateTime(row[0]);
-      for (let c = 1; c < nCols; c++) {
-        let v = row[c];
+        timeArr[r] = excelSerialToLocalMs(rawDate);
+      } else {
+        timeArr[r] = parseNaiveDateTime(rawDate);
+      }
+      if (!isFinite(timeArr[r])) invalidDates++;
+      colDefs.forEach((def, ci) => {
+        let v = row[def.col];
+        if (typeof v === 'string' && /^-?\d+,\d+$/.test(v.trim())) { commaDecimals++; v = v.trim().replace(',', '.'); }
         v = (v === null || v === undefined || v === '') ? NaN : Number(v);
         // Centinelas de «sin dato» de los reportes de campo: -999.25
         // (nulo LAS clasico) y -9999. Solo el valor exacto, para no
         // ocultar negativos reales pequeños.
         if (!isFinite(v) || Math.abs(v + 9999) < 1e-6 || Math.abs(v + 999.25) < 1e-6) v = NaN;
-        columns[c - 1][r] = v;
-      }
+        columns[ci][r] = v;
+      });
     }
-    const curves = [];
-    for (let c = 1; c < nCols; c++) {
-      const arr = columns[c - 1];
+    const curves = colDefs.map((def, ci) => {
+      const arr = columns[ci];
       let min = Infinity; let max = -Infinity;
       for (let j = 0; j < arr.length; j++) {
         const val = arr[j];
         if (!isNaN(val) && isFinite(val)) { if (val < min) min = val; if (val > max) max = val; }
       }
       if (!isFinite(min)) { min = 0; max = 1; }
-      curves.push({ mnem: colDefs[c].mnem, unit: colDefs[c].unit, desc: colDefs[c].desc, min, max, data: arr });
-    }
+      return { mnem: def.mnem, unit: def.unit, desc: def.desc, min, max, data: arr };
+    });
+    let tMin = Infinity; let tMax = -Infinity;
+    for (let j = 0; j < n; j++) { const v = timeArr[j]; if (isFinite(v)) { if (v < tMin) tMin = v; if (v > tMax) tMax = v; } }
     return {
       curves,
-      depth: { mnem: 'DATE', unit: '', desc: 'Fecha y hora', min: timeArr[0], max: timeArr[n - 1], data: timeArr },
+      depth: { mnem: 'DATE', unit: '', desc: 'Fecha y hora', min: isFinite(tMin) ? tMin : 0, max: isFinite(tMax) ? tMax : 1, data: timeArr },
       depthIndex: -1,
       wellInfo: {},
       indexIsTime: true,
-      qualityHints: { excelNumericDates },
+      qualityHints: { excelNumericDates, invalidDates, emptyHeaders, duplicateMnems, commaDecimals, sheetName },
     };
   }
 
-  const api = { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, sanitizeTrackEntry, sanitizeCalculatedDefs, csvCell, parseLAS, parseDMYDateTime, parseTimeReportXLSX };
+  const api = { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, sanitizeTrackEntry, sanitizeCalculatedDefs, csvCell, parseLAS, parseDMYDateTime, parseNaiveDateTime, excelSerialToLocalMs, dedupeMnems, parseTimeReportXLSX };
   global.PerseusParse = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : globalThis);

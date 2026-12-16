@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.4.3';
+      const PERSEUS_VERSION = '1.4.4';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -83,6 +83,14 @@
       let stateTime = null;
       let activeDepthIdx = -1;
       let activeTimeIdx = -1;
+      // Dominio activo para zoom/Añadir pista: el último pozo activado
+      // o panel tocado, no ambos dominios a la vez.
+      let activeDomain = 'depth';
+      let globalSearchQuery = '';
+      const habitualAppliedDomains = new Set();
+      let pendingConfigTemplate = null; // plantilla de restauración solo-configuración
+      let editingCalcMnem = null;
+      let loadingFiles = false;
       let targetConfigDomain = null; 
       
       // Validación de plantillas: en parse-core.js (lista blanca).
@@ -287,24 +295,42 @@
       }
       function parseIndexInputValue(str, state) { if (!str) return NaN; if (state && state.indexIsTime) return new Date(str).getTime(); return parseFloat(str); }
 
+      const finitePosCache = new WeakMap();
+      function finitePositions(indexData) {
+        let pos = finitePosCache.get(indexData);
+        if (pos) return pos;
+        pos = [];
+        for (let i = 0; i < indexData.length; i++) if (isFinite(indexData[i])) pos.push(i);
+        // Ordenar por valor: sirve ascendente, descendente y con nulos.
+        pos.sort((a, b) => indexData[a] - indexData[b]);
+        finitePosCache.set(indexData, pos);
+        return pos;
+      }
       function findNearestIndexIn(target, indexData) {
-        if (!indexData || !indexData.length) return 0;
-        let lo = 0, hi = indexData.length - 1;
-        const asc = indexData[hi] >= indexData[0];
+        if (!indexData || !indexData.length || !isFinite(target)) return 0;
+        const pos = finitePositions(indexData);
+        if (!pos.length) return 0;
+        let lo = 0, hi = pos.length - 1;
         while (lo <= hi) {
           const mid = (lo + hi) >> 1;
-          if (indexData[mid] === target) return mid;
-          if (asc ? indexData[mid] < target : indexData[mid] > target) lo = mid + 1;
+          const v = indexData[pos[mid]];
+          if (v === target) return pos[mid];
+          if (v < target) lo = mid + 1;
           else hi = mid - 1;
         }
-        const cands = [lo, lo - 1].filter((i) => i >= 0 && i < indexData.length);
-        return cands.reduce((best, i) => Math.abs(indexData[i] - target) < Math.abs(indexData[best] - target) ? i : best, cands[0] || 0);
+        const cands = [lo, lo - 1].filter((k) => k >= 0 && k < pos.length).map((k) => pos[k]);
+        return cands.reduce((best, i) => Math.abs(indexData[i] - target) < Math.abs(indexData[best] - target) ? i : best, cands[0]);
       }
       function findNearestIndex(target, state) {
-        if(!state || !state.depth) return 0; const arr = state.depth.data; let lo = 0, hi = arr.length - 1;
-        if (target <= arr[0]) return 0; if (target >= arr[hi]) return hi;
-        while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < target) lo = mid + 1; else hi = mid; }
-        if (lo > 0 && Math.abs(arr[lo - 1] - target) < Math.abs(arr[lo] - target)) return lo - 1; return lo;
+        if (!state || !state.depth) return 0;
+        return findNearestIndexIn(target, state.depth.data);
+      }
+      // Último dato real (mayor profundidad/hora), también si el índice
+      // viene descendente: no siempre es la última fila.
+      function lastDataIndex(state) {
+        if (!state || !state.depth) return 0;
+        const pos = finitePositions(state.depth.data);
+        return pos.length ? pos[pos.length - 1] : 0;
       }
 
       function curveByMnem(m, state) { return (state && state.curves) ? state.curves.find(c => c.mnem === m) : null; }
@@ -323,14 +349,12 @@
         let sourceWell = state;
         let sourceIdx = activeIdxFor(domain || (state.indexIsTime ? 'time' : 'depth'));
         if (U.isCompareEntry(e)) {
-          sourceIdx = -1;
-          if (Number.isInteger(e.wellIdx) && lasWells[e.wellIdx] && !!lasWells[e.wellIdx].indexIsTime === !!state.indexIsTime) {
-            sourceIdx = e.wellIdx;
-          } else {
-            sourceIdx = lasWells.findIndex((w, i) => i !== activeIdxFor(domain || (state.indexIsTime ? 'time' : 'depth'))
-              && !!w.indexIsTime === !!state.indexIsTime
-              && wellDisplayName(w, i) === e.wellName && (w.fileName || '') === (e.fileName || ''));
-          }
+          // Identidad manda sobre el índice guardado (restauración).
+          const wellsMeta = lasWells.map((w, i) => ({
+            wellName: wellDisplayName(w, i), fileName: w.fileName || '', indexIsTime: !!w.indexIsTime,
+          }));
+          sourceIdx = U.resolveCompareWellIndex(e, wellsMeta,
+            activeIdxFor(domain || (state.indexIsTime ? 'time' : 'depth')), !!state.indexIsTime);
           sourceWell = sourceIdx >= 0 ? lasWells[sourceIdx] : null;
           if (!sourceWell) return null;
         }
@@ -430,9 +454,11 @@
          if (w.indexIsTime) {
              activeTimeIdx = idx;
              stateTime = w;
+             activeDomain = 'time';
          } else {
              activeDepthIdx = idx;
              stateDepth = w;
+             activeDomain = 'depth';
          }
          
          exportBtn.style.display = 'inline-block';
@@ -461,6 +487,8 @@
          if (stateDepth) renderTracks('depth');
          if (stateTime) renderTracks('time');
          renderBoxCards();
+         if (document.body.classList.contains('presentation')) updatePresentationBar();
+         updateFooterStatus();
       }
 
       // EVENTOS UI GLOBALES
@@ -685,11 +713,12 @@
       });
       resizeObserver.observe(viewContainer);
       
-      if(searchInput) searchInput.addEventListener('input', e => { 
+      if(searchInput) searchInput.addEventListener('input', e => {
           const sq = e.target.value.toLowerCase().trim();
+          globalSearchQuery = sq;
           if(stateDepth) stateDepth.searchQuery = sq;
           if(stateTime) stateTime.searchQuery = sq;
-          renderCurveList(); 
+          renderCurveList();
       });
 
       // CARGA DE ARCHIVOS: límites, resumen único y fusión explicada.
@@ -780,6 +809,12 @@
         let files = Array.from(fileList || []);
         const summary = [];
         if (!files.length) return;
+        if (loadingFiles) {
+          showNotice('Ya hay una carga en curso; espera a que termine y vuelve a elegir los archivos.');
+          if (fileInput) fileInput.value = '';
+          return;
+        }
+        loadingFiles = true;
         if (files.length > MAX_FILES) {
           summary.push('Solo se cargan los primeros ' + MAX_FILES + ' archivos; se omitieron ' + (files.length - MAX_FILES) + '.');
           files = files.slice(0, MAX_FILES);
@@ -798,6 +833,7 @@
         if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
         let fallbackNoted = false;
         let loadedAny = false;
+        const loadedDomains = new Set();
         try {
           for (let currentIndex = 0; currentIndex < files.length; currentIndex++) {
             if (cancelState.cancelled) {
@@ -849,31 +885,38 @@
               if (!parsed.depth || !parsed.depth.data || !parsed.depth.data.length) {
                 throw new Error('el archivo no trae filas de datos. Revisa el formato en Ayuda.');
               }
-              summary.push.apply(summary, U.qualityReport(parsed, f.name).lines);
+              // El parte de calidad nunca tumba una carga ya parseada:
+              // si fallara, se avisa y el pozo queda cargado igual.
+              let qualityLines = [];
+              try { qualityLines = U.qualityReport(parsed, f.name).lines; }
+              catch (qErr) { qualityLines = ['Calidad (' + f.name + '): no se pudo generar el parte (' + qErr.message + '); el archivo sí se cargó.']; }
+              summary.push.apply(summary, qualityLines);
               loadedAny = true;
+              loadedDomains.add(parsed.indexIsTime ? 'time' : 'depth');
               recordRecentFile(f.name, parsed);
               const mergeCheckbox = el('lasMergeCheckbox');
               const targetIdx = parsed.indexIsTime ? activeTimeIdx : activeDepthIdx;
-              if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0) {
-                const refWell = lasWells[targetIdx];
-                const currentWellName = (refWell.wellInfo && refWell.wellInfo.WELL) || refWell.fileName || ('Pozo ' + (targetIdx + 1));
-                const realTargetIdx = lasWells.findIndex((w, idx) => {
-                  const wName = (w.wellInfo && w.wellInfo.WELL) || w.fileName || ('Pozo ' + (idx + 1));
-                  return wName === currentWellName && w.indexIsTime === !!parsed.indexIsTime;
-                });
-                if (realTargetIdx !== -1) {
-                  const renamed = mergeParsedIntoActive(parsed, f.name, realTargetIdx);
-                  summary.push(f.name + ': fusionado en ' + currentWellName + ' interpolando sobre su índice' +
-                    (renamed && renamed.length ? '; curvas renombradas por duplicado: ' + renamed.join(', ') : '') + '.');
-                } else {
-                  if (!parsed.wellInfo) parsed.wellInfo = {};
-                  if (!parsed.wellInfo.WELL) parsed.wellInfo.WELL = currentWellName;
-                  applyParsed(parsed, f.name);
-                  summary.push(f.name + ': cargado como pozo nuevo.');
-                }
+              // Fusionar SOLO si el usuario lo marcó explícitamente, y
+              // siempre en el pozo activo de ese dominio (nunca en un
+              // homónimo). Por defecto cada archivo es un pozo separado,
+              // listo para Comparar sin fusionar.
+              if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0 && lasWells[targetIdx]) {
+                const currentWellName = wellDisplayName(lasWells[targetIdx], targetIdx);
+                const renamed = mergeParsedIntoActive(parsed, f.name, targetIdx);
+                summary.push(f.name + ': fusionado en el pozo activo ' + currentWellName + ' interpolando sobre su índice' +
+                  (renamed && renamed.length ? '; curvas renombradas por duplicado: ' + renamed.join(', ') : '') + '.');
               } else {
-                applyParsed(parsed, f.name);
-                summary.push(f.name + ': cargado (' + parsed.curves.length + ' curvas).');
+                if (mergeCheckbox && mergeCheckbox.checked && targetIdx < 0) {
+                  summary.push(f.name + ': «Fusionar» estaba marcado pero no hay pozo activo en ese dominio; se cargó como pozo nuevo.');
+                }
+                const applied = applyParsed(parsed, f.name);
+                summary.push(f.name + ': cargado como pozo separado (' + parsed.curves.length + ' curvas).' +
+                  (lasWells.length > 1 ? ' Usa «Comparar» en el explorador para superponerlo sin fusionar.' : ''));
+                if (applied && applied.overflowMnems && applied.overflowMnems.length) {
+                  summary.push('Aviso: ' + applied.overflowMnems.length + ' curva(s) no entraron en las pistas iniciales (máximo 8 pistas × 10): ' +
+                    applied.overflowMnems.slice(0, 12).join(', ') + (applied.overflowMnems.length > 12 ? '…' : '') +
+                    '. Están en el explorador; quita alguna de una pista y pulsa «+ Añadir».');
+                }
               }
             } catch (err) {
               if (err.message === 'cancelado') {
@@ -886,13 +929,23 @@
             }
           }
         } finally {
+          loadingFiles = false;
           if (cancelBtn) cancelBtn.removeEventListener('click', onCancel);
           loadingModal.style.display = 'none';
           if (fileInput) fileInput.value = '';
           if (summary.length) showLoadSummary(summary);
           updateFooterStatus();
           scheduleWorkspaceSave();
-          if (loadedAny) applyHabitualTemplateIfEnabled();
+          if (loadedAny) {
+            // Plantilla de una restauración solo-configuración: se
+            // aplica al primer archivo de su dominio, como se prometió.
+            if (pendingConfigTemplate && loadedDomains.has(pendingConfigTemplate.domain)) {
+              const pending = pendingConfigTemplate; pendingConfigTemplate = null;
+              applyTemplateData(pending.data, pending.ref);
+            } else {
+              applyHabitualTemplateIfEnabled(loadedDomains);
+            }
+          }
         }
       }
       if (fileInput) fileInput.addEventListener('change', e => handleFiles(e.target.files));
@@ -912,8 +965,8 @@
       }
       function exportDomainState(domain) { return domain === 'time' ? stateTime : stateDepth; }
       function preferredDomain() {
-        if (stateDepth && stateDepth.selection) return 'depth';
-        if (stateTime && stateTime.selection) return 'time';
+        if (activeDomain === 'time' && stateTime) return 'time';
+        if (activeDomain === 'depth' && stateDepth) return 'depth';
         return stateDepth ? 'depth' : 'time';
       }
       function visibleMnems(state) {
@@ -1005,32 +1058,45 @@
         const depthCanvas = tracksWrap ? tracksWrap.querySelector('.las-depth-col canvas') : null;
         const trackCanvases = (trackElsGlobal[domain] || []).map((t) => t.canvas).filter(Boolean);
         if (!trackCanvases.length) return null;
-        const range = rangeForExport(state, state.selection ? 'selection' : 'visible');
+        // Si hay selección medida, la imagen se RECORTA a ese tramo y
+        // el encabezado anuncia ese rango real; sin selección, el
+        // rango visible. Nunca se etiqueta un tramo que no se muestra.
+        const hasSelection = Boolean(state.selection && state.selection.start !== state.selection.end);
+        const range = rangeForExport(state, hasSelection ? 'selection' : 'visible');
+        if (hasSelection) {
+          range.top = Math.max(range.top, state.rangeTop);
+          range.bottom = Math.min(range.bottom, state.rangeBottom);
+        }
         const legend = U.legendEntries(visibleEntries(state, domain).map((r) => {
           const st = r.style;
+          const mult = isFinite(Number(st.multiplier)) && Number(st.multiplier) !== 0 ? Number(st.multiplier) : 1;
+          const off = isFinite(Number(st.offset)) ? Number(st.offset) : 0;
+          // Leyenda en valores convertidos (factor/desfase aplicados);
+          // Min/Max personalizados ya viven en la escala convertida.
+          let lMin = st.customMin !== undefined && !isNaN(st.customMin) ? st.customMin : r.curve.min * mult + off;
+          let lMax = st.customMax !== undefined && !isNaN(st.customMax) ? st.customMax : r.curve.max * mult + off;
+          if (lMin > lMax) { const t = lMin; lMin = lMax; lMax = t; }
           return { mnem: r.label + (r.style.lineType === 'dashed' ? ' (discontinua)' : '') + (st.smoothing ? ' (suavizada)' : ''),
             unit: st.customUnit || r.curve.unit || '', color: validColor(r.color),
-            min: st.customMin !== undefined && !isNaN(st.customMin) ? st.customMin : r.curve.min,
-            max: st.customMax !== undefined && !isNaN(st.customMax) ? st.customMax : r.curve.max,
-            scale: r.scale };
+            min: lMin, max: lMax, scale: r.scale };
         }));
         const header = U.reportHeader({
           wellName: wellDisplayName(state, domain === 'time' ? activeTimeIdx : activeDepthIdx),
           fileName: state.fileName, indexIsTime: state.indexIsTime,
-          rangeTop: state.rangeTop, rangeBottom: state.rangeBottom,
-          selectionTop: state.selection ? range.top : null,
-          selectionBottom: state.selection ? range.bottom : null,
+          rangeTop: range.top, rangeBottom: range.bottom,
+          selectionTop: hasSelection ? range.top : null,
+          selectionBottom: hasSelection ? range.bottom : null,
           exportedAt: U.formatDateTime(Date.now()), username: currentUsername,
         });
         const events = U.sanitizeAnnotations(state.annotations || [])
-          .filter((a) => a.val >= state.rangeTop && a.val <= state.rangeBottom);
+          .filter((a) => a.val >= range.top && a.val <= range.bottom);
         const scale = 2;
         const W = 1600;
         const headerH = 118;
         const legendRows = Math.max(1, Math.ceil(legend.length / 3));
         const legendH = 34 + legendRows * 30;
         const chartH = 860;
-        const eventsH = events.length ? 40 + Math.min(events.length, 8) * 26 : 0;
+        const eventsH = events.length ? 40 + Math.min(events.length, 8) * 26 + (events.length > 8 ? 26 : 0) : 0;
         const H = headerH + legendH + chartH + eventsH + 24;
         const canvas = document.createElement('canvas');
         canvas.width = W * scale; canvas.height = H * scale;
@@ -1058,10 +1124,28 @@
         const widths = (state.trackWidths || []).slice(0, trackCanvases.length);
         const totalW = widths.reduce((a, b) => a + (b || 240), 0) || trackCanvases.length * 240;
         let x = 32 + axisW;
-        if (depthCanvas) ctx.drawImage(depthCanvas, 32, chartY, axisW, chartH);
+        // Recorte proporcional del canvas fuente al tramo anunciado.
+        const spanVisible = state.rangeBottom - state.rangeTop;
+        const cropFrac = hasSelection && spanVisible > 0
+          ? { from: Math.max(0, (range.top - state.rangeTop) / spanVisible),
+              to: Math.min(1, (range.bottom - state.rangeTop) / spanVisible) }
+          : { from: 0, to: 1 };
+        const drawCropped = (src, dx, dy, dw, dh) => {
+          if (!src || !src.width || !src.height) return;
+          if (isHorizontal) {
+            const sx = cropFrac.from * src.width;
+            const sw = Math.max(1, (cropFrac.to - cropFrac.from) * src.width);
+            ctx.drawImage(src, sx, 0, sw, src.height, dx, dy, dw, dh);
+          } else {
+            const sy = cropFrac.from * src.height;
+            const sh = Math.max(1, (cropFrac.to - cropFrac.from) * src.height);
+            ctx.drawImage(src, 0, sy, src.width, sh, dx, dy, dw, dh);
+          }
+        };
+        if (depthCanvas) drawCropped(depthCanvas, 32, chartY, axisW, chartH);
         trackCanvases.forEach((tc, i) => {
           const w = ((widths[i] || 240) / totalW) * (W - 64 - axisW);
-          ctx.drawImage(tc, x, chartY, w, chartH);
+          drawCropped(tc, x, chartY, w, chartH);
           ctx.strokeStyle = light ? '#dde1e9' : '#2d2d2d'; ctx.strokeRect(x, chartY, w, chartH);
           x += w;
         });
@@ -1075,6 +1159,10 @@
             ctx.fillText(where + ' · ' + a.category + (a.mnem ? ' · ' + a.mnem : '') + ' · ' + a.text, 32, ey, W - 64);
             ey += 26;
           });
+          if (events.length > 8) {
+            ctx.fillText('… y ' + (events.length - 8) + ' evento(s) más en el rango (ver Eventos en el visor).', 32, ey, W - 64);
+            ey += 26;
+          }
         }
         return { canvas, state, domain };
       }
@@ -1142,7 +1230,7 @@
           well.annotations = U.sanitizeAnnotations(well.annotations.concat([ann]));
           if (ann.mnem) {
             if (!Array.isArray(well.markers)) well.markers = [];
-            well.markers.push({ val: ann.val, mnem: ann.mnem, color: validColor(well.colors[ann.mnem]), trackIndex: annotationDraft.trackIndex });
+            well.markers.push({ val: ann.val, mnem: ann.mnem, color: validColor(well.colors[ann.mnem]), trackIndex: annotationDraft.trackIndex, annotationId: ann.id });
           }
         }
         annotationDraft = null;
@@ -1188,6 +1276,17 @@
         if (delBtn) {
           if (!confirm('¿Borrar esta anotación?')) return;
           well.annotations = well.annotations.filter((a) => a.id !== id);
+          // Borrar la anotación borra también su marca en la gráfica
+          // (por id; en marcas viejas sin id, la que coincide en
+          // valor y curva).
+          if (Array.isArray(well.markers)) {
+            let legacyRemoved = false;
+            well.markers = well.markers.filter((m) => {
+              if (m.annotationId) return m.annotationId !== id;
+              if (!legacyRemoved && m.val === ann.val && m.mnem === ann.mnem) { legacyRemoved = true; return false; }
+              return true;
+            });
+          }
           renderEventsList(); updateEventsCount(); scheduleWorkspaceSave();
           updateCanvases(well.indexIsTime ? 'time' : 'depth');
           return;
@@ -1250,27 +1349,25 @@
         updateCanvases(domain); updateFooterStatus();
       }
       function zoomActive(factor) {
-        if (stateDepth) zoomDomain('depth', factor);
-        if (stateTime) zoomDomain('time', factor);
-        if (!stateDepth && !stateTime) showNotice('Carga datos primero para hacer zoom.');
+        if (!stateDepth && !stateTime) { showNotice('Carga datos primero para hacer zoom.'); return; }
+        zoomDomain(preferredDomain(), factor);
       }
       if (el('lasZoomInBtn')) el('lasZoomInBtn').addEventListener('click', () => zoomActive(1 / 1.4));
       if (el('lasZoomOutBtn')) el('lasZoomOutBtn').addEventListener('click', () => zoomActive(1.4));
       if (el('lasZoomResetBtn')) el('lasZoomResetBtn').addEventListener('click', () => {
-        if (stateDepth) resetRange('depth');
-        if (stateTime) resetRange('time');
+        if (!stateDepth && !stateTime) { showNotice('Carga datos primero.'); return; }
+        resetRange(preferredDomain());
       });
       if (el('lasZoomSelectionBtn')) el('lasZoomSelectionBtn').addEventListener('click', () => {
-        let done = false;
-        ['depth', 'time'].forEach((domain) => {
-          const state = exportDomainState(domain);
-          if (state && state.selection && state.selection.start !== state.selection.end) {
-            state.rangeTop = Math.min(state.selection.start, state.selection.end);
-            state.rangeBottom = Math.max(state.selection.start, state.selection.end);
-            updateCanvases(domain); done = true;
-          }
-        });
-        if (!done) showNotice('Primero mide un tramo arrastrando sobre una pista.');
+        const domain = preferredDomain();
+        const state = exportDomainState(domain);
+        if (state && state.selection && state.selection.start !== state.selection.end) {
+          state.rangeTop = Math.min(state.selection.start, state.selection.end);
+          state.rangeBottom = Math.max(state.selection.start, state.selection.end);
+          updateCanvases(domain);
+        } else {
+          showNotice('Primero mide un tramo arrastrando sobre una pista del dominio activo.');
+        }
         updateFooterStatus();
       });
       if (el('lasFullscreenBtn')) el('lasFullscreenBtn').addEventListener('click', toggleFullscreen);
@@ -1418,7 +1515,7 @@
           list.innerHTML = '<div class="las-recents-empty">Aún no hay archivos recientes en tu cuenta.</div>';
           return;
         }
-        const visible = recentsExpanded ? recents.slice(0, 8) : recents.slice(0, 3);
+        const visible = recentsExpanded ? recents.slice() : recents.slice(0, 3);
         visible.forEach((r) => {
           const btn = document.createElement('button');
           btn.type = 'button'; btn.className = 'las-recent-item';
@@ -1432,7 +1529,14 @@
           if (when) parts.push(when);
           btn.innerHTML = '<span>' + escapeHTML(title) + '</span><small>' + escapeHTML(parts.join(' · ')) + '</small>';
           btn.addEventListener('click', () => {
-            showNotice('Vuelve a elegir «' + r.file_name + '» para cargarlo; si está en tu autoguardado, restaura el espacio al entrar.');
+            const loadedIdx = lasWells.findIndex((w, i) => (r.file_name && w.fileName === r.file_name)
+              || (r.well_name && wellDisplayName(w, i) === r.well_name && !!w.indexIsTime === (r.domain === 'time')));
+            if (loadedIdx >= 0) {
+              switchWell(loadedIdx);
+              showNotice('Pozo ya cargado: ' + wellDisplayName(lasWells[loadedIdx], loadedIdx) + '.');
+              return;
+            }
+            showNotice('Vuelve a elegir «' + r.file_name + '» para cargarlo; el navegador no puede abrirlo solo.');
             if (fileInput) fileInput.click();
           });
           list.appendChild(btn);
@@ -1440,7 +1544,7 @@
         if (recents.length > 3) {
           const more = document.createElement('button');
           more.type = 'button'; more.className = 'las-recents-more';
-          more.textContent = recentsExpanded ? 'Ver menos' : 'Ver más (' + (Math.min(recents.length, 8) - 3) + ')';
+          more.textContent = recentsExpanded ? 'Ver menos' : 'Ver más (' + (recents.length - 3) + ')';
           more.addEventListener('click', () => { recentsExpanded = !recentsExpanded; renderRecents(recents); });
           list.appendChild(more);
         }
@@ -1461,8 +1565,9 @@
 
       // Exportar plantillas a JSON descargable (locales + personales)
       if (el('lasExportTemplateBtn')) el('lasExportTemplateBtn').addEventListener('click', () => {
-          const all = Object.assign({}, customTemplates);
-          serverTemplates.personal.forEach((t) => { if (!all[t.name] && t.data) all[t.name] = t.data; });
+          const sources = Object.keys(customTemplates).map((name) => ({ name, data: customTemplates[name], origin: 'local' }))
+            .concat(serverTemplates.personal.filter((t) => t.data).map((t) => ({ name: t.name, data: t.data, origin: 'servidor' })));
+          const all = U.exportTemplateEntries(sources);
           const names = Object.keys(all);
           if (!names.length) { showNotice('No hay plantillas personalizadas para exportar.'); return; }
           const payload = JSON.stringify({ app: 'perseus', version: 1, templates: sanitizeTemplates(all) }, null, 2);
@@ -1528,7 +1633,13 @@
           try {
             const data = await apiJson('/api/templates/' + val.slice(7) + '/copy', { method: 'POST', body: '{}' });
             await loadServerTemplates();
-            if (data.template) { templateSelect.value = 'server_' + data.template.id; }
+            if (data.template) {
+              // La referencia sigue a la copia: Guardar/Eliminar/Marcar
+              // habitual actúan sobre la personal, no sobre la de equipo.
+              currentTemplateName = data.template.name;
+              currentTemplateRef = { kind: 'personal', id: data.template.id, name: data.template.name, domain: data.template.domain };
+              if (templateSelect) templateSelect.value = 'server_' + data.template.id;
+            }
             showNotice('Plantilla copiada a tus personales: ' + (data.template ? data.template.name : ''));
           } catch (err) { showNotice(err.message); }
       });
@@ -1668,11 +1779,19 @@
           wells: lasWells.map((w) => serializeWell(w, withData)),
         };
       }
-      async function saveWorkspaceNow() {
-        const key = wsKey();
-        if (!key || !lasWells.length) return;
-        if (!workspaceOwner) workspaceOwner = currentUsername;
-        if (workspaceOwner !== currentUsername) return; // no mezclar usuarios
+      async function saveWorkspaceNow(ownerOverride) {
+        const owner = ownerOverride || currentUsername;
+        const key = owner ? 'ws:' + owner.toLowerCase() : null;
+        if (!key) return;
+        if (!lasWells.length) {
+          // Sin pozos no queda registro viejo que ofrecer al volver.
+          try { await wsDelete(key); } catch (_) { /* best-effort */ }
+          workspaceSavedOk = true;
+          workspaceSignature = '';
+          return;
+        }
+        if (!workspaceOwner) workspaceOwner = owner;
+        if (workspaceOwner !== owner) return; // no mezclar usuarios
         const withData = workspaceBytes() <= WS_MAX_BYTES;
         try {
           await wsPut(key, buildWorkspaceRecord(withData));
@@ -1700,8 +1819,11 @@
         }
       }
       function scheduleWorkspaceSave() {
+        // Editar invalida el «guardado ok» al momento: cerrar antes de
+        // que el autoguardado corra avisa en vez de perder en silencio.
+        if (lasWells.length) workspaceSavedOk = false;
         clearTimeout(workspaceSaveTimer);
-        workspaceSaveTimer = setTimeout(saveWorkspaceNow, 800);
+        workspaceSaveTimer = setTimeout(() => saveWorkspaceNow(), 800);
       }
       function currentWorkspaceSignature() {
         try {
@@ -1709,7 +1831,7 @@
             n: lasWells.length, a: [activeDepthIdx, activeTimeIdx],
             t: currentTemplateName, h: isHorizontal,
             th: document.documentElement.dataset.theme,
-            w: lasWells.map((w) => [w.fileName, w.curves.length, w.tracks, w.trackNames, w.colors, w.curveScales, w.curveStyles, w.annotations, w.monitorCurves, w.rangeTop, w.rangeBottom]), fav: favoriteCurves, rec: recentCurves,
+            w: lasWells.map((w) => [w.fileName, w.curves.map((c) => [c.mnem, c.calculated || null]), w.tracks, w.trackNames, w.trackWidths, w.colors, w.curveScales, w.curveStyles, w.annotations, w.markers, w.monitorCurves, w.selection, w.rangeTop, w.rangeBottom]), fav: favoriteCurves, rec: recentCurves, nav: navState,
           });
         } catch (_) { return String(Date.now()); }
       }
@@ -1721,6 +1843,7 @@
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden' && lasWells.length) saveWorkspaceNow();
       });
+      window.addEventListener('pagehide', () => { if (lasWells.length) saveWorkspaceNow(); });
 
       function validWorkspaceRecord(rec) {
         return Boolean(rec && rec.app === 'perseus' && rec.version === 1 && Array.isArray(rec.wells) && rec.wells.length
@@ -1744,8 +1867,11 @@
         pendingRestore = rec;
         const names = rec.wells.map((w) => (w.wellInfo && w.wellInfo.WELL) || w.fileName || 'Pozo').join(', ');
         const when = rec.savedAt ? new Date(rec.savedAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }) : '';
+        const configTpl = rec.configOnly && rec.currentTemplateName ? customTemplates[rec.currentTemplateName] : null;
         el('lasRestoreText').textContent = rec.configOnly
-          ? 'Hay configuración guardada (' + when + ') de: ' + names + '. Los datos no cupieron en el navegador: al restaurar se aplica tema/plantilla y deberás recargar los archivos.'
+          ? 'Hay configuración guardada (' + when + ') de: ' + names + '. Los datos no cupieron en el navegador: al restaurar se aplica el tema' +
+            (configTpl ? ' y la plantilla «' + rec.currentTemplateName + '» se aplicará al recargar el primer archivo de su dominio' : '') +
+            '; deberás recargar los archivos.'
           : 'Hay un espacio guardado (' + when + ') con ' + rec.wells.length + ' pozo(s): ' + names + '.';
         openModal('lasRestoreModal');
       }
@@ -1760,7 +1886,12 @@
         saveUserPrefs(); updateEventsCount();
         if (currentTemplateName && templateSelect) templateSelect.value = 'custom_' + currentTemplateName;
         if (rec.configOnly) {
-          showNotice('Configuración restaurada. Recarga los archivos: ' + rec.wells.map((w) => w.fileName).filter(Boolean).join(', '));
+          const tpl = currentTemplateName ? customTemplates[currentTemplateName] : null;
+          pendingConfigTemplate = tpl
+            ? { data: tpl, domain: tpl.domain, ref: { kind: 'local', id: null, name: currentTemplateName, domain: tpl.domain } }
+            : null;
+          showNotice('Configuración restaurada. Recarga los archivos: ' + rec.wells.map((w) => w.fileName).filter(Boolean).join(', ') +
+            (pendingConfigTemplate ? '. La plantilla «' + currentTemplateName + '» se aplicará al cargar el primer archivo de su dominio.' : ''));
           return;
         }
         const toCurve = (c) => ({
@@ -1827,14 +1958,38 @@
         if (key) { try { await wsDelete(key); } catch (_) { /* best-effort */ } }
         showNotice('Autoguardado descartado.');
       });
+      // Limpiar la pantalla al cambiar de usuario: los pozos del
+      // anterior no quedan visibles ni se autoguardan bajo el nuevo.
+      function clearWorkspaceScreen() {
+        lasWells = [];
+        stateDepth = null; stateTime = null;
+        activeDepthIdx = -1; activeTimeIdx = -1;
+        workspaceOwner = '';
+        workspaceSavedOk = true;
+        workspaceSignature = '';
+        pendingRestore = null;
+        restoreOffered = false;
+        pendingConfigTemplate = null;
+        habitualAppliedDomains.clear();
+        currentTemplateName = null; currentTemplateRef = null;
+        if (templateSelect) templateSelect.value = '';
+        paneDepth.style.display = 'none';
+        paneTime.style.display = 'none';
+        splitter.style.display = 'none';
+        el('lasGlobalEmpty').style.display = 'flex';
+        rangePanel.style.display = 'none';
+        if (exportBtn) exportBtn.style.display = 'none';
+        renderWellInfo(); renderBoxCards(); renderCurveList(); updateEventsCount(); updateFooterStatus();
+      }
       function updateFooterStatus() {
           const f = el('lasFooterStatus');
           if (!f) return;
           if (!lasWells.length) { f.textContent = 'Sin datos cargados.'; return; }
           const parts = [lasWells.length + (lasWells.length === 1 ? ' pozo cargado' : ' pozos cargados')];
           [['Profundidad', stateDepth], ['Tiempo', stateTime]].forEach(([label, st]) => {
-              if (st && st.rangeTop > st.fullMin) {
-                  parts.push(label + ': vista recortada a ' + (st.indexIsTime ? 'las últimas 24 h' : 'los últimos 1000 m') + ' (hay datos anteriores; usa Completo)');
+              if (st && (st.rangeTop > st.fullMin || st.rangeBottom < st.fullMax)) {
+                  parts.push(label + ': vista ' + fullIndexLabel(st.rangeTop, st) + ' a ' + fullIndexLabel(st.rangeBottom, st) +
+                    ' (completo ' + fullIndexLabel(st.fullMin, st) + ' a ' + fullIndexLabel(st.fullMax, st) + '; usa Completo)');
               }
           });
           f.textContent = parts.join(' · ');
@@ -1860,7 +2015,17 @@
                   if (!res.ok) return;
                   const data = await res.json();
                   if (data.loggedIn && data.user) {
-                      const _prevUser = currentUsername; currentUsername = data.user.username || ''; currentUserRole = data.user.role || ''; if (_prevUser !== currentUsername) { loadUserPrefs(); renderCurveList(); updateEventsCount(); loadServerTemplates(); loadRecents(); loadTemplatePrefs(); }
+                      const _prevUser = currentUsername;
+                      const _newUser = data.user.username || '';
+                      if (_prevUser && _newUser && _prevUser.toLowerCase() !== _newUser.toLowerCase() && lasWells.length) {
+                        // Otro usuario en la misma pestaña: guardar el
+                        // espacio del anterior bajo su clave y limpiar.
+                        await saveWorkspaceNow(workspaceOwner || _prevUser);
+                        clearWorkspaceScreen();
+                        showNotice('Sesión de otro usuario (' + _newUser + '): se guardó el espacio de ' + _prevUser + ' y se limpió la pantalla.');
+                      }
+                      currentUsername = _newUser; currentUserRole = data.user.role || '';
+                      if (_prevUser !== currentUsername) { loadUserPrefs(); renderCurveList(); updateEventsCount(); loadServerTemplates(); loadRecents(); loadTemplatePrefs(); }
                       maybeOfferRestore();
                       el('lasUserName').textContent = data.user.display_name || data.user.username || '';
                       if (data.user.must_change_password) { location.href = '/?cambiar=1'; return; }
@@ -1887,6 +2052,11 @@
           });
           if (el('lasRenewForm')) el('lasRenewForm').addEventListener('submit', async (e) => {
               e.preventDefault();
+              const typedUser = el('lasRenewUser').value.trim();
+              const switchingUser = currentUsername && typedUser
+                && typedUser.toLowerCase() !== currentUsername.toLowerCase();
+              if (switchingUser && lasWells.length
+                && !confirm('Vas a entrar como otro usuario (' + typedUser + '). Se guardará el espacio de ' + currentUsername + ' y se limpiará la pantalla para no mezclar pozos. ¿Continuar?')) return;
               const btn = el('lasRenewSubmit');
               btn.disabled = true; btn.textContent = 'Renovando…';
               try {
@@ -1897,10 +2067,14 @@
                   const data = await res.json().catch(() => null);
                   if (!res.ok) throw new Error((data && data.error) || 'No se pudo renovar.');
                   if (data.user && data.user.must_change_password) { location.href = '/?cambiar=1'; return; }
+                  if (switchingUser && lasWells.length) {
+                    await saveWorkspaceNow(workspaceOwner || currentUsername);
+                    clearWorkspaceScreen();
+                  }
                   dismissedExpiry = null;
                   banner.style.display = 'none';
                   closeModal('lasRenewModal');
-                  showNotice('Sesión renovada.');
+                  showNotice(switchingUser ? 'Sesión iniciada como ' + typedUser + '; pantalla limpia.' : 'Sesión renovada.');
                   checkSession();
               } catch (err) {
                   el('lasRenewMsg').textContent = err.message;
@@ -1962,26 +2136,37 @@
           smoothing: false, smoothingWindow: undefined };
         return curve;
       }
-      function recalcCalculatedCurves(well) {
-        if (!well || !well.curves) return;
-        // Varias pasadas: una calculada puede usar otra calculada.
-        for (let pass = 0; pass < well.curves.length + 1; pass++) {
-          let changed = false;
-          well.curves.forEach((c) => {
-            if (!c.calculated) return;
-            try {
-              const { result } = buildCalculatedData(well, c.calculated);
-              c.data = result.data; c.min = result.min; c.max = result.max;
-              smoothCache.delete(c);
-              changed = true;
-            } catch (_) {
-              if (!c.data || c.data.length !== well.depth.data.length) {
-                c.data = new Float64Array(well.depth.data.length).fill(NaN);
-              }
-            }
-          });
-          if (!changed) break;
+      // Recalculo en UNA pasada topológica: cada calculada se computa
+      // una sola vez, después de sus dependencias. Si se indica la
+      // curva cambiada, solo se recalculan ella y sus dependientes.
+      function recalcCalculatedCurves(well, changedMnem) {
+        if (!well || !well.curves) return { recalculated: [], cycles: [], failed: [] };
+        const defs = well.curves.filter((c) => c.calculated).map((c) => c.calculated);
+        if (!defs.length) return { recalculated: [], cycles: [], failed: [] };
+        let targetDefs = defs;
+        if (changedMnem) {
+          const affected = new Set([changedMnem].concat(U.calculatedDependents(defs, changedMnem)));
+          targetDefs = defs.filter((d) => affected.has(d.mnem));
         }
+        const { order, cycles } = U.orderCalculatedDefs(targetDefs);
+        const recalculated = []; const failed = [];
+        order.forEach((def) => {
+          const curve = curveByMnem(def.mnem, well);
+          if (!curve) return;
+          try {
+            const { result } = buildCalculatedData(well, def);
+            curve.data = result.data; curve.min = result.min; curve.max = result.max;
+            smoothCache.delete(curve);
+            recalculated.push(def.mnem);
+          } catch (_) {
+            curve.data = new Float64Array(well.depth.data.length).fill(NaN);
+            curve.min = 0; curve.max = 1;
+            smoothCache.delete(curve);
+            failed.push(def.mnem);
+          }
+        });
+        if (cycles.length) showNotice('Curvas calculadas con dependencia circular: ' + cycles.join('; ') + '. Revisa sus fórmulas.');
+        return { recalculated, cycles, failed };
       }
       function deleteCalculatedCurve(well, mnem) {
         const idx = well.curves.findIndex((c) => c.mnem === mnem && c.calculated);
@@ -1992,12 +2177,42 @@
         well.monitorCurves = (well.monitorCurves || []).filter((m) => m !== mnem);
         return true;
       }
+      // Renombrar una calculada al editar: se mueve la misma curva
+      // (pistas, monitor, estilos, anotaciones) y las dependientes
+      // actualizan su fórmula; no queda la vieja duplicada.
+      function renameCalculatedCurve(well, oldMnem, newMnem) {
+        const curve = curveByMnem(oldMnem, well);
+        if (!curve || !curve.calculated || oldMnem === newMnem) return curve;
+        if (curveByMnem(newMnem, well)) throw new Error('Ya existe una curva llamada «' + newMnem + '». Elige otro nombre.');
+        curve.mnem = newMnem;
+        curve.calculated = Object.assign({}, curve.calculated, { mnem: newMnem });
+        ['colors', 'curveScales', 'curveStyles'].forEach((bag) => {
+          if (well[bag] && well[bag][oldMnem] !== undefined) { well[bag][newMnem] = well[bag][oldMnem]; delete well[bag][oldMnem]; }
+        });
+        (well.tracks || []).forEach((track) => {
+          for (let i = 0; i < track.length; i++) if (track[i] === oldMnem) track[i] = newMnem;
+        });
+        well.monitorCurves = (well.monitorCurves || []).map((m) => (m === oldMnem ? newMnem : m));
+        (well.annotations || []).forEach((a) => { if (a.mnem === oldMnem) a.mnem = newMnem; });
+        (well.markers || []).forEach((m) => { if (m.mnem === oldMnem) m.mnem = newMnem; });
+        const word = new RegExp('\\b' + oldMnem + '\\b', 'g');
+        well.curves.forEach((c) => {
+          if (c.calculated && c !== curve && (c.calculated.vars || []).includes(oldMnem)) {
+            c.calculated = Object.assign({}, c.calculated, {
+              vars: c.calculated.vars.map((v) => (v === oldMnem ? newMnem : v)),
+              formula: c.calculated.formula.replace(word, newMnem),
+            });
+            c.desc = 'Calculada: ' + c.calculated.formula;
+          }
+        });
+        return curve;
+      }
       function renderCalcVars(domain, checkedVars) {
         const wrap = el('lasCalcVars');
         const state = getState(domain);
         wrap.innerHTML = '';
         if (!state) { wrap.innerHTML = '<span class="pxv-help-note">No hay pozo activo en ese dominio.</span>'; return; }
-        state.curves.filter((c) => c !== state.depth).forEach((c) => {
+        state.curves.filter((c) => c !== state.depth && c.mnem !== editingCalcMnem).forEach((c) => {
           const label = document.createElement('label');
           label.className = 'las-calc-var';
           const cb = document.createElement('input');
@@ -2041,6 +2256,7 @@
         }
         presetSel.value = '';
         el('lasCalcPresetNote').textContent = '';
+        editingCalcMnem = existingDef ? existingDef.mnem : null;
         el('lasCalcName').value = existingDef ? existingDef.mnem : '';
         el('lasCalcUnit').value = existingDef ? (existingDef.unit || '') : '';
         el('lasCalcFormula').value = existingDef ? existingDef.formula : '';
@@ -2070,11 +2286,17 @@
           return;
         }
         if (delBtn) {
-          if (!confirm('¿Borrar la curva calculada «' + delBtn.dataset.calcDel + '»?')) return;
-          if (deleteCalculatedCurve(state, delBtn.dataset.calcDel)) {
+          const mnem = delBtn.dataset.calcDel;
+          const defs = state.curves.filter((c) => c.calculated).map((c) => c.calculated);
+          const dependents = U.calculatedDependents(defs, mnem);
+          if (!confirm('¿Borrar la curva calculada «' + mnem + '»?' +
+            (dependents.length ? ' Las dependientes ' + dependents.join(', ') + ' quedarán sin datos hasta corregir su fórmula.' : ''))) return;
+          if (deleteCalculatedCurve(state, mnem)) {
+            if (dependents.length) recalcCalculatedCurves(state); // una pasada: dependientes quedan en hueco, no con datos viejos
             renderCalcVars(domain, []);
             renderCurveList(); renderTracks(domain); renderBoxCards(); scheduleWorkspaceSave();
-            showNotice('Curva calculada borrada.');
+            showNotice('Curva calculada borrada.' +
+              (dependents.length ? ' Dependientes sin datos: ' + dependents.join(', ') + '.' : ''));
           }
         }
       });
@@ -2092,7 +2314,12 @@
           vars,
         };
         try {
+          if (editingCalcMnem && editingCalcMnem !== def.mnem) {
+            renameCalculatedCurve(state, editingCalcMnem, def.mnem);
+          }
           const curve = upsertCalculatedCurve(state, def);
+          recalcCalculatedCurves(state, curve.mnem);
+          editingCalcMnem = null;
           const ti = addEntryToTrack(state, curve.mnem);
           closeModal('lasCalcModal');
           renderCurveList(); renderTracks(domain); renderBoxCards(); scheduleWorkspaceSave();
@@ -2216,7 +2443,16 @@
           currentTemplateName = null; currentTemplateRef = null;
           renderTemplateOptions();
           if (templateSelect) templateSelect.value = '';
-          showNotice('Plantilla eliminada: ' + ref.name);
+          const wasHabitual = templatePrefs.habitualName === ref.name
+            && templatePrefs.habitualKind === ref.kind
+            && (ref.id == null || templatePrefs.habitualId === ref.id);
+          if (wasHabitual) {
+            templatePrefs = { autoApplyTemplate: false, habitualKind: null, habitualId: null, habitualName: null };
+            await saveTemplatePrefs();
+            showNotice('Plantilla eliminada: ' + ref.name + '. Era tu habitual: la preferencia se limpió.');
+          } else {
+            showNotice('Plantilla eliminada: ' + ref.name);
+          }
       });
 
       function applyTemplateData(rawTpl, ref) {
@@ -2230,9 +2466,15 @@
           return false;
         }
         let skippedCalc = 0, skippedCompare = 0;
+        const missingOwn = [];
         (tpl.calculatedDefs || []).forEach((def) => { try { upsertCalculatedCurve(st, def); } catch (_) { skippedCalc++; } });
         st.tracks = (tpl.tracks || []).map((t) => (t || []).filter((entry) => {
-          if (!U.isCompareEntry(entry)) return Boolean(U.entryMnem(entry));
+          if (!U.isCompareEntry(entry)) {
+            const mnem = U.entryMnem(entry);
+            if (!mnem) return false;
+            if (!curveByMnem(mnem, st)) { missingOwn.push(mnem); return false; }
+            return true;
+          }
           const ok = Boolean(resolveEntry(entry, st, d));
           if (!ok) skippedCompare++;
           return ok;
@@ -2243,7 +2485,9 @@
         st.colors = Object.assign(st.colors, tpl.colors || {});
         st.curveScales = Object.assign(st.curveScales, tpl.curveScales || {});
         st.curveStyles = Object.assign(st.curveStyles || {}, tpl.curveStyles || {});
-        st.monitorCurves = JSON.parse(JSON.stringify(tpl.monitorCurves || []));
+        const wantedMonitor = JSON.parse(JSON.stringify(tpl.monitorCurves || []));
+        st.monitorCurves = wantedMonitor.filter((m) => curveByMnem(m, st));
+        wantedMonitor.filter((m) => !curveByMnem(m, st)).forEach((m) => missingOwn.push(m + ' (monitor)'));
         currentTemplateName = ref.name;
         currentTemplateRef = Object.assign({}, ref, { domain: d });
         if (templateSelect) templateSelect.value = templateValue(currentTemplateRef);
@@ -2251,8 +2495,12 @@
         renderCurveList();
         renderBoxCards();
         scheduleWorkspaceSave();
+        const missingTxt = missingOwn.length
+          ? ' Curvas de la plantilla ausentes en este pozo (omitidas): ' +
+            Array.from(new Set(missingOwn)).slice(0, 10).join(', ') + (missingOwn.length > 10 ? '…' : '') + '.'
+          : '';
         showNotice('Plantilla aplicada: ' + ref.name +
-          (skippedCalc || skippedCompare ? '. Se omitieron ' + skippedCalc + ' calculadas (faltan variables) y ' + skippedCompare + ' series de comparación (pozo no cargado).' : '.'));
+          (skippedCalc || skippedCompare ? '. Se omitieron ' + skippedCalc + ' calculadas (faltan variables) y ' + skippedCompare + ' series de comparación (pozo no cargado).' : '.') + missingTxt);
         return true;
       }
       function applyPredefinedTemplate(key) {
@@ -2274,25 +2522,59 @@
         renderCurveList();
         renderBoxCards();
         scheduleWorkspaceSave();
+        const missing = [];
+        ['depth', 'time'].forEach((d) => {
+          const st = getState(d);
+          if (!st) return;
+          rest.flat().forEach((m) => { if (m && !curveByMnem(m, st) && !missing.includes(m)) missing.push(m); });
+        });
+        if (missing.length) showNotice('Plantilla predefinida aplicada; curvas ausentes en el pozo: ' + missing.join(', ') + '.');
         return true;
       }
-      async function applyHabitualTemplateIfEnabled() {
+      async function applyHabitualTemplateIfEnabled(loadedDomains) {
         if (!templatePrefs.autoApplyTemplate || !templatePrefs.habitualName) return;
         const kind = templatePrefs.habitualKind;
         const name = templatePrefs.habitualName;
-        if (kind === 'preset') { applyPredefinedTemplate(name); return; }
+        // Solo la primera carga de cada dominio en la sesión y solo si
+        // el dominio de la plantilla es el recién cargado: cargar el
+        // pozo de comparación u otro dominio no pisa el trabajo manual.
+        const domains = loadedDomains && loadedDomains.size ? Array.from(loadedDomains) : [preferredDomain()];
+        const freshDomains = domains.filter((d) => !habitualAppliedDomains.has(d));
+        if (!freshDomains.length) return;
+        const clearStaleHabitual = async (why) => {
+          templatePrefs = { autoApplyTemplate: false, habitualKind: null, habitualId: null, habitualName: null };
+          await saveTemplatePrefs();
+          showNotice(why + ' La preferencia habitual se limpió para no avisar en cada carga.');
+        };
+        if (kind === 'preset') {
+          const domain = stateDepth ? 'depth' : 'time';
+          if (!freshDomains.includes(domain)) return;
+          habitualAppliedDomains.add(domain);
+          applyPredefinedTemplate(name);
+          return;
+        }
         if (kind === 'local') {
           const tpl = customTemplates[name];
-          if (tpl) applyTemplateData(tpl, { kind: 'local', id: null, name, domain: tpl.domain });
-          else showNotice('Tu plantilla habitual local "' + name + '" ya no existe en este navegador; no se aplicó ninguna.');
+          if (!tpl) { await clearStaleHabitual('Tu plantilla habitual local "' + name + '" ya no existe en este navegador; no se aplicó ninguna.'); return; }
+          if (!freshDomains.includes(tpl.domain)) return;
+          habitualAppliedDomains.add(tpl.domain);
+          applyTemplateData(tpl, { kind: 'local', id: null, name, domain: tpl.domain });
           return;
         }
         if (kind === 'shared' || kind === 'personal') {
           if (!serverTemplatesLoaded) await loadServerTemplates();
+          if (!serverTemplatesLoaded) return; // sin red: reintentar en otra carga, sin limpiar
           const list = kind === 'shared' ? serverTemplates.shared : serverTemplates.personal;
-          const found = findServerTemplate(kind, templatePrefs.habitualId) || list.find((t) => t.name === name);
-          if (found && found.data) applyTemplateData(found.data, { kind, id: found.id, name: found.name, domain: found.domain });
-          else showNotice('Tu plantilla habitual "' + name + '" no está disponible en el servidor; no se aplicó ninguna.');
+          const found = findServerTemplate(kind, templatePrefs.habitualId)
+            || list.find((t) => t.name === name && freshDomains.includes(t.domain))
+            || list.find((t) => t.name === name);
+          if (!found || !found.data) {
+            await clearStaleHabitual('Tu plantilla habitual "' + name + '" no está disponible en el servidor; no se aplicó ninguna.');
+            return;
+          }
+          if (!freshDomains.includes(found.domain)) return;
+          habitualAppliedDomains.add(found.domain);
+          applyTemplateData(found.data, { kind, id: found.id, name: found.name, domain: found.domain });
         }
       }
       if (templateSelect) templateSelect.addEventListener('change', (e) => {
@@ -2328,16 +2610,26 @@
             const s = r.style; const c = r.curve;
             let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
             const sm = U.sanitizeSmoothing(s, state.indexIsTime);
-            html += `<tr data-entry-idx="${ei}"><td class="pxv-j-7">${escapeHTML(r.label)}${c.calculated ? ' ƒx' : ''}</td><td class="pxv-j-8"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''} aria-label="Ver ${escapeHTML(r.label)}"></td><td><input type="color" class="las-native-color cfg-color pxv-j-9" value="${validColor(r.color)}"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Discontinua</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${r.scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${r.scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><select class="cfg-unit-preset" aria-label="Preset de unidades de ${escapeHTML(r.label)}">${presetOptions}</select></td><td><input type="number" class="cfg-factor pxv-j-10" value="${s.multiplier || 1}" step="any"></td><td><input type="number" class="cfg-offset pxv-j-10" value="${s.offset || 0}" step="any"></td><td><input type="number" class="cfg-thr-min" value="${s.thresholdMin == null ? '' : s.thresholdMin}" step="any" placeholder="—" aria-label="Umbral mínimo de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-thr-max" value="${s.thresholdMax == null ? '' : s.thresholdMax}" step="any" placeholder="—" aria-label="Umbral máximo de ${escapeHTML(r.label)}"></td><td class="pxv-j-8"><input type="checkbox" class="cfg-smoothing" ${sm.smoothing ? 'checked' : ''} aria-label="Suavizado visual de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-smoothing-window" value="${sm.smoothingWindow || winDefault}" step="any" min="${state.indexIsTime ? 1 : 0.1}" max="${state.indexIsTime ? 3600 : 500}" aria-label="Ventana de suavizado en ${winUnit}"></td><td><button type="button" class="las-demo-btn cfg-autoscale" data-entry-idx="${ei}" title="Escala P1–P99 del rango visible">P1–P99</button></td></tr>`;
+            html += `<tr data-entry-idx="${ei}"><td class="pxv-j-7">${escapeHTML(r.label)}${c.calculated ? ' ƒx' : ''}</td><td class="pxv-j-8"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''} aria-label="Ver ${escapeHTML(r.label)}"></td><td><input type="color" class="las-native-color cfg-color pxv-j-9" value="${U.colorToHex(r.color)}"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Discontinua</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${r.scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${r.scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><select class="cfg-unit-preset" aria-label="Preset de unidades de ${escapeHTML(r.label)}">${presetOptions}</select></td><td><input type="number" class="cfg-factor pxv-j-10" value="${s.multiplier || 1}" step="any"></td><td><input type="number" class="cfg-offset pxv-j-10" value="${s.offset || 0}" step="any"></td><td><input type="number" class="cfg-thr-min" value="${s.thresholdMin == null ? '' : s.thresholdMin}" step="any" placeholder="—" aria-label="Umbral mínimo de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-thr-max" value="${s.thresholdMax == null ? '' : s.thresholdMax}" step="any" placeholder="—" aria-label="Umbral máximo de ${escapeHTML(r.label)}"></td><td class="pxv-j-8"><input type="checkbox" class="cfg-smoothing" ${sm.smoothing ? 'checked' : ''} aria-label="Suavizado visual de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-smoothing-window" value="${sm.smoothingWindow || winDefault}" step="any" min="${state.indexIsTime ? 1 : 0.1}" max="${state.indexIsTime ? 3600 : 500}" aria-label="Ventana de suavizado en ${winUnit}"></td><td><button type="button" class="las-demo-btn cfg-autoscale" data-entry-idx="${ei}" title="Escala P1–P99 del rango visible">P1–P99</button></td></tr>`;
          });
          html += `</tbody></table><p class="pxv-help-note">Umbrales: referencia visual en pista y monitor, no alarma certificada. Déjalos vacíos para no vigilar. Autoescala P1–P99 usa el rango visible y rellena Min/Max; se aplica al guardar.</p><p class="pxv-help-note">Suavizado: promedio móvil centrado SOLO visual, apagado por defecto. La línea suavizada va sobre la original tenue; no cambia datos, estadísticas ni exportación. Ventana en ${state.indexIsTime ? 'segundos (1–3600, defecto 30)' : 'metros (0.1–500, defecto 10)'}.</p><p class="pxv-help-note">Preset de unidades: rellena factor, desfase y unidad destino con el factor exacto; puedes ajustarlos después. Se aplica al guardar y nunca se convierte solo al cargar.</p></div>`; body.innerHTML = html;
          body.querySelectorAll('.cfg-unit-preset').forEach((sel) => sel.addEventListener('change', () => {
             const preset = U.unitPresetById(sel.value); if (!preset) return;
             const tr = sel.closest('tr');
-            tr.querySelector('.cfg-factor').value = preset.factor;
-            tr.querySelector('.cfg-offset').value = preset.offset;
-            tr.querySelector('.cfg-unit').value = preset.to;
-            showNotice('Conversión ' + preset.label + ': ' + preset.note + '. Se aplica al guardar; ajusta factor/desfase si lo necesitas.');
+            // Min/Max se transforman a la nueva escala para que la
+            // curva no quede aplastada contra un borde.
+            const adj = U.presetScaleAdjustment(preset, {
+              factor: parseFloat(tr.querySelector('.cfg-factor').value),
+              offset: parseFloat(tr.querySelector('.cfg-offset').value),
+              min: tr.querySelector('.cfg-min').value,
+              max: tr.querySelector('.cfg-max').value,
+            });
+            tr.querySelector('.cfg-factor').value = adj.factor;
+            tr.querySelector('.cfg-offset').value = adj.offset;
+            tr.querySelector('.cfg-unit').value = adj.unit;
+            if (adj.min !== undefined) tr.querySelector('.cfg-min').value = Number(adj.min.toFixed(6));
+            if (adj.max !== undefined) tr.querySelector('.cfg-max').value = Number(adj.max.toFixed(6));
+            showNotice('Conversión ' + preset.label + ': ' + preset.note + '. Min/Max ajustados a la nueva escala; se aplica al guardar.');
          }));
          body.querySelectorAll('.cfg-autoscale').forEach((btn) => btn.addEventListener('click', () => {
             const entry = (state.tracks[ti] || [])[Number(btn.dataset.entryIdx)];
@@ -2356,6 +2648,22 @@
       }
       function saveTrackConfig(ti, domain) {
          const state = getState(domain); if(!state) return;
+         // Validar todo antes de guardar nada: factor 0, Min>=Max o
+         // log con Min<=0 se avisan y el diálogo queda abierto.
+         let validationError = null;
+         el('lasModalBody').querySelectorAll('tr[data-entry-idx]').forEach(tr => {
+            if (validationError) return;
+            const entry = (state.tracks[ti] || [])[Number(tr.dataset.entryIdx)];
+            const r = resolveEntry(entry, state, domain); if (!r) return;
+            const err = U.validateStyleInput({
+              min: tr.querySelector('.cfg-min').value,
+              max: tr.querySelector('.cfg-max').value,
+              factor: tr.querySelector('.cfg-factor').value,
+              scale: tr.querySelector('.cfg-scale').value,
+            });
+            if (err) validationError = r.label + ': ' + err;
+         });
+         if (validationError) { showNotice(validationError); return; }
          state.trackNames[ti] = el('lasConfigTrackName').value.trim();
          el('lasModalBody').querySelectorAll('tr[data-entry-idx]').forEach(tr => {
             const entry = (state.tracks[ti] || [])[Number(tr.dataset.entryIdx)];
@@ -2404,6 +2712,7 @@
          });
          closeModal('lasMonitorModal');
          renderBoxCards();
+         scheduleWorkspaceSave();
       });
 
       // Parsers LAS/Excel: en parse-core.js, ejecutados en Web Worker
@@ -2411,21 +2720,7 @@
 
       // --- FUNCIONES DE FUSIÓN E INTERPOLACIÓN ---
       function getInterpolatedValue(targetX, srcXArr, srcYArr) {
-          const isAsc = srcXArr[srcXArr.length - 1] > srcXArr[0];
-          if (isAsc) { if (targetX < srcXArr[0] || targetX > srcXArr[srcXArr.length - 1]) return NaN; } 
-          else { if (targetX > srcXArr[0] || targetX < srcXArr[srcXArr.length - 1]) return NaN; }
-          let lo = 0, hi = srcXArr.length - 1;
-          while (lo <= hi) {
-              let mid = (lo + hi) >> 1;
-              if (srcXArr[mid] === targetX) return srcYArr[mid];
-              if (isAsc) { if (srcXArr[mid] < targetX) lo = mid + 1; else hi = mid - 1; } 
-              else { if (srcXArr[mid] > targetX) lo = mid + 1; else hi = mid - 1; }
-          }
-          let i1 = lo, i0 = lo - 1;
-          if (i0 < 0 || i1 >= srcXArr.length) return NaN;
-          let x0 = srcXArr[i0], x1 = srcXArr[i1], y0 = srcYArr[i0], y1 = srcYArr[i1];
-          if (isNaN(y0) || isNaN(y1)) return NaN;
-          return y0 + (targetX - x0) * (y1 - y0) / (x1 - x0);
+          return U.interpolateAt(targetX, srcXArr, srcYArr);
       }
 
       function mergeParsedIntoActive(parsed, fileName, targetIdx) {
@@ -2499,13 +2794,16 @@
         }
 
         const others = newWell.curves.filter(c => c !== newWell.depth);
-        newWell.monitorCurves = others.slice(0, 4).map(c => c.mnem); 
-        
-        const nTracks = Math.min(6, Math.max(1, Math.ceil(others.length / 4)));
-        newWell.tracks = Array.from({ length: nTracks }, () => []); newWell.trackWidths = Array(nTracks).fill(240); newWell.trackNames = Array(nTracks).fill('');
-        others.forEach((c, i) => { const ti = Math.floor(i / 4); if (ti < nTracks && newWell.tracks[ti].length < 10) newWell.tracks[ti].push(c.mnem); else if(newWell.tracks[nTracks - 1].length < 10) newWell.tracks[nTracks - 1].push(c.mnem); });
-        
+        newWell.monitorCurves = others.slice(0, 4).map(c => c.mnem);
+
+        const plan = U.planInitialTracks(others.length);
+        newWell.tracks = plan.tracks.map((idxs) => idxs.map((i) => others[i].mnem));
+        newWell.trackWidths = Array(newWell.tracks.length).fill(240);
+        newWell.trackNames = Array(newWell.tracks.length).fill('');
+        const overflowMnems = plan.overflow.map((i) => others[i].mnem);
+
         lasWells.push(newWell); switchWell(lasWells.length - 1);
+        return { well: newWell, overflowMnems };
       }
 
       // RENDERIZADO DEL EXPLORADOR JERÁRQUICO COMPLETO
@@ -2518,7 +2816,7 @@
           }
           else if (stateDepth) name = (stateDepth.wellInfo && stateDepth.wellInfo.WELL) || stateDepth.fileName;
           else if (stateTime) name = (stateTime.wellInfo && stateTime.wellInfo.WELL) || stateTime.fileName;
-          if(centralWellName) centralWellName.textContent = name ? escapeHTML(name) : 'PERSEUS'; 
+          if(centralWellName) centralWellName.textContent = name || 'PERSEUS';
       }
       function updateHeaderColor(mnem, color, domain) { 
           const wrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
@@ -2526,6 +2824,58 @@
           wrap.querySelectorAll(`.las-th-name[data-mnem="${escapeHTML(mnem)}"]`).forEach(span => { span.style.color = validColor(color); }); 
       }
 
+      // Borrar un pozo cargado: quita el pozo, sus anotaciones y las
+      // comparaciones de otros pozos que apuntaban a él; reindexa
+      // activos y actualiza el autoguardado (si era el último, el
+      // registro se borra). El resto de pozos queda intacto.
+      function deleteWell(idx) {
+        const well = lasWells[idx];
+        if (!well) return;
+        const name = wellDisplayName(well, idx);
+        const annCount = (well.annotations || []).length;
+        if (!confirm('¿Borrar el pozo «' + name + '» (' + (well.fileName || 'sin archivo') + ')?' +
+          (annCount ? ' Se borran también sus ' + annCount + ' anotación(es).' : '') +
+          ' Las comparaciones contra este pozo se retiran. Esta acción no se puede deshacer.')) return;
+        const { removedCompare } = U.cleanupAfterWellDeletion(lasWells, idx);
+        lasWells.splice(idx, 1);
+        const adjust = (activeIdx) => activeIdx === idx ? -1 : (activeIdx > idx ? activeIdx - 1 : activeIdx);
+        activeDepthIdx = adjust(activeDepthIdx);
+        activeTimeIdx = adjust(activeTimeIdx);
+        stateDepth = activeDepthIdx >= 0 ? lasWells[activeDepthIdx] : null;
+        stateTime = activeTimeIdx >= 0 ? lasWells[activeTimeIdx] : null;
+        // Si el dominio quedó sin activo pero hay pozos de ese dominio,
+        // activar el primero para no dejar el panel vacío en silencio.
+        if (!stateDepth) {
+          const di = lasWells.findIndex((w) => !w.indexIsTime);
+          if (di >= 0) { activeDepthIdx = di; stateDepth = lasWells[di]; }
+        }
+        if (!stateTime) {
+          const ti = lasWells.findIndex((w) => w.indexIsTime);
+          if (ti >= 0) { activeTimeIdx = ti; stateTime = lasWells[ti]; }
+        }
+        paneDepth.style.display = stateDepth ? 'flex' : 'none';
+        paneTime.style.display = stateTime ? 'flex' : 'none';
+        splitter.style.display = (stateDepth && stateTime) ? 'block' : 'none';
+        el('lasGlobalEmpty').style.display = (stateDepth || stateTime) ? 'none' : 'flex';
+        rangePanel.style.display = (stateDepth || stateTime) ? 'block' : 'none';
+        el('lasRangeDepth').style.display = stateDepth ? 'block' : 'none';
+        el('lasRangeTime').style.display = stateTime ? 'block' : 'none';
+        if (stateDepth) {
+          el('lasTopInputDepth').value = indexInputValue(stateDepth.rangeTop, stateDepth);
+          el('lasBottomInputDepth').value = indexInputValue(stateDepth.rangeBottom, stateDepth);
+          renderTracks('depth');
+        }
+        if (stateTime) {
+          el('lasTopInputTime').value = indexInputValue(stateTime.rangeTop, stateTime);
+          el('lasBottomInputTime').value = indexInputValue(stateTime.rangeBottom, stateTime);
+          renderTracks('time');
+        }
+        renderWellInfo(); renderCurveList(); renderBoxCards(); updateEventsCount(); updateFooterStatus();
+        scheduleWorkspaceSave();
+        showNotice('Pozo borrado: ' + name + '.' +
+          (removedCompare ? ' Se retiraron ' + removedCompare + ' serie(s) de comparación contra él.' : '') +
+          (lasWells.length ? '' : ' No quedan pozos cargados; el autoguardado se limpió.'));
+      }
       function renderCurveList() {
         if(!curveList) return; curveList.innerHTML = '';
         if (lasWells.length === 0) { curveList.innerHTML = '<div class="pxv-j-13">Carga un archivo LAS o Excel y aquí aparecerán sus curvas. Con «+ Añadir» las pasas a una pista.</div>'; return; }
@@ -2539,7 +2889,7 @@
         };
         favoriteCurves.forEach((m) => addQuick(m, '★ ' + m));
         recentCurves.forEach((m) => addQuick(m, m));
-        if (quickMnems.length && !(stateDepth && stateDepth.searchQuery) && !(stateTime && stateTime.searchQuery)) {
+        if (quickMnems.length && !globalSearchQuery) {
           const quick = document.createElement('div');
           quick.className = 'las-quick-section';
           quick.innerHTML = '<div class="las-quick-title">Favoritas y recientes</div><div class="las-quick-row">' +
@@ -2573,7 +2923,7 @@
             const isActiveWellGroup = (activeDepthIdx >= 0 && ((lasWells[activeDepthIdx].wellInfo && lasWells[activeDepthIdx].wellInfo.WELL) || lasWells[activeDepthIdx].fileName || `Pozo ${activeDepthIdx+1}`) === wName) ||
                                       (activeTimeIdx >= 0 && ((lasWells[activeTimeIdx].wellInfo && lasWells[activeTimeIdx].wellInfo.WELL) || lasWells[activeTimeIdx].fileName || `Pozo ${activeTimeIdx+1}`) === wName);
             
-            const isSearching = (stateDepth && stateDepth.searchQuery) || (stateTime && stateTime.searchQuery);
+            const isSearching = Boolean(globalSearchQuery);
             if (navState.wells[wName] === undefined) navState.wells[wName] = isActiveWellGroup;
             const isWellExpanded = isSearching ? true : navState.wells[wName];
 
@@ -2621,7 +2971,7 @@
                 domainArr.forEach(item => {
                     const { well, idx } = item;
                     const isTargetActive = domainType === 'depth' ? idx === activeDepthIdx : idx === activeTimeIdx;
-                    const q = well.searchQuery || '';
+                    const q = globalSearchQuery;
 
                     const fileGroups = {};
                     well.curves.forEach(c => {
@@ -2640,7 +2990,9 @@
                         const jobGroup = document.createElement('div');
                         const jobHeader = document.createElement('div'); jobHeader.tabIndex = 0; jobHeader.setAttribute('role','button');
                         jobHeader.className = 'las-tree-job-header';
-                        jobHeader.innerHTML = `<span aria-hidden="true">▸</span><span class="pxv-j-14" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span>(${curves.length})</span><span class="las-file-toggle pxv-j-19">${isJobExpanded ? '▼' : '▶'}</span>`;
+                        jobHeader.innerHTML = `<span aria-hidden="true">▸</span><span class="pxv-j-14" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span>(${curves.length})</span><button type="button" class="las-delete-well-btn" title="Borrar este pozo cargado" aria-label="Borrar pozo ${escapeHTML(wellDisplayName(well, idx))}">Borrar pozo</button><span class="las-file-toggle pxv-j-19">${isJobExpanded ? '▼' : '▶'}</span>`;
+                        const deleteWellBtn = jobHeader.querySelector('.las-delete-well-btn');
+                        if (deleteWellBtn) deleteWellBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteWell(idx); });
 
                         const jobContent = document.createElement('div');
                         jobContent.style.cssText = `margin-left:14px; padding-left:8px; border-left:1px dashed var(--line); display:${isJobExpanded ? 'block' : 'none'}; margin-top:2px;`;
@@ -2673,18 +3025,32 @@
                             const isFav = favoriteCurves.includes(c.mnem);
                             row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${(isTargetActive || canCompare) ? '⠿' : '·'}</div><button type="button" class="las-fav-btn" aria-pressed="${isFav}" aria-label="${isFav ? 'Quitar ' : 'Marcar '} ${escapeHTML(c.mnem)} ${isFav ? 'de favoritas' : 'como favorita'}" title="Favorita">${isFav ? '★' : '☆'}</button><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)}${c.calculated ? ' <span class="pxv-j-20" title="Curva calculada: ' + escapeHTML(c.calculated.formula) + '">ƒx</span>' : ''} <button type="button" class="las-scale-btn" aria-label="Cambiar escala de ${escapeHTML(c.mnem)}">${validScale(scaleType).toUpperCase()}</button><span class="pxv-j-20"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 && !isComparing ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : (isComparing ? '⇄' : '—')}</div>${isTargetActive ? '<button type="button" class="las-add-curve-btn" aria-label="' + (currentTrack >= 0 ? 'Quitar ' : 'Añadir ') + escapeHTML(c.mnem) + (currentTrack >= 0 ? ' de su pista' : ' a una pista') + '">' + (currentTrack >= 0 ? 'Quitar' : '+ Añadir') + '</button>' : ''}${canCompare ? '<button type="button" class="las-compare-curve-btn" aria-label="' + (isComparing ? 'Quitar comparación de ' : 'Comparar ') + escapeHTML(c.mnem) + ' de ' + escapeHTML(wellDisplayName(well, idx)) + '">' + (isComparing ? 'Quitar ⇄' : 'Comparar') + '</button>' : ''}`;
                             
+                            // Favorita y LIN/LOG funcionan también en
+                            // filas no activas/comparación (antes se
+                            // pintaban pero no hacían nada).
+                            const favBtnAll = row.querySelector('.las-fav-btn');
+                            if (favBtnAll) favBtnAll.addEventListener('click', (e) => {
+                                e.stopPropagation();
+                                if (favoriteCurves.includes(c.mnem)) favoriteCurves = favoriteCurves.filter((m) => m !== c.mnem);
+                                else favoriteCurves = U.sanitizeMnemList(favoriteCurves.concat([c.mnem]), 100);
+                                saveUserPrefs(); renderCurveList();
+                            });
+                            const scaleBtnAll = row.querySelector('.las-scale-btn');
+                            if (scaleBtnAll) scaleBtnAll.addEventListener('click', (e) => {
+                                e.stopPropagation();
+                                const next = scaleType === 'lin' ? 'log' : 'lin';
+                                well.curveScales[c.mnem] = next;
+                                if (canCompare && isComparing && activeState) {
+                                  activeState.curveScales[U.entryKey(compareEntry)] = next;
+                                }
+                                renderCurveList();
+                                if (getState(domainType)) renderTracks(domainType);
+                                scheduleWorkspaceSave();
+                            });
                             if (isTargetActive) {
                                 row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: c.mnem, domain: domainType })); row.classList.add('las-dragging'); });
                                 row.addEventListener('dragend', () => row.classList.remove('las-dragging'));
-                                row.querySelector('.las-swatch-input').addEventListener('input', (e) => { well.colors[c.mnem] = e.target.value; updateHeaderColor(c.mnem, e.target.value, domainType); updateCanvases(domainType); });
-                                row.querySelector('.las-scale-btn').addEventListener('click', (e) => { e.stopPropagation(); well.curveScales[c.mnem] = scaleType === 'lin' ? 'log' : 'lin'; renderCurveList(); renderTracks(domainType); });
-                                const favBtn = row.querySelector('.las-fav-btn');
-                                if (favBtn) favBtn.addEventListener('click', (e) => {
-                                    e.stopPropagation();
-                                    if (favoriteCurves.includes(c.mnem)) favoriteCurves = favoriteCurves.filter((m) => m !== c.mnem);
-                                    else favoriteCurves = U.sanitizeMnemList(favoriteCurves.concat([c.mnem]), 100);
-                                    saveUserPrefs(); renderCurveList();
-                                });
+                                row.querySelector('.las-swatch-input').addEventListener('input', (e) => { well.colors[c.mnem] = e.target.value; updateHeaderColor(c.mnem, e.target.value, domainType); updateCanvases(domainType); scheduleWorkspaceSave(); });
                                 const addBtn = row.querySelector('.las-add-curve-btn');
                                 if (addBtn) addBtn.addEventListener('click', (e) => {
                                     e.stopPropagation();
@@ -2728,7 +3094,7 @@
             });
             wellEl.appendChild(wellHeader); wellEl.appendChild(wellContent); curveList.appendChild(wellEl);
         }
-        const q = (stateDepth && stateDepth.searchQuery) || (stateTime && stateTime.searchQuery);
+        const q = globalSearchQuery;
         if (q && !curveList.querySelector('.las-curve-row')) {
             curveList.innerHTML = '<div class="pxv-j-13">Ninguna curva coincide con «' + escapeHTML(q) + '» (también se buscan sinónimos). Borra el filtro para ver todas.</div>';
         }
@@ -2740,8 +3106,8 @@
           curveList.addEventListener('dragleave', () => curveList.classList.remove('las-drop-hover'));
           curveList.addEventListener('drop', e => { 
              e.preventDefault(); curveList.classList.remove('las-drop-hover'); 
-             const data = e.dataTransfer.getData('text/plain'); if (!data) return; 
-             const payload = JSON.parse(data);
+             const data = e.dataTransfer.getData('text/plain'); if (!data) return;
+             let payload; try { payload = JSON.parse(data); } catch (_) { return; }
              const state = getState(payload.domain);
              if(!state) return;
              removeEntryFromTracks(state, payload.entry != null ? payload.entry : payload.mnem);
@@ -2923,7 +3289,7 @@
               e.stopPropagation(); 
               if(confirm(`¿Eliminar ${tName}?`)) {
                   state.tracks.splice(ti, 1); state.trackWidths.splice(ti, 1); state.trackNames.splice(ti, 1);
-                  renderCurveList(); renderTracks(domain);
+                  renderCurveList(); renderTracks(domain); scheduleWorkspaceSave();
               }
           });
           
@@ -2939,7 +3305,7 @@
               }
               updateCanvases(domain); 
           });
-          resizer.addEventListener('pointerup', e => { if (isTrackResizing) { isTrackResizing = false; resizer.releasePointerCapture(e.pointerId); document.body.style.cursor = ''; } });
+          resizer.addEventListener('pointerup', e => { if (isTrackResizing) { isTrackResizing = false; resizer.releasePointerCapture(e.pointerId); document.body.style.cursor = ''; scheduleWorkspaceSave(); } });
 
           trackHeaders.push(header);
           track.appendChild(header); track.appendChild(resizer);
@@ -2971,7 +3337,7 @@
             }
 
             const data = e.dataTransfer.getData('text/plain'); if (!data) return;
-            const payload = JSON.parse(data);
+            let payload; try { payload = JSON.parse(data); } catch (_) { return; }
             if (payload.domain !== domain) {
                 showNotice("No puedes mezclar variables de tiempo y profundidad en la misma pista.");
                 return;
@@ -2999,7 +3365,7 @@
 
         hoverWrapRef[domain] = depthCanvasWrap;
         updateCanvases(domain); 
-        lastRenderIdx[domain] = state.depth.data.length - 1; updateBoxValues(lastRenderIdx[domain], domain);
+        lastRenderIdx[domain] = lastDataIndex(state); updateBoxValues(lastRenderIdx[domain], domain);
       }
 
       function renderBoxCards() {
@@ -3330,6 +3696,7 @@
 
       // EVENTOS DE INTERACCIÓN EN CANVASES
       function handleContextMenu(e, domain) {
+         activeDomain = domain;
          e.preventDefault(); const state = getState(domain); if (!state || !state.depth || !hoverWrapRef[domain]) return;
          if (e.target.closest('.las-track-header') || e.target.closest('.las-track-resizer')) return;
 
@@ -3366,6 +3733,7 @@
       }
 
       function handlePointerDown(e, domain) {
+         activeDomain = domain;
          if(e.button !== 0) return; const state = getState(domain);
          if(e.target.closest('.las-track-header') || e.target.closest('.las-track-resizer') || e.target.closest('#lasSelectionTooltip')) return;
          if(!state || !state.depth || !hoverWrapRef[domain]) return;
@@ -3487,10 +3855,11 @@
          crosshairEl.style.display = 'none'; tooltipEl.style.display = 'none'; 
          if(isSelectingArea) isSelectingArea = false; 
          const state = getState(domain);
-         if (state && state.depth) updateBoxValues(state.depth.data.length - 1, domain); 
+         if (state && state.depth) updateBoxValues(lastDataIndex(state), domain);
       }
 
       function handleWheel(e, domain) {
+         activeDomain = domain;
          // Rueda sobre la lista de curvas de una cabecera con scroll
          // interno: desplaza la lista; al llegar a su extremo, la rueda
          // vuelve a mandar sobre la grafica (no queda atrapada).
@@ -3586,18 +3955,17 @@
           selectionTooltipEl.style.display = 'none'; 
       });
       if(el('lasAddTrack')) el('lasAddTrack').addEventListener('click', () => {
-          let added = 0, full = 0;
-          ['depth', 'time'].forEach(d => {
-              const state = getState(d);
-              if (!state || !state.depth) return;
-              if (state.tracks.length >= 8) { full++; return; }
-              state.tracks.push([]); state.trackWidths.push(240); if (!state.trackNames) state.trackNames = []; state.trackNames.push('');
-              renderTracks(d); added++;
-          });
-          if (!added && !full) showNotice('Carga datos primero para añadir una pista.');
-          else if (full && !added) showNotice('Ya hay 8 pistas, el máximo.');
-          else if (full) showNotice('Pista añadida donde había espacio; un dominio ya tiene 8 pistas.');
+          const domain = preferredDomain();
+          const state = getState(domain);
+          if (!state || !state.depth) { showNotice('Carga datos primero para añadir una pista.'); return; }
+          if (state.tracks.length >= 8) { showNotice('Ya hay 8 pistas en ' + (domain === 'time' ? 'Tiempo' : 'Profundidad') + ', el máximo.'); return; }
+          state.tracks.push([]); state.trackWidths.push(240);
+          if (!state.trackNames) state.trackNames = [];
+          state.trackNames.push('');
+          renderTracks(domain);
           renderCurveList();
+          scheduleWorkspaceSave();
+          showNotice('Pista añadida en ' + (domain === 'time' ? 'Tiempo' : 'Profundidad') + ' (dominio activo).');
       });
 
     })();

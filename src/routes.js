@@ -282,6 +282,8 @@ router.put('/templates/:id', auth.requireAuth, asyncHandler(async (req, res) => 
   if (clash) throw new ApiError(400, 'Ya existe otra plantilla con ese nombre en ese dominio.');
   await db.run('UPDATE perseus_templates SET name = ?, name_key = ?, data = ?, updated_at = ? WHERE id = ?',
     [name, name.toLowerCase(), json, new Date().toISOString(), row.id]);
+  await db.run('UPDATE perseus_user_prefs SET habitual_name = ? WHERE habitual_id = ? AND habitual_kind = ?',
+    [name, row.id, (row.is_shared === 1 || row.is_shared === true) ? 'shared' : 'personal']);
   if (row.is_shared) await auth.recordAudit('template_shared_updated', req.user, req.user, req.ip, name + ' (' + row.domain + ')');
   const out = await db.get(TEMPLATE_SELECT + ' WHERE t.id = ?', [row.id]);
   res.json({ ok: true, template: publicTemplate(out) });
@@ -290,6 +292,11 @@ router.put('/templates/:id', auth.requireAuth, asyncHandler(async (req, res) => 
 router.delete('/templates/:id', auth.requireAuth, asyncHandler(async (req, res) => {
   const row = await templateForWrite(req, paramId(req));
   await db.run('DELETE FROM perseus_templates WHERE id = ?', [row.id]);
+  // Si era la habitual de alguien, limpiar la preferencia para que no
+  // avise en cada carga apuntando a una plantilla que ya no existe.
+  await db.run(
+    'UPDATE perseus_user_prefs SET auto_apply_template = 0, habitual_kind = NULL, habitual_id = NULL, habitual_name = NULL WHERE habitual_id = ? AND habitual_kind = ?',
+    [row.id, (row.is_shared === 1 || row.is_shared === true) ? 'shared' : 'personal']);
   if (row.is_shared) await auth.recordAudit('template_shared_deleted', req.user, req.user, req.ip, row.name + ' (' + row.domain + ')');
   res.json({ ok: true });
 }));
@@ -333,11 +340,14 @@ router.post('/recents', auth.requireAuth, asyncHandler(async (req, res) => {
   const curveCount = Math.max(0, Math.min(10000, Math.floor(Number(body.curveCount) || 0)));
   if (!fileName) throw new ApiError(400, 'Falta el nombre de archivo.');
   const now = new Date().toISOString();
+  // Sin distinguir mayúsculas: Pozo1.las y pozo1.las son el mismo
+  // reciente, no dos entradas.
   const existing = await db.get(
-    'SELECT id FROM perseus_recent_files WHERE user_id = ? AND file_name = ? AND well_name = ? AND domain = ?',
+    'SELECT id FROM perseus_recent_files WHERE user_id = ? AND LOWER(file_name) = LOWER(?) AND LOWER(well_name) = LOWER(?) AND domain = ?',
     [req.user.id, fileName, wellName, domain]);
   if (existing) {
-    await db.run('UPDATE perseus_recent_files SET curve_count = ?, last_opened_at = ? WHERE id = ?', [curveCount, now, existing.id]);
+    await db.run('UPDATE perseus_recent_files SET file_name = ?, well_name = ?, curve_count = ?, last_opened_at = ? WHERE id = ?',
+      [fileName, wellName, curveCount, now, existing.id]);
   } else {
     await db.insert(
       'INSERT INTO perseus_recent_files(user_id, file_name, well_name, domain, curve_count, last_opened_at) VALUES (?, ?, ?, ?, ?, ?)',

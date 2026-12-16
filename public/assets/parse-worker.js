@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const VERSION = '1.4.3';
+const VERSION = '1.4.4';
 importScripts('/assets/parse-core.js?v=' + VERSION);
 
 let sheetJsLoaded = false;
@@ -51,6 +51,7 @@ self.onmessage = (e) => {
         depthIndex: parsed.depthIndex,
         wellInfo: parsed.wellInfo,
         indexIsTime: parsed.indexIsTime,
+        qualityHints: parsed.qualityHints || {},
       },
     }, transfer);
   } catch (err) {
