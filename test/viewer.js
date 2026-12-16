@@ -940,7 +940,7 @@ console.log('\n-- Paquete 3: version consistente en todos los sitios --');
 {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version;
-  check('P3 version final 1.5.0', version === '1.5.0');
+  check('version final 1.5.1', version === '1.5.1');
   const sites = {
     'public/viewer.html': viewerHtml,
     'public/index.html': indexHtml,
@@ -966,6 +966,38 @@ console.log('\n-- Paquete 3: version consistente en todos los sitios --');
     !viewerHtml.includes('onclick=') && !viewerJs.includes('eval(') && !viewerJs.includes('new Function'));
 }
 
+
+/* ---------- v1.5.1: zoom alto sin punteado ---------- */
+console.log('\n-- v1.5.1 zoom alto: linea continua entre muestras --');
+{
+  // Tiempo cada 30 s, vista de 1 h, pista de 650 px: antes 529 cortes
+  // falsos (un break por pixel sin muestra), ahora ninguno.
+  const idx=[]; const val=[];
+  for (let i=0;i<=240;i++){ idx.push(i*30000); val.push(100+Math.sin(i/5)*10); }
+  const out=U.decimateMinMax(Float64Array.from(idx),Float64Array.from(val),1800000,5400000,650);
+  check('zoom alto tiempo 30s: sin cortes falsos', !out.some((pt)=>pt.break), out.filter((pt)=>pt.break).length+' cortes');
+  check('zoom alto tiempo: todas las muestras visibles unidas', out.length===121);
+  // Profundidad cada 0,5 m, vista de 20 m.
+  const idx2=[]; const val2=[];
+  for (let i=0;i<=200;i++){ idx2.push(i*0.5); val2.push(i); }
+  const out2=U.decimateMinMax(Float64Array.from(idx2),Float64Array.from(val2),40,60,650);
+  check('zoom alto profundidad: sin cortes falsos', !out2.some((pt)=>pt.break) && out2.length===41);
+  // Borde visible interpolado entre muestra de fuera y de dentro.
+  const out3=U.decimateMinMax(Float64Array.from(idx),Float64Array.from(idx.map((_,i)=>i)),1815000,5385000,650);
+  check('borde visible interpolado', out3[0].x===1815000 && out3[0].y===60.5 && out3[out3.length-1].x===5385000);
+  // Nulos reales y hueco grande siguen cortando (dato ausente).
+  const idx4=[]; const val4=[];
+  for (let i=0;i<200;i++){ idx4.push(i*30000+(i>100?3600000:0)); val4.push(i>=50&&i<55?NaN:i); }
+  const out4=U.decimateMinMax(Float64Array.from(idx4),Float64Array.from(val4),0,200*30000+3600000,650);
+  check('nulos y hueco grande cortan la linea', out4.filter((pt)=>pt.break).length===2);
+  // Zoom bajo: diezmado sigue reduciendo y conservando picos, sin cortes.
+  const N=86400; const idx5=new Float64Array(N); const val5=new Float64Array(N);
+  for (let i=0;i<N;i++){ idx5[i]=i; val5[i]=Math.sin(i/100)*10; }
+  val5[40000]=999; val5[50000]=-999;
+  const out5=U.decimateMinMax(idx5,val5,0,N-1,800);
+  check('zoom bajo: diezma, conserva picos, sin cortes falsos',
+    out5.length<=800*4 && out5.some((pt)=>pt.y===999) && out5.some((pt)=>pt.y===-999) && !out5.some((pt)=>pt.break));
+}
 
 console.log('\n-- PostgreSQL (migración/auditoría) --');
 if (process.env.PERSEUS_TEST_DATABASE_URL) {

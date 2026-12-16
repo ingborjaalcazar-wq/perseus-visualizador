@@ -548,45 +548,106 @@
   /* ---------- Fase C: diezmado min/max por píxel ----------
      Reduce los puntos a dibujar conservando picos: por cada píxel del
      eje del índice emite primero/último/mínimo/máximo en orden de
-     aparición. Un píxel todo nulo emite {break:true} para cortar la
-     línea. Estadísticas/medición siguen sobre datos completos. */
+     aparición. Estadísticas/medición siguen sobre datos completos.
+
+     v1.5.1 (zoom alto punteado): un píxel SIN muestra no corta la
+     línea. Antes cada píxel vacío emitía {break:true}; con mucho
+     zoom (muestras cada 30 s en una vista de 1 h y ~650 px de alto,
+     un píxel ≈ 5,5 s) casi todos los píxeles quedaban vacíos y la
+     curva se veía como puntos aislados. Ahora la línea se corta
+     solo donde el dato falta de verdad: muestras nulas/inválidas
+     entre válidas, o un hueco de índice grande (>20× el paso
+     mediano de muestreo). Las muestras válidas consecutivas se unen
+     siempre, y el borde visible se interpola entre la muestra de
+     fuera y la de dentro para que la línea llegue al borde. */
   function decimateMinMax(indexData, values, rangeTop, rangeBottom, pixelCount, indexOffset) {
     const n = values ? values.length : 0;
     const pixels = Math.max(1, Math.floor(Number(pixelCount) || 1));
     const span = rangeBottom - rangeTop;
-    if (!n || !(span > 0)) return [];
-    const buckets = new Array(pixels);
+    if (!n || !indexData || !(span > 0)) return [];
     const off = isFinite(Number(indexOffset)) ? Number(indexOffset) : 0;
+    // Paso mediano de muestreo (muestreado, barato) para detectar
+    // huecos reales grandes sin cortar por zoom.
+    let gapLimit = Infinity;
+    {
+      const diffs = [];
+      const stride = Math.max(1, Math.floor(n / 2000));
+      for (let i = stride; i < n; i += stride) {
+        const d = Math.abs(indexData[i] - indexData[i - stride]);
+        if (isFinite(d) && d > 0) diffs.push(d / stride);
+      }
+      if (diffs.length) {
+        diffs.sort((a, b) => a - b);
+        const median = diffs[Math.floor(diffs.length / 2)];
+        if (median > 0) gapLimit = median * 20;
+      }
+    }
+    // Segmentos de muestras válidas consecutivas (sin nulos ni
+    // huecos grandes entre ellas), en orden de archivo.
+    const segments = [];
+    let seg = null;
+    let prevX = null;
     for (let i = 0; i < n; i++) {
       const x = indexData[i] + off;
-      if (!isFinite(x) || x < rangeTop || x > rangeBottom) continue;
-      let b = Math.floor(((x - rangeTop) / span) * pixels);
-      if (b >= pixels) b = pixels - 1;
-      if (b < 0) b = 0;
-      let bucket = buckets[b];
-      if (!bucket) bucket = buckets[b] = { first: null, last: null, min: null, max: null, any: false };
-      bucket.any = true;
       const y = values[i];
-      if (y == null || !isFinite(y)) continue;
-      const pt = { x, y, idx: i };
-      if (!bucket.first) bucket.first = pt;
-      bucket.last = pt;
-      if (!bucket.min || y < bucket.min.y) bucket.min = pt;
-      if (!bucket.max || y > bucket.max.y) bucket.max = pt;
+      if (!isFinite(x) || y == null || !isFinite(y)) { seg = null; prevX = null; continue; }
+      if (seg && prevX != null && Math.abs(x - prevX) > gapLimit) seg = null;
+      if (!seg) { seg = []; segments.push(seg); }
+      seg.push({ x, y, idx: i });
+      prevX = x;
     }
     const out = [];
-    let started = false;
-    for (let b = 0; b < pixels; b++) {
-      const bucket = buckets[b];
-      if (!bucket) { if (started) out.push({ break: true }); continue; }
-      started = true;
-      if (!bucket.first) { out.push({ break: true }); continue; }
-      const pts = [bucket.first, bucket.min, bucket.max, bucket.last]
-        .filter(Boolean)
-        .sort((a, c) => a.idx - c.idx);
-      let prevIdx = -1;
-      pts.forEach((p) => { if (p.idx !== prevIdx) { out.push(p); prevIdx = p.idx; } });
-    }
+    const interp = (a, b, x) => ({ x, y: a.y + ((b.y - a.y) * (x - a.x)) / (b.x - a.x), idx: a.idx, edge: true });
+    segments.forEach((points) => {
+      // Recorta el segmento al rango visible interpolando el borde:
+      // la línea entra y sale por el borde, no nace en la primera
+      // muestra interior.
+      const clipped = [];
+      for (let i = 0; i < points.length; i++) {
+        const p = points[i];
+        const q = points[i + 1];
+        if (p.x >= rangeTop && p.x <= rangeBottom) clipped.push(p);
+        if (q && q.x !== p.x) {
+          const lo = Math.min(p.x, q.x);
+          const hi = Math.max(p.x, q.x);
+          if (lo < rangeTop && hi > rangeTop) clipped.push(interp(p, q, rangeTop));
+          if (lo < rangeBottom && hi > rangeBottom) clipped.push(interp(p, q, rangeBottom));
+        }
+      }
+      if (!clipped.length) return;
+      clipped.sort((a, b) => a.idx - b.idx || a.x - b.x);
+      if (out.length) out.push({ break: true });
+      if (clipped.length <= pixels * 2) {
+        // Zoom alto: pocas muestras por píxel, se dibujan todas y se
+        // unen entre sí. Nada de cortes por píxel vacío.
+        clipped.forEach((p) => out.push(p));
+        return;
+      }
+      // Zoom bajo: diezmado min/max por píxel dentro del segmento.
+      // Los píxeles vacíos dentro del segmento no cortan la línea.
+      const buckets = new Array(pixels);
+      clipped.forEach((p) => {
+        let b = Math.floor(((p.x - rangeTop) / span) * pixels);
+        if (b >= pixels) b = pixels - 1;
+        if (b < 0) b = 0;
+        let bucket = buckets[b];
+        if (!bucket) bucket = buckets[b] = { first: p, last: p, min: p, max: p };
+        bucket.last = p;
+        if (p.y < bucket.min.y) bucket.min = p;
+        if (p.y > bucket.max.y) bucket.max = p;
+      });
+      for (let b = 0; b < pixels; b++) {
+        const bucket = buckets[b];
+        if (!bucket) continue;
+        const pts = [bucket.first, bucket.min, bucket.max, bucket.last]
+          .sort((a, c) => a.idx - c.idx);
+        let prevIdx = -1;
+        pts.forEach((p) => {
+          const key = p.idx + ':' + p.x;
+          if (key !== prevIdx) { out.push(p); prevIdx = key; }
+        });
+      }
+    });
     return out;
   }
 

@@ -1,5 +1,16 @@
 # Cambios
 
+## 1.5.1 — Zoom alto sin punteado (16 dic 2026)
+
+- **Curvas continuas con mucho zoom**: el diezmado min/max por píxel
+  cortaba la línea en cada píxel sin muestra; con muestras cada 30 s
+  en una vista de 1 h casi todos los píxeles quedaban vacíos y la
+  curva se veía punteada, con segmentos sueltos. Ahora las muestras
+  válidas consecutivas se unen siempre a cualquier zoom, el borde
+  visible se interpola y la línea solo se corta donde el dato falta
+  de verdad (nulos o hueco grande de muestreo). Aplica igual a
+  gráfica, PNG y presentación, que comparten el mismo dibujo.
+
 ## 1.5.0 — Paquete 3: utilidades de turno (16 dic 2026)
 
 Versión final del paquete de utilidades sobre 1.4.5, sin romper los
