@@ -1,0 +1,2229 @@
+
+    (function(){
+      // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
+      const PERSEUS_VERSION = '1.1.0';
+      const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
+      // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
+      // viajan en data-px-* ya validados y se aplican por CSSOM al insertar.
+      function applyPxColors(rootEl) {
+         if (!rootEl) return;
+         rootEl.querySelectorAll('[data-px-color]').forEach(n => { n.style.color = validColor(n.dataset.pxColor); });
+         rootEl.querySelectorAll('[data-px-bg]').forEach(n => { n.style.background = validColor(n.dataset.pxBg); });
+         rootEl.querySelectorAll('[data-px-gcolor]').forEach(n => { n.style.setProperty('--gcolor', validColor(n.dataset.pxGcolor)); });
+      }
+      // Web Audio API: Sonido de inicio (Acorde futurista Cmaj9)
+      function playStartupSound() {
+          try {
+              const AudioContext = window.AudioContext || window.webkitAudioContext;
+              if(!AudioContext) return;
+              const ctx = new AudioContext();
+              const freqs = [261.63, 329.63, 392.00, 493.88, 587.33];
+              
+              freqs.forEach((f, i) => {
+                  const osc = ctx.createOscillator();
+                  const gain = ctx.createGain();
+                  const filter = ctx.createBiquadFilter();
+                  
+                  filter.type = 'lowpass'; filter.frequency.value = 1200;
+                  osc.type = 'sine'; osc.frequency.value = f;
+                  
+                  gain.gain.setValueAtTime(0, ctx.currentTime);
+                  gain.gain.linearRampToValueAtTime(0.12, ctx.currentTime + 0.1 + (i * 0.1));
+                  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 3);
+                  
+                  osc.connect(filter);
+                  filter.connect(gain);
+                  gain.connect(ctx.destination);
+                  
+                  osc.start(ctx.currentTime + (i * 0.05));
+                  osc.stop(ctx.currentTime + 3.5);
+              });
+          } catch(e) { console.log('Audio no soportado o bloqueado.'); }
+      }
+
+      // Splash: desaparece solo (máx. ~1.2 s), o antes con clic/tecla.
+      // El sonido solo suena si hubo gesto del usuario; nunca bloquea.
+      (function initSplash() {
+         const splash = document.getElementById('lasSplash');
+         if (!splash) return;
+         const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+         let done = false;
+         function dismiss(withSound) {
+            if (done) return;
+            done = true;
+            if (withSound && !reduced) playStartupSound();
+            splash.style.opacity = '0';
+            setTimeout(() => { splash.style.display = 'none'; }, reduced ? 0 : 300);
+         }
+         splash.addEventListener('click', () => dismiss(true));
+         splash.addEventListener('keydown', (e) => { if (['Enter',' ','Escape'].includes(e.key)) { e.preventDefault(); dismiss(true); } });
+         document.addEventListener('keydown', function onKey() {
+            document.removeEventListener('keydown', onKey);
+            dismiss(false);
+         });
+         setTimeout(() => dismiss(false), reduced ? 0 : 1100);
+      })();
+
+      function updateFooterClock() {
+         const clockEl = document.getElementById('lasCurrentTime');
+         if (clockEl) clockEl.textContent = new Date().toLocaleDateString('es-MX', { dateStyle: 'medium' });
+      }
+      updateFooterClock(); setInterval(updateFooterClock, 60000);
+
+      // ESTADO GLOBAL
+      const PALETTE_DARK = ['#4fd6c9','#e0b23e','#e05a5a','#5a9ee0','#8ce05a','#c07de0','#e08a4f','#5ae0a8','#e0d75a','#7d9de0'];
+      // Paleta clara oscurecida: contraste >= 4.5:1 sobre blanco (verificado por cálculo).
+      const PALETTE_LIGHT = ['#0f766e','#92400e','#b91c1c','#1d4ed8','#15803d','#7e22ce','#c2410c','#047857','#854d0e','#4338ca'];
+      function currentPalette() { return document.documentElement.dataset.theme === 'light' ? PALETTE_LIGHT : PALETTE_DARK; }
+      let PALETTE = currentPalette();
+      
+      let lasWells = [];
+      let stateDepth = null;
+      let stateTime = null;
+      let activeDepthIdx = -1;
+      let activeTimeIdx = -1;
+      let targetConfigDomain = null; 
+      
+      // Validación de plantillas: en parse-core.js (lista blanca).
+      function loadCustomTemplates() {
+         try {
+            return sanitizeTemplates(JSON.parse(localStorage.getItem('las_templates') || '{}'));
+         } catch (_) {
+            return {};
+         }
+      }
+      function saveCustomTemplates() {
+         try {
+            localStorage.setItem('las_templates', JSON.stringify(customTemplates));
+            return true;
+         } catch (_) {
+            showNotice('No se pudieron guardar las plantillas en este navegador.');
+            return false;
+         }
+      }
+      let noticeTimer = null;
+      function showNotice(text) {
+         const n = document.getElementById('lasNotice');
+         if (!n) return;
+         n.textContent = text;
+         n.style.display = 'block';
+         clearTimeout(noticeTimer);
+         noticeTimer = setTimeout(() => { n.style.display = 'none'; }, 5000);
+      }
+
+      let customTemplates = loadCustomTemplates();
+      let currentTemplateName = null;
+
+      // GESTOR DE ESTADO PARA EL ÁRBOL DE NAVEGACIÓN
+      let navState = { wells: {}, domains: {}, jobs: {} };
+      let isHorizontal = false; 
+
+      let hoverWrapRef = { depth: null, time: null };
+      let trackWraps = { depth: [], time: [] };
+      let trackElsGlobal = { depth: [], time: [] };
+      let boxCardRefs = [];    
+      let lastRenderIdx = { depth: 0, time: 0 };
+      let HEADER_H = 72; 
+      let isSelectingArea = false; 
+
+      let isDraggingTooltip = false;
+      let tOffsetX = 0, tOffsetY = 0;
+
+      function el(id) { return document.getElementById(id); }
+
+      const root = el('las-app');
+      const fileInput = el('lasFileInput');
+      const exportBtn = el('lasExportBtn');
+      const curveList = el('lasCurveList');
+      
+      const searchInput = el('lasSearchInput');
+      const templateSelect = el('lasTemplateSelect');
+      const themeBtn = el('lasThemeBtn');
+      const toggleOriBtn = el('lasToggleOriBtn');
+      const boxBody = el('lasBoxBody');
+      const centralWellName = el('lasCentralWellName');
+      const sidebarToggleBtn = el('lasToggleSidebar');
+      const sidebar = el('lasSidebar');
+      const toggleBoxBtn = el('lasToggleBoxBtn');
+      const lasBox = el('lasBox');
+      const rangePanel = el('lasRangePanel');
+      
+      const crosshairDepth = el('lasCrosshairDepth');
+      const crosshairTime = el('lasCrosshairTime');
+      const tooltipEl = el('lasTooltip');
+      const selectionTooltipEl = el('lasSelectionTooltip');
+      
+      const paneDepth = el('lasMainDepth');
+      const paneTime = el('lasMainTime');
+      const splitter = el('lasMainSplitter');
+      const viewContainer = el('lasViewContainer');
+
+      // Función para cerrar paneles
+      function closeDomain(domain) {
+          if (domain === 'depth') { stateDepth = null; activeDepthIdx = -1; } 
+          else { stateTime = null; activeTimeIdx = -1; }
+          
+          paneDepth.style.display = stateDepth ? 'flex' : 'none';
+          paneTime.style.display = stateTime ? 'flex' : 'none';
+          splitter.style.display = (stateDepth && stateTime) ? 'block' : 'none';
+          el('lasGlobalEmpty').style.display = (stateDepth || stateTime) ? 'none' : 'flex';
+          rangePanel.style.display = (stateDepth || stateTime) ? 'block' : 'none';
+          el('lasRangeDepth').style.display = stateDepth ? 'block' : 'none';
+          el('lasRangeTime').style.display = stateTime ? 'block' : 'none';
+
+          renderWellInfo();
+          renderBoxCards();
+          renderCurveList();
+          if (typeof updateFooterStatus === 'function') updateFooterStatus();
+      }
+      
+      if(el('lasCloseDepthBtn')) el('lasCloseDepthBtn').addEventListener('click', () => closeDomain('depth'));
+      if(el('lasCloseTimeBtn')) el('lasCloseTimeBtn').addEventListener('click', () => closeDomain('time'));
+
+      // DIVISOR REDIMENSIONABLE
+      let isDraggingSplitter = false;
+      if(splitter) {
+        splitter.addEventListener('pointerdown', e => {
+            e.preventDefault(); isDraggingSplitter = true; splitter.setPointerCapture(e.pointerId);
+        });
+        splitter.addEventListener('pointermove', e => {
+            if (!isDraggingSplitter) return;
+            const containerRect = viewContainer.getBoundingClientRect();
+            if (isHorizontal) {
+                const percentage = ((e.clientY - containerRect.top) / containerRect.height) * 100;
+                paneDepth.style.flex = `0 0 ${Math.max(10, Math.min(90, percentage))}%`;
+                paneTime.style.flex = '1';
+            } else {
+                const percentage = ((e.clientX - containerRect.left) / containerRect.width) * 100;
+                paneDepth.style.flex = `0 0 ${Math.max(10, Math.min(90, percentage))}%`;
+                paneTime.style.flex = '1';
+            }
+            if (stateDepth) updateCanvases('depth');
+            if (stateTime) updateCanvases('time');
+        });
+        splitter.addEventListener('pointerup', e => {
+            if (isDraggingSplitter) { isDraggingSplitter = false; splitter.releasePointerCapture(e.pointerId); }
+        });
+      }
+
+      function getState(domain) { return domain === 'depth' ? stateDepth : stateTime; }
+
+      // FUNCIONES MATEMÁTICAS / FORMATO
+      function fmt(v) { if (v == null || isNaN(v) || !isFinite(v)) return '—'; if (Math.abs(v) >= 10000) return Number(v).toFixed(0); if (Math.abs(v) >= 1000) return (v / 1000).toFixed(1) + 'K'; return Number.isInteger(v) ? String(v) : Number(v).toFixed(1); }
+      function fmtValue(v) { if (v == null || isNaN(v) || !isFinite(v)) return '—'; if (Math.abs(v) >= 10000) return Number(v).toFixed(0); return Number.isInteger(v) ? String(v) : Number(v).toFixed(2); }
+      
+      function formatTimeDelta(ms) {
+          if(isNaN(ms)) return '--';
+          let sec = Math.floor(ms / 1000); let hrs = Math.floor(sec / 3600); sec %= 3600; let mins = Math.floor(sec / 60); sec %= 60;
+          if(hrs > 0) return `${hrs}h ${mins}m ${sec}s`; if(mins > 0) return `${mins}m ${sec}s`; return `${sec}s`;
+      }
+
+      function indexTickLabel(v, state) {
+        if (v == null || isNaN(v) || !isFinite(v)) return '';
+        if (state && state.indexIsTime) { const d = new Date(v); const pad = n => String(n).padStart(2, '0'); return `${pad(d.getDate())}/${pad(d.getMonth()+1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+        return v.toFixed(0);
+      }
+      function fullIndexLabel(v, state) {
+        if (v == null || isNaN(v) || !isFinite(v)) return '—';
+        if (state && state.indexIsTime) { const d = new Date(v); const pad = n => String(n).padStart(2, '0'); return `${pad(d.getDate())}/${pad(d.getMonth()+1)} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
+        return v.toFixed(2) + ' m';
+      }
+      function indexInputValue(v, state) {
+        if (v == null || isNaN(v) || !isFinite(v)) return '';
+        if (state && state.indexIsTime) { const d = new Date(v); const pad = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+        return Number(v).toFixed(2);
+      }
+      function parseIndexInputValue(str, state) { if (!str) return NaN; if (state && state.indexIsTime) return new Date(str).getTime(); return parseFloat(str); }
+
+      function findNearestIndex(target, state) {
+        if(!state || !state.depth) return 0; const arr = state.depth.data; let lo = 0, hi = arr.length - 1;
+        if (target <= arr[0]) return 0; if (target >= arr[hi]) return hi;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < target) lo = mid + 1; else hi = mid; }
+        if (lo > 0 && Math.abs(arr[lo - 1] - target) < Math.abs(arr[lo] - target)) return lo - 1; return lo;
+      }
+
+      function curveByMnem(m, state) { return (state && state.curves) ? state.curves.find(c => c.mnem === m) : null; }
+      function themeColor(name) { return getComputedStyle(root).getPropertyValue(name).trim() || '#232c3d'; }
+      function niceStep(rough) { const pow = Math.pow(10, Math.floor(Math.log10(rough || 1))); const n = rough / pow; let f; if (n < 1.5) f = 1; else if (n < 3.5) f = 2; else if (n < 7.5) f = 5; else f = 10; return f * pow; }
+
+      // CAMBIO DE POZO / DOMINIO (Permite tener Depth y Time simultáneos)
+      function switchWell(idx) {
+         if (idx < 0 || idx >= lasWells.length) return;
+         const w = lasWells[idx];
+         if(!w.trackNames) w.trackNames = Array(w.tracks.length).fill('');
+         if(!w.curveStyles) w.curveStyles = {};
+         if(!w.selection) w.selection = null;
+
+         const wName = (w.wellInfo && w.wellInfo.WELL) || w.fileName || `Pozo ${idx + 1}`;
+         navState.wells[wName] = true;
+
+         if (w.indexIsTime) {
+             activeTimeIdx = idx;
+             stateTime = w;
+         } else {
+             activeDepthIdx = idx;
+             stateDepth = w;
+         }
+         
+         exportBtn.style.display = 'inline-block';
+         
+         paneDepth.style.display = stateDepth ? 'flex' : 'none';
+         paneTime.style.display = stateTime ? 'flex' : 'none';
+         splitter.style.display = (stateDepth && stateTime) ? 'block' : 'none';
+         el('lasGlobalEmpty').style.display = (stateDepth || stateTime) ? 'none' : 'flex';
+         rangePanel.style.display = (stateDepth || stateTime) ? 'block' : 'none';
+         
+         el('lasRangeDepth').style.display = stateDepth ? 'block' : 'none';
+         el('lasRangeTime').style.display = stateTime ? 'block' : 'none';
+
+         if(stateDepth) {
+             el('lasTopInputDepth').value = indexInputValue(stateDepth.rangeTop, stateDepth);
+             el('lasBottomInputDepth').value = indexInputValue(stateDepth.rangeBottom, stateDepth);
+         }
+         if(stateTime) {
+             el('lasTopInputTime').value = indexInputValue(stateTime.rangeTop, stateTime);
+             el('lasBottomInputTime').value = indexInputValue(stateTime.rangeBottom, stateTime);
+         }
+
+         if(selectionTooltipEl) selectionTooltipEl.style.display = 'none';
+
+         renderWellInfo(); renderCurveList();
+         if (stateDepth) renderTracks('depth');
+         if (stateTime) renderTracks('time');
+         renderBoxCards();
+      }
+
+      // EVENTOS UI GLOBALES
+      // Tema: defecto oscuro coherente con acceso; preferencia guardada manda.
+      function applyTheme(theme, remap) {
+          const light = theme === 'light';
+          document.documentElement.dataset.theme = light ? 'light' : 'dark';
+          root.setAttribute('data-theme', light ? 'light' : '');
+          const nextPalette = light ? PALETTE_LIGHT : PALETTE_DARK;
+          if (remap && PALETTE !== nextPalette) {
+              const from = PALETTE;
+              lasWells.forEach(w => {
+                  Object.keys(w.colors || {}).forEach(m => {
+                      const i = from.indexOf(String(w.colors[m]).toLowerCase());
+                      if (i >= 0) w.colors[m] = nextPalette[i];
+                  });
+              });
+          }
+          PALETTE = nextPalette;
+          if (themeBtn) themeBtn.setAttribute('aria-label', light ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro');
+          if (stateDepth) { renderCurveList(); renderTracks('depth'); }
+          if (stateTime) { renderCurveList(); renderTracks('time'); }
+      }
+      applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark', false);
+      if(themeBtn) themeBtn.addEventListener('click', () => {
+          const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+          try { localStorage.setItem('perseus_theme', next); } catch (_) {}
+          applyTheme(next, true);
+      });
+
+      // Modales accesibles: Esc, foco atrapado y retorno de foco.
+      let modalReturnFocus = null;
+      function openModal(id) {
+          const m = el(id); if (!m) return;
+          modalReturnFocus = document.activeElement;
+          m.style.display = 'flex';
+          const first = m.querySelector('input, select, button:not(.las-modal-close), button');
+          if (first) first.focus();
+      }
+      function closeModal(id) {
+          const m = el(id); if (!m) return;
+          m.style.display = 'none';
+          if (modalReturnFocus && modalReturnFocus.focus) modalReturnFocus.focus();
+      }
+      document.querySelectorAll('.las-modal-close').forEach(b => b.addEventListener('click', () => closeModal(b.dataset.close)));
+      document.querySelectorAll('.las-modal-overlay').forEach(m => {
+          m.addEventListener('click', (e) => { if (e.target === m && m.id !== 'lasLoadingModal') closeModal(m.id); });
+          m.addEventListener('keydown', (e) => {
+              if (e.key === 'Escape' && m.id !== 'lasLoadingModal') { e.preventDefault(); closeModal(m.id); return; }
+              if (e.key !== 'Tab') return;
+              const items = Array.from(m.querySelectorAll('input, select, button, a[href]')).filter(x => !x.disabled && x.offsetParent !== null);
+              if (!items.length) return;
+              const first = items[0], last = items[items.length - 1];
+              if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+              else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+          });
+      });
+      if (el('lasHelpBtn')) el('lasHelpBtn').addEventListener('click', () => openModal('lasHelpModal'));
+      document.addEventListener('click', (e) => {
+          if (!e.target.closest || !e.target.closest('.las-selection-close')) return;
+          selectionTooltipEl.style.display = 'none';
+          const sd = getState('depth'); if (sd) sd.selection = null;
+          const st = getState('time'); if (st) st.selection = null;
+          if (sd) updateCanvases('depth');
+          if (st) updateCanvases('time');
+      });
+      window.addEventListener('beforeunload', (e) => {
+          if (lasWells.length && !workspaceSavedOk) { e.preventDefault(); e.returnValue = ''; }
+      });
+      const accountLink = document.querySelector('.las-user-link');
+      if (accountLink) accountLink.addEventListener('click', (e) => {
+          if (lasWells.length && !workspaceSavedOk && !confirm('Ir a Mi cuenta saldrá del visor y se perderán los pozos cargados en esta pestaña. ¿Continuar?')) e.preventDefault();
+      });
+
+      if(toggleOriBtn) toggleOriBtn.addEventListener('click', () => {
+          isHorizontal = !isHorizontal;
+          if(isHorizontal) root.classList.add('is-horizontal');
+          else root.classList.remove('is-horizontal');
+          paneDepth.style.flex = '1';
+          paneTime.style.flex = '1';
+          if(stateDepth) renderTracks('depth');
+          if(stateTime) renderTracks('time');
+      });
+
+      if(sidebarToggleBtn) sidebarToggleBtn.addEventListener('click', () => sidebar.classList.toggle('collapsed'));
+      if(toggleBoxBtn) toggleBoxBtn.addEventListener('click', () => lasBox.classList.toggle('collapsed'));
+      
+      const resizeObserver = new ResizeObserver(() => { 
+          if(stateDepth) updateCanvases('depth');
+          if(stateTime) updateCanvases('time'); 
+      });
+      resizeObserver.observe(viewContainer);
+      
+      if(searchInput) searchInput.addEventListener('input', e => { 
+          const sq = e.target.value.toLowerCase().trim();
+          if(stateDepth) stateDepth.searchQuery = sq;
+          if(stateTime) stateTime.searchQuery = sq;
+          renderCurveList(); 
+      });
+
+      // CARGA DE ARCHIVOS: límites, resumen único y fusión explicada.
+      const MAX_FILE_BYTES = 50 * 1024 * 1024;
+      const MAX_FILES = 10;
+      function showLoadSummary(lines) {
+          const body = el('lasSummaryBody');
+          if (!body) { showNotice(lines.join(' ')); return; }
+          body.innerHTML = '<ul>' + lines.map(l => '<li>' + escapeHTML(l) + '</li>').join('') + '</ul>';
+          openModal('lasSummaryModal');
+      }
+      /* Parseo en Web Worker (Fase 5): la UI no se congela con archivos
+         grandes. SheetJS solo se descarga si llega un Excel (dentro del
+         worker, o en el respaldo). Cancelar = terminar el worker.
+         Si el Worker no está disponible, se parsea en el hilo principal
+         y se avisa en el resumen de carga. */
+      let parseWorker = null;
+      let parseSeq = 0;
+      let activeParse = null; // { id, reject }
+      let sheetJsPromise = null;
+      function getParseWorker() {
+        if (parseWorker) return parseWorker;
+        parseWorker = new Worker('/assets/parse-worker.js?v=' + PERSEUS_VERSION);
+        parseWorker.addEventListener('message', (e) => {
+          const msg = e.data || {};
+          if (!activeParse || msg.id !== activeParse.id) return;
+          if (msg.type === 'progress') activeParse.onProgress(msg);
+          else if (msg.type === 'result') { const p = activeParse; activeParse = null; p.resolve(msg.parsed); }
+          else if (msg.type === 'error') { const p = activeParse; activeParse = null; p.reject(new Error(msg.message)); }
+        });
+        parseWorker.addEventListener('error', () => {
+          if (activeParse) { const p = activeParse; activeParse = null; p.reject(new Error('worker-no-disponible')); }
+          parseWorker = null;
+        });
+        return parseWorker;
+      }
+      function loadSheetJsMainThread() {
+        if (window.XLSX) return Promise.resolve(window.XLSX);
+        if (!sheetJsPromise) {
+          sheetJsPromise = new Promise((resolve, reject) => {
+            const sc = document.createElement('script');
+            sc.src = '/vendor/xlsx-0.20.3.full.min.js';
+            sc.onload = () => resolve(window.XLSX);
+            sc.onerror = () => reject(new Error('no se pudo cargar la librería de Excel.'));
+            document.head.appendChild(sc);
+          });
+        }
+        return sheetJsPromise;
+      }
+      async function parseOnMainThread(buffer, isExcel, onProgress) {
+        if (isExcel) {
+          const XLSX = await loadSheetJsMainThread();
+          return window.PerseusParse.parseTimeReportXLSX(buffer, XLSX, onProgress);
+        }
+        return window.PerseusParse.parseLAS(new TextDecoder('utf-8').decode(buffer), onProgress);
+      }
+      // Devuelve { parsed, usedFallback } o lanza Error('cancelado').
+      async function parseFileBuffer(buffer, isExcel, onProgress, cancelState) {
+        if (typeof Worker !== 'undefined') {
+          try {
+            const worker = getParseWorker();
+            const id = ++parseSeq;
+            const parsed = await new Promise((resolve, reject) => {
+              activeParse = { id, resolve, reject, onProgress };
+              cancelState.cancel = () => {
+                if (activeParse && activeParse.id === id) {
+                  activeParse = null;
+                  if (parseWorker) { parseWorker.terminate(); parseWorker = null; }
+                  reject(new Error('cancelado'));
+                }
+              };
+              worker.postMessage({ id, kind: isExcel ? 'excel' : 'las', buffer }, [buffer]);
+            });
+            if (parsed.depthIndex >= 0) parsed.depth = parsed.curves[parsed.depthIndex];
+            return { parsed, usedFallback: false };
+          } catch (err) {
+            if (err.message === 'cancelado') throw err;
+            if (err.message !== 'worker-no-disponible') throw err;
+            // El buffer se transfirió al worker y ya no sirve: el llamador
+            // relee el archivo para el respaldo.
+            return { parsed: null, usedFallback: true, needReread: true };
+          }
+        }
+        return { parsed: null, usedFallback: true, needReread: false };
+      }
+
+      async function handleFiles(fileList) {
+        let files = Array.from(fileList || []);
+        const summary = [];
+        if (!files.length) return;
+        if (files.length > MAX_FILES) {
+          summary.push('Solo se cargan los primeros ' + MAX_FILES + ' archivos; se omitieron ' + (files.length - MAX_FILES) + '.');
+          files = files.slice(0, MAX_FILES);
+        }
+        const loadingModal = el('lasLoadingModal');
+        const loadingTitle = el('lasLoadingTitle');
+        const loadingFileName = el('lasLoadingFileName');
+        const loadingBar = el('lasLoadingBar');
+        const loadingStatus = el('lasLoadingStatus');
+        const cancelBtn = el('lasLoadingCancel');
+        const cancelState = { cancel: null, cancelled: false };
+        const onCancel = () => {
+          cancelState.cancelled = true;
+          if (cancelState.cancel) cancelState.cancel();
+        };
+        if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
+        let fallbackNoted = false;
+        try {
+          for (let currentIndex = 0; currentIndex < files.length; currentIndex++) {
+            if (cancelState.cancelled) {
+              summary.push('Carga cancelada por el usuario; se omitieron ' + (files.length - currentIndex) + ' archivo(s).');
+              break;
+            }
+            const f = files[currentIndex];
+            if (f.size > MAX_FILE_BYTES) {
+              summary.push(f.name + ': omitido, supera el máximo de 50 MB.');
+              continue;
+            }
+            if (!/\.(las|txt|xlsx|xls)$/i.test(f.name)) {
+              summary.push(f.name + ': omitido, formato no soportado (usa .las, .txt, .xlsx o .xls).');
+              continue;
+            }
+            const isExcel = /\.(xlsx|xls)$/i.test(f.name);
+            loadingModal.style.display = 'flex';
+            loadingTitle.textContent = 'Cargando archivo (' + (currentIndex + 1) + ' de ' + files.length + ')';
+            loadingFileName.textContent = f.name;
+            loadingBar.style.width = '0%';
+            loadingStatus.textContent = 'Leyendo archivo...';
+            const onProgress = (p) => {
+              if (p.phase === 'parseando' && p.totalRows) {
+                const pct = Math.min(99, Math.round((p.rows / p.totalRows) * 100));
+                loadingBar.style.width = pct + '%';
+                loadingStatus.textContent = 'Procesando en segundo plano... ' + pct + '% (' + p.rows.toLocaleString('es-MX') + ' filas)';
+              } else if (p.phase === 'leyendo-excel') {
+                loadingStatus.textContent = 'Leyendo Excel en segundo plano...';
+              } else {
+                loadingStatus.textContent = 'Procesando en segundo plano...';
+              }
+            };
+            try {
+              let buffer = await f.arrayBuffer();
+              if (cancelState.cancelled) throw new Error('cancelado');
+              let out = await parseFileBuffer(buffer, isExcel, onProgress, cancelState);
+              if (out.usedFallback) {
+                if (!fallbackNoted) {
+                  summary.push('Nota: el procesamiento en segundo plano no estuvo disponible; se procesó en la pantalla y puede tardar.');
+                  fallbackNoted = true;
+                }
+                if (out.needReread) buffer = await f.arrayBuffer();
+                const parsedFb = await parseOnMainThread(buffer, isExcel, onProgress);
+                if (parsedFb.depthIndex >= 0) parsedFb.depth = parsedFb.curves[parsedFb.depthIndex];
+                out = { parsed: parsedFb };
+              }
+              const parsed = out.parsed;
+              loadingBar.style.width = '100%';
+              if (!parsed.depth || !parsed.depth.data || !parsed.depth.data.length) {
+                throw new Error('el archivo no trae filas de datos. Revisa el formato en Ayuda.');
+              }
+              const mergeCheckbox = el('lasMergeCheckbox');
+              const targetIdx = parsed.indexIsTime ? activeTimeIdx : activeDepthIdx;
+              if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0) {
+                const refWell = lasWells[targetIdx];
+                const currentWellName = (refWell.wellInfo && refWell.wellInfo.WELL) || refWell.fileName || ('Pozo ' + (targetIdx + 1));
+                const realTargetIdx = lasWells.findIndex((w, idx) => {
+                  const wName = (w.wellInfo && w.wellInfo.WELL) || w.fileName || ('Pozo ' + (idx + 1));
+                  return wName === currentWellName && w.indexIsTime === !!parsed.indexIsTime;
+                });
+                if (realTargetIdx !== -1) {
+                  const renamed = mergeParsedIntoActive(parsed, f.name, realTargetIdx);
+                  summary.push(f.name + ': fusionado en ' + currentWellName + ' interpolando sobre su índice' +
+                    (renamed && renamed.length ? '; curvas renombradas por duplicado: ' + renamed.join(', ') : '') + '.');
+                } else {
+                  if (!parsed.wellInfo) parsed.wellInfo = {};
+                  if (!parsed.wellInfo.WELL) parsed.wellInfo.WELL = currentWellName;
+                  applyParsed(parsed, f.name);
+                  summary.push(f.name + ': cargado como pozo nuevo.');
+                }
+              } else {
+                applyParsed(parsed, f.name);
+                summary.push(f.name + ': cargado (' + parsed.curves.length + ' curvas).');
+              }
+            } catch (err) {
+              if (err.message === 'cancelado') {
+                summary.push(f.name + ': carga cancelada.');
+                if (currentIndex + 1 < files.length) summary.push('Se omitieron ' + (files.length - currentIndex - 1) + ' archivo(s) restantes.');
+                break;
+              }
+              console.error(err);
+              summary.push(f.name + ': no se pudo cargar. ' + err.message);
+            }
+          }
+        } finally {
+          if (cancelBtn) cancelBtn.removeEventListener('click', onCancel);
+          loadingModal.style.display = 'none';
+          if (fileInput) fileInput.value = '';
+          if (summary.length) showLoadSummary(summary);
+          updateFooterStatus();
+          scheduleWorkspaceSave();
+        }
+      }
+      if (fileInput) fileInput.addEventListener('change', e => handleFiles(e.target.files));
+      ['dragenter','dragover'].forEach(ev => document.addEventListener(ev, e => e.preventDefault()));
+      document.addEventListener('drop', e => {
+          e.preventDefault();
+          if (e.dataTransfer && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+      });
+
+      // EXPORTAR DATOS
+      if(exportBtn) exportBtn.addEventListener('click', () => {
+          let targetState = null;
+          if (stateDepth && stateTime) {
+             if (confirm("¿Exportar datos de Profundidad? (Click en Cancelar para exportar Tiempo)")) {
+                 targetState = stateDepth;
+             } else {
+                 targetState = stateTime;
+             }
+          } else {
+             targetState = stateDepth || stateTime;
+          }
+
+          if (!targetState || !targetState.depth || !targetState.curves || targetState.curves.length === 0) { showNotice('No hay datos para exportar. Carga un archivo primero.'); return; }
+          const depths = targetState.depth.data;
+          const allCurves = [targetState.depth, ...targetState.curves.filter(c => c !== targetState.depth)];
+          
+          let csv = allCurves.map(c => csvCell(c.mnem)).join(',') + '\n';
+          
+          for (let i = 0; i < depths.length; i++) {
+              let d = depths[i];
+              if (d >= targetState.rangeTop && d <= targetState.rangeBottom) {
+                  csv += allCurves.map(c => csvCell(c.data[i])).join(',') + '\n';
+              }
+          }
+          
+          const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = (targetState.fileName || 'pozo') + '_exportado.csv';
+          a.click();
+          URL.revokeObjectURL(url);
+      });
+
+      // EXPORTAR E IMPORTAR PLANTILLAS
+      function renderTemplateOptions() {
+        if (!templateSelect) return; 
+        Array.from(templateSelect.options).forEach(opt => { if (opt.value.startsWith('custom_')) templateSelect.remove(opt.index); });
+        
+        let depthGroup = el('lasOptgroupDepth');
+        let timeGroup = el('lasOptgroupTime');
+        
+        if(!depthGroup) {
+            depthGroup = document.createElement('optgroup'); depthGroup.id = 'lasOptgroupDepth'; depthGroup.label = 'Personalizadas (Profundidad)';
+            templateSelect.appendChild(depthGroup);
+        }
+        if(!timeGroup) {
+            timeGroup = document.createElement('optgroup'); timeGroup.id = 'lasOptgroupTime'; timeGroup.label = 'Personalizadas (Tiempo)';
+            templateSelect.appendChild(timeGroup);
+        }
+        
+        depthGroup.innerHTML = ''; timeGroup.innerHTML = '';
+
+        Object.keys(customTemplates).forEach(k => { 
+            const tpl = customTemplates[k];
+            const opt = document.createElement('option'); opt.value = 'custom_' + k; opt.textContent = '🌟 ' + escapeHTML(k); 
+            if(tpl.domain === 'time') timeGroup.appendChild(opt);
+            else depthGroup.appendChild(opt);
+        });
+      }
+      renderTemplateOptions();
+
+      // Exportar plantillas a JSON descargable
+      if (el('lasExportTemplateBtn')) el('lasExportTemplateBtn').addEventListener('click', () => {
+          const names = Object.keys(customTemplates);
+          if (!names.length) { showNotice('No hay plantillas personalizadas para exportar.'); return; }
+          const payload = JSON.stringify({ app: 'perseus', version: 1, templates: sanitizeTemplates(customTemplates) }, null, 2);
+          const blob = new Blob([payload], { type: 'application/json' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'perseus-plantillas.json';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+          showNotice('Plantillas exportadas: ' + names.length + '.');
+      });
+
+      // Importar plantillas desde JSON, validando forma y valores
+      if (el('lasImportTemplateBtn') && el('lasImportTemplateInput')) {
+          el('lasImportTemplateBtn').addEventListener('click', () => el('lasImportTemplateInput').click());
+          el('lasImportTemplateInput').addEventListener('change', async (e) => {
+              const file = e.target.files && e.target.files[0];
+              e.target.value = '';
+              if (!file) return;
+              if (file.size > 1024 * 1024) { showNotice('El archivo de plantillas supera 1 MB; no se importó.'); return; }
+              try {
+                  const parsed = JSON.parse(await file.text());
+                  const incoming = sanitizeTemplates(parsed && parsed.templates ? parsed.templates : parsed);
+                  const names = Object.keys(incoming);
+                  if (!names.length) { showNotice('El archivo no trae plantillas válidas.'); return; }
+                  if (names.length > 100) { showNotice('El archivo trae más de 100 plantillas; no se importó.'); return; }
+                  let added = 0;
+                  names.forEach(name => {
+                      let finalName = name;
+                      let i = 2;
+                      while (customTemplates[finalName]) { finalName = name + ' (' + i + ')'; i++; }
+                      customTemplates[finalName] = incoming[name];
+                      added++;
+                  });
+                  if (saveCustomTemplates()) {
+                      renderTemplateOptions();
+                      showNotice('Plantillas importadas: ' + added + '.');
+                  }
+              } catch (_) {
+                  showNotice('No se pudo importar: el archivo no es un JSON de plantillas válido.');
+              }
+          });
+      }
+
+      // Usuario actual, aviso/renovación de sesión y cerrar sesión.
+      // El descarte se guarda contra la expiración, no contra el texto con
+      // minutos: no reaparece cada 5 min.
+      let currentUsername = '';
+      /* ---------- Autoguardado del espacio de trabajo (Fase 5) ----------
+         IndexedDB, separado por usuario (clave ws:<usuario>): pozos con
+         datos, curvas, pistas, plantilla aplicada, tema y rangos, para
+         restaurar tras recarga o expiración de sesión. Nunca guarda
+         contraseñas ni tokens y nada sale del navegador.
+         Límite: si los datos superan ~150 MB o IndexedDB se llena, se
+         guarda solo configuración + metadatos (qué archivos recargar) y
+         se avisa. Registro corrupto: se descarta y se avisa. */
+      const WS_MAX_BYTES = 150 * 1024 * 1024;
+      let workspaceSavedOk = false;
+      let workspaceSaveTimer = null;
+      let workspaceSignature = '';
+      let restoreOffered = false;
+      let pendingRestore = null;
+      let autosaveWarned = false;
+      let workspaceOwner = ''; // usuario dueño de los pozos en pantalla
+
+      function wsDb() {
+        return new Promise((resolve, reject) => {
+          if (!window.indexedDB) { reject(new Error('sin-indexeddb')); return; }
+          const req = indexedDB.open('perseus-workspace', 1);
+          req.onupgradeneeded = () => { req.result.createObjectStore('kv'); };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error || new Error('indexeddb'));
+        });
+      }
+      async function wsGet(key) {
+        const db = await wsDb();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction('kv', 'readonly');
+          const req = tx.objectStore('kv').get(key);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+          tx.oncomplete = () => db.close();
+        });
+      }
+      async function wsPut(key, value) {
+        const db = await wsDb();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction('kv', 'readwrite');
+          tx.objectStore('kv').put(value, key);
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => { db.close(); reject(tx.error || new Error('indexeddb')); };
+          tx.onabort = () => { db.close(); reject(tx.error || new Error('indexeddb-abort')); };
+        });
+      }
+      async function wsDelete(key) {
+        const db = await wsDb();
+        return new Promise((resolve, reject) => {
+          const tx = db.transaction('kv', 'readwrite');
+          tx.objectStore('kv').delete(key);
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onerror = () => { db.close(); reject(tx.error); };
+        });
+      }
+      function wsKey() { return currentUsername ? 'ws:' + currentUsername.toLowerCase() : null; }
+
+      function serializeWell(w, withData) {
+        const curve = (c) => ({
+          mnem: c.mnem, unit: c.unit, desc: c.desc, min: c.min, max: c.max,
+          sourceFile: c.sourceFile || null,
+          data: withData ? (c.data instanceof Float64Array ? c.data : Float64Array.from(c.data || [])) : null,
+        });
+        const depthIdx = w.curves.indexOf(w.depth);
+        return {
+          curves: w.curves.map(curve),
+          depthIndex: depthIdx,
+          depthExtra: depthIdx < 0 ? curve(w.depth) : null,
+          indexIsTime: !!w.indexIsTime,
+          wellInfo: w.wellInfo || {},
+          fileName: w.fileName || '',
+          colors: w.colors || {}, curveScales: w.curveScales || {},
+          curveStyles: w.curveStyles || {}, trackNames: w.trackNames || [],
+          markers: w.markers || [], tracks: w.tracks || [],
+          trackWidths: w.trackWidths || [], monitorCurves: w.monitorCurves || [],
+          selection: w.selection || null,
+          rangeTop: w.rangeTop, rangeBottom: w.rangeBottom,
+          fullMin: w.fullMin, fullMax: w.fullMax, searchQuery: w.searchQuery || '',
+        };
+      }
+      function workspaceBytes() {
+        let n = 0;
+        lasWells.forEach((w) => {
+          w.curves.forEach((c) => { n += (c.data && c.data.byteLength) || 0; });
+          if (w.depth && !w.curves.includes(w.depth)) n += (w.depth.data && w.depth.data.byteLength) || 0;
+        });
+        return n;
+      }
+      function buildWorkspaceRecord(withData) {
+        return {
+          app: 'perseus', version: 1, savedAt: new Date().toISOString(),
+          configOnly: !withData,
+          theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+          isHorizontal, navState,
+          activeDepthIdx, activeTimeIdx,
+          currentTemplateName,
+          wells: lasWells.map((w) => serializeWell(w, withData)),
+        };
+      }
+      async function saveWorkspaceNow() {
+        const key = wsKey();
+        if (!key || !lasWells.length) return;
+        if (!workspaceOwner) workspaceOwner = currentUsername;
+        if (workspaceOwner !== currentUsername) return; // no mezclar usuarios
+        const withData = workspaceBytes() <= WS_MAX_BYTES;
+        try {
+          await wsPut(key, buildWorkspaceRecord(withData));
+          workspaceSavedOk = withData;
+          if (!withData && !autosaveWarned) {
+            autosaveWarned = true;
+            showNotice('El espacio supera el límite de autoguardado con datos; se guardó solo la configuración y la lista de archivos.');
+          }
+        } catch (err) {
+          // Cuota llena u otro fallo: reintentar solo configuración.
+          try {
+            await wsPut(key, buildWorkspaceRecord(false));
+            workspaceSavedOk = false;
+            if (!autosaveWarned) {
+              autosaveWarned = true;
+              showNotice('No cupo el autoguardado con datos en este navegador; se guardó solo la configuración.');
+            }
+          } catch (_) {
+            workspaceSavedOk = false;
+            if (!autosaveWarned) {
+              autosaveWarned = true;
+              showNotice('No se pudo autoguardar el espacio de trabajo en este navegador.');
+            }
+          }
+        }
+      }
+      function scheduleWorkspaceSave() {
+        clearTimeout(workspaceSaveTimer);
+        workspaceSaveTimer = setTimeout(saveWorkspaceNow, 800);
+      }
+      function currentWorkspaceSignature() {
+        try {
+          return JSON.stringify({
+            n: lasWells.length, a: [activeDepthIdx, activeTimeIdx],
+            t: currentTemplateName, h: isHorizontal,
+            th: document.documentElement.dataset.theme,
+            w: lasWells.map((w) => [w.fileName, w.curves.length, w.tracks, w.trackNames, w.colors, w.curveScales, w.monitorCurves, w.rangeTop, w.rangeBottom]),
+          });
+        } catch (_) { return String(Date.now()); }
+      }
+      setInterval(() => {
+        if (!lasWells.length || !currentUsername) return;
+        const sig = currentWorkspaceSignature();
+        if (sig !== workspaceSignature) { workspaceSignature = sig; scheduleWorkspaceSave(); }
+      }, 10000);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden' && lasWells.length) saveWorkspaceNow();
+      });
+
+      function validWorkspaceRecord(rec) {
+        return Boolean(rec && rec.app === 'perseus' && rec.version === 1 && Array.isArray(rec.wells) && rec.wells.length
+          && rec.wells.every((w) => w && Array.isArray(w.curves) && w.curves.length
+            && (rec.configOnly || w.curves.every((c) => c && (c.data instanceof Float64Array || Array.isArray(c.data))))));
+      }
+      async function maybeOfferRestore() {
+        if (restoreOffered || lasWells.length) return;
+        const key = wsKey();
+        if (!key) return;
+        restoreOffered = true;
+        let rec = null;
+        try { rec = await wsGet(key); } catch (_) { return; }
+        if (!rec) return;
+        if (!validWorkspaceRecord(rec)) {
+          try { await wsDelete(key); } catch (_) { /* limpieza best-effort */ }
+          showNotice('El autoguardado anterior estaba dañado y se descartó.');
+          return;
+        }
+        if (lasWells.length) return; // cargó algo mientras tanto
+        pendingRestore = rec;
+        const names = rec.wells.map((w) => (w.wellInfo && w.wellInfo.WELL) || w.fileName || 'Pozo').join(', ');
+        const when = rec.savedAt ? new Date(rec.savedAt).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }) : '';
+        el('lasRestoreText').textContent = rec.configOnly
+          ? 'Hay configuración guardada (' + when + ') de: ' + names + '. Los datos no cupieron en el navegador: al restaurar se aplica tema/plantilla y deberás recargar los archivos.'
+          : 'Hay un espacio guardado (' + when + ') con ' + rec.wells.length + ' pozo(s): ' + names + '.';
+        openModal('lasRestoreModal');
+      }
+      function restoreWorkspace(rec) {
+        if (rec.theme) {
+          try { localStorage.setItem('perseus_theme', rec.theme); } catch (_) { /* sin almacenamiento */ }
+          applyTheme(rec.theme, false);
+        }
+        currentTemplateName = rec.currentTemplateName || null;
+        if (currentTemplateName && templateSelect) templateSelect.value = 'custom_' + currentTemplateName;
+        if (rec.configOnly) {
+          showNotice('Configuración restaurada. Recarga los archivos: ' + rec.wells.map((w) => w.fileName).filter(Boolean).join(', '));
+          return;
+        }
+        const toCurve = (c) => ({
+          mnem: c.mnem, unit: c.unit, desc: c.desc, min: c.min, max: c.max,
+          sourceFile: c.sourceFile || undefined,
+          data: c.data instanceof Float64Array ? c.data : Float64Array.from(c.data || []),
+        });
+        lasWells = rec.wells.map((w) => {
+          const curves = w.curves.map(toCurve);
+          return {
+            curves,
+            depth: w.depthIndex >= 0 ? curves[w.depthIndex] : toCurve(w.depthExtra),
+            indexIsTime: !!w.indexIsTime, wellInfo: w.wellInfo || {},
+            fileName: w.fileName || '', colors: w.colors || {},
+            curveScales: w.curveScales || {}, curveStyles: w.curveStyles || {},
+            trackNames: w.trackNames || [], markers: w.markers || [],
+            tracks: w.tracks || [], trackWidths: w.trackWidths || [],
+            monitorCurves: w.monitorCurves || [], selection: w.selection || null,
+            rangeTop: w.rangeTop, rangeBottom: w.rangeBottom,
+            fullMin: w.fullMin, fullMax: w.fullMax,
+            scrollBarEl: null, scrollContentEl: null, isSyncingScroll: false,
+            searchQuery: w.searchQuery || '',
+          };
+        });
+        navState = rec.navState && typeof rec.navState === 'object' ? rec.navState : { wells: {}, domains: {}, jobs: {} };
+        isHorizontal = !!rec.isHorizontal;
+        root.classList.toggle('is-horizontal', isHorizontal);
+        stateDepth = null; stateTime = null; activeDepthIdx = -1; activeTimeIdx = -1;
+        const ti = Math.min(rec.activeTimeIdx ?? -1, lasWells.length - 1);
+        const di = Math.min(rec.activeDepthIdx ?? -1, lasWells.length - 1);
+        if (ti >= 0) switchWell(ti);
+        if (di >= 0) switchWell(di);
+        if (ti < 0 && di < 0 && lasWells.length) switchWell(0);
+        workspaceSavedOk = true;
+        workspaceOwner = currentUsername;
+        workspaceSignature = currentWorkspaceSignature();
+        updateFooterStatus();
+        showNotice('Espacio de trabajo restaurado: ' + lasWells.length + ' pozo(s).');
+      }
+      if (el('lasRestoreBtn')) el('lasRestoreBtn').addEventListener('click', () => {
+        const rec = pendingRestore; pendingRestore = null;
+        closeModal('lasRestoreModal');
+        if (rec) restoreWorkspace(rec);
+      });
+      if (el('lasRestoreDiscard')) el('lasRestoreDiscard').addEventListener('click', async () => {
+        pendingRestore = null;
+        closeModal('lasRestoreModal');
+        const key = wsKey();
+        if (key) { try { await wsDelete(key); } catch (_) { /* best-effort */ } }
+        showNotice('Autoguardado descartado.');
+      });
+      function updateFooterStatus() {
+          const f = el('lasFooterStatus');
+          if (!f) return;
+          if (!lasWells.length) { f.textContent = 'Sin datos cargados.'; return; }
+          const parts = [lasWells.length + (lasWells.length === 1 ? ' pozo cargado' : ' pozos cargados')];
+          [['Profundidad', stateDepth], ['Tiempo', stateTime]].forEach(([label, st]) => {
+              if (st && st.rangeTop > st.fullMin) {
+                  parts.push(label + ': vista recortada a ' + (st.indexIsTime ? 'las últimas 24 h' : 'los últimos 1000 m') + ' (hay datos anteriores; usa Completo)');
+              }
+          });
+          f.textContent = parts.join(' · ');
+      }
+      (function initSessionBar() {
+          const banner = el('lasSessionBanner');
+          const bannerText = el('lasSessionBannerText');
+          let dismissedExpiry = null;
+          let currentExpiry = null;
+          if (el('lasSessionBannerClose')) el('lasSessionBannerClose').addEventListener('click', () => {
+              banner.style.display = 'none';
+              dismissedExpiry = currentExpiry || 'invalid';
+          });
+          function showBanner(text, expiryKey) {
+              currentExpiry = expiryKey;
+              if (dismissedExpiry === expiryKey) return;
+              bannerText.textContent = text;
+              banner.style.display = 'flex';
+          }
+          async function checkSession() {
+              try {
+                  const res = await fetch('/api/status', { headers: { 'Accept': 'application/json' } });
+                  if (!res.ok) return;
+                  const data = await res.json();
+                  if (data.loggedIn && data.user) {
+                      currentUsername = data.user.username || '';
+                      maybeOfferRestore();
+                      el('lasUserName').textContent = data.user.display_name || data.user.username || '';
+                      if (data.user.must_change_password) { location.href = '/?cambiar=1'; return; }
+                      if (data.sessionExpiresAt) {
+                          const msLeft = new Date(data.sessionExpiresAt).getTime() - Date.now();
+                          if (msLeft <= 30 * 60 * 1000 && msLeft > 0) {
+                              showBanner('Tu sesión expira en ' + Math.max(1, Math.ceil(msLeft / 60000)) + ' min por inactividad o antigüedad. Renueva sin perder tu trabajo.', data.sessionExpiresAt);
+                              return;
+                          }
+                      }
+                      banner.style.display = 'none';
+                      dismissedExpiry = null;
+                  } else {
+                      showBanner('Tu sesión ya no es válida. Tu trabajo sigue en pantalla; renueva la sesión para seguir sin perderlo.', 'invalid');
+                  }
+              } catch (_) { /* sin red: no interrumpir el trabajo */ }
+          }
+          checkSession();
+          setInterval(checkSession, 5 * 60 * 1000);
+          if (el('lasSessionRenewBtn')) el('lasSessionRenewBtn').addEventListener('click', () => {
+              el('lasRenewUser').value = currentUsername;
+              el('lasRenewMsg').textContent = '';
+              openModal('lasRenewModal');
+          });
+          if (el('lasRenewForm')) el('lasRenewForm').addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const btn = el('lasRenewSubmit');
+              btn.disabled = true; btn.textContent = 'Renovando…';
+              try {
+                  const res = await fetch('/api/auth/login', {
+                      method: 'POST', headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ username: el('lasRenewUser').value.trim(), password: el('lasRenewPass').value }),
+                  });
+                  const data = await res.json().catch(() => null);
+                  if (!res.ok) throw new Error((data && data.error) || 'No se pudo renovar.');
+                  if (data.user && data.user.must_change_password) { location.href = '/?cambiar=1'; return; }
+                  dismissedExpiry = null;
+                  banner.style.display = 'none';
+                  closeModal('lasRenewModal');
+                  showNotice('Sesión renovada.');
+                  checkSession();
+              } catch (err) {
+                  el('lasRenewMsg').textContent = err.message;
+              }
+              btn.disabled = false; btn.textContent = 'Renovar';
+          });
+          if (el('lasLogoutBtn')) el('lasLogoutBtn').addEventListener('click', async () => {
+              if (lasWells.length && !workspaceSavedOk && !confirm('Cerrar sesión saldrá del visor y se perderán los pozos cargados en esta pestaña. ¿Continuar?')) return;
+              try {
+                  const res = await fetch('/api/auth/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                  if (!res.ok) throw new Error('logout');
+              } catch (_) {
+                  if (!confirm('No se pudo confirmar el cierre en el servidor; tu sesión podría seguir activa en esta computadora. ¿Salir de todas formas?')) return;
+              }
+              location.href = '/';
+          });
+      })();
+
+      function doSaveTemplate(name, state, domain) {
+         if(!state) return;
+         const clean = sanitizeTemplate({ domain: domain, tracks: state.tracks, trackWidths: state.trackWidths, colors: state.colors, curveScales: state.curveScales, trackNames: state.trackNames, curveStyles: state.curveStyles, monitorCurves: state.monitorCurves });
+         if (!clean) { showNotice('No se pudo guardar la plantilla.'); return; }
+         customTemplates[String(name).trim().slice(0, 80)] = clean;
+         name = String(name).trim().slice(0, 80);
+         saveCustomTemplates();
+         currentTemplateName = name;
+         renderTemplateOptions(); 
+         templateSelect.value = 'custom_' + name;
+      }
+
+      // Guardar como plantilla: diálogo propio (sin prompt), accesible
+      // con Esc/foco como los demás modales.
+      if (el('lasSaveAsTemplateBtn')) el('lasSaveAsTemplateBtn').addEventListener('click', () => {
+          if (!stateDepth && !stateTime) { showNotice('No hay datos cargados para guardar plantilla.'); return; }
+          const wrap = el('lasSaveTemplateDomainWrap');
+          if (wrap) wrap.style.display = (stateDepth && stateTime) ? '' : 'none';
+          const radios = document.querySelectorAll('input[name="lasSaveDomain"]');
+          radios.forEach((r) => {
+            r.disabled = (r.value === 'depth' && !stateDepth) || (r.value === 'time' && !stateTime);
+            r.checked = r.value === (stateDepth ? 'depth' : 'time');
+          });
+          el('lasSaveTemplateName').value = '';
+          el('lasSaveTemplateMsg').textContent = '';
+          openModal('lasSaveTemplateModal');
+          el('lasSaveTemplateName').focus();
+      });
+      if (el('lasSaveTemplateForm')) el('lasSaveTemplateForm').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const checked = document.querySelector('input[name="lasSaveDomain"]:checked');
+          const domain = checked && checked.value === 'time' ? 'time' : 'depth';
+          const st = domain === 'time' ? stateTime : stateDepth;
+          const msg = el('lasSaveTemplateMsg');
+          if (!st) { msg.textContent = 'El dominio elegido no está activo.'; return; }
+          const cleanName = el('lasSaveTemplateName').value.trim().slice(0, 80);
+          if (!cleanName) { msg.textContent = 'Escribe un nombre para la plantilla.'; return; }
+          if (['__proto__', 'constructor', 'prototype'].includes(cleanName)) { msg.textContent = 'Ese nombre de plantilla no está permitido.'; return; }
+          if (customTemplates[cleanName] && !confirm('Ya existe una plantilla llamada "' + cleanName + '". ¿Sobrescribirla?')) return;
+          doSaveTemplate(cleanName, st, domain);
+          closeModal('lasSaveTemplateModal');
+          showNotice('Plantilla guardada: ' + cleanName);
+          scheduleWorkspaceSave();
+      });
+      
+      if(el('lasSaveTemplateBtn')) el('lasSaveTemplateBtn').addEventListener('click', () => { 
+          if (currentTemplateName && customTemplates[currentTemplateName]) {
+              const domain = customTemplates[currentTemplateName].domain || 'depth';
+              const st = getState(domain);
+              if (!st) { showNotice('El dominio de esta plantilla no está activo.'); return; }
+              if (!confirm('¿Sobrescribir la plantilla "' + currentTemplateName + '" con la vista actual?')) return;
+              doSaveTemplate(currentTemplateName, st, domain);
+              showNotice("Plantilla actualizada: " + currentTemplateName);
+          } else {
+              el('lasSaveAsTemplateBtn').click();
+          }
+      });
+      
+      if(el('lasDeleteTemplateBtn')) el('lasDeleteTemplateBtn').addEventListener('click', () => {
+          const val = templateSelect.value;
+          if (!val.startsWith('custom_')) { showNotice("Selecciona una plantilla personalizada para eliminarla."); return; }
+          const name = val.replace('custom_', '');
+          if (confirm(`¿Eliminar la plantilla "${name}"?`)) {
+              delete customTemplates[name]; saveCustomTemplates();
+              currentTemplateName = null; renderTemplateOptions(); templateSelect.value = '';
+          }
+      });
+
+      if(templateSelect) templateSelect.addEventListener('change', e => {
+        const val = e.target.value;
+        if(val === '') return;
+
+        if (val.startsWith('custom_')) { 
+            currentTemplateName = val.replace('custom_', '');
+            const tpl = sanitizeTemplate(customTemplates[currentTemplateName]);
+            if (!tpl) { showNotice('Esa plantilla no es válida.'); templateSelect.value = ''; return; }
+            const d = tpl.domain || 'depth';
+            const st = getState(d);
+            if(st && tpl) {
+                st.tracks = JSON.parse(JSON.stringify(tpl.tracks || [])); 
+                st.trackWidths = JSON.parse(JSON.stringify(tpl.trackWidths || [])); 
+                st.trackNames = JSON.parse(JSON.stringify(tpl.trackNames || Array(st.tracks.length).fill(''))); 
+                st.colors = Object.assign(st.colors, tpl.colors || {}); 
+                st.curveScales = Object.assign(st.curveScales, tpl.curveScales || {}); 
+                st.curveStyles = Object.assign(st.curveStyles || {}, tpl.curveStyles || {}); 
+                st.monitorCurves = JSON.parse(JSON.stringify(tpl.monitorCurves || []));
+                renderTracks(d);
+                renderCurveList(); 
+                renderBoxCards();
+            } else {
+                showNotice("No hay datos cargados en el dominio de " + (d==='depth'?'Profundidad':'Tiempo') + " para aplicar esta plantilla.");
+                templateSelect.value = '';
+            }
+        } 
+        else { 
+            currentTemplateName = null;
+            let rest; 
+            if (val === 'drilling') rest = [ ['TORQ', 'RPM'], ['ROP'], ['WOB'], [] ]; 
+            else if (val === 'pressures') rest = [ ['SPP'], ['GPM'], [], [] ]; 
+            
+            ['depth', 'time'].forEach(d => {
+                const st = getState(d);
+                if(st && rest) {
+                    st.tracks = JSON.parse(JSON.stringify(rest)); 
+                    st.trackWidths = Array(st.tracks.length).fill(240); 
+                    st.trackNames = Array(st.tracks.length).fill('');
+                    renderTracks(d);
+                }
+            });
+            renderCurveList(); 
+            renderBoxCards();
+        }
+      });
+
+      // MODAL DE CONFIGURACIÓN DE PISTAS Y MONITOR
+      function openTrackConfig(ti, domain) {
+         const state = getState(domain); if(!state) return;
+         targetConfigDomain = domain;
+         const mnems = state.tracks[ti]; const modal = el('lasConfigModal'); const body = el('lasModalBody'); const trackName = state.trackNames[ti] || '';
+         let html = `<div class="pxv-j-1"><label class="pxv-j-2">Identificador del Carril:</label><input class="pxv-j-3" type="text" id="lasConfigTrackName" value="${escapeHTML(trackName)}" placeholder="Ej: Parámetros Superficiales"></div><div class="pxv-j-4">Curvas en este carril</div><div class="pxv-j-5"><table class="las-config-table"><thead><tr><th>Mnem.</th><th>Ver</th><th>Color</th><th>Línea</th><th>Grosor</th><th>Escala</th><th>Min</th><th>Max</th><th>Unidad</th><th>A (Factor)</th><th>B (Desfase)</th></tr></thead><tbody>`;
+         if(mnems.length === 0) { html += `<tr><td class="pxv-j-6" colspan="11">No hay curvas.</td></tr>`; }
+         mnems.forEach(m => {
+            const c = curveByMnem(m, state); if(!c) return;
+            const s = state.curveStyles[m] || { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: c.min, customMax: c.max, customUnit: c.unit, multiplier: 1, offset: 0 };
+            const color = state.colors[m]; const scale = state.curveScales[m];
+            let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+            html += `<tr data-mnem="${escapeHTML(m)}"><td class="pxv-j-7">${escapeHTML(m)}</td><td class="pxv-j-8"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''}></td><td><input type="color" class="las-native-color cfg-color pxv-j-9" value="${validColor(color)}"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Punteada</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><input type="number" class="cfg-factor pxv-j-10" value="${s.multiplier || 1}" step="any"></td><td><input type="number" class="cfg-offset pxv-j-10" value="${s.offset || 0}" step="any"></td></tr>`;
+         });
+         html += `</tbody></table></div>`; body.innerHTML = html; openModal('lasConfigModal'); el('lasModalSaveBtn').onclick = () => saveTrackConfig(ti, targetConfigDomain);
+      }
+      function saveTrackConfig(ti, domain) {
+         const state = getState(domain); if(!state) return;
+         state.trackNames[ti] = el('lasConfigTrackName').value.trim();
+         el('lasModalBody').querySelectorAll('tr[data-mnem]').forEach(tr => {
+            const m = tr.dataset.mnem; if(!state.curveStyles[m]) state.curveStyles[m] = {}; const s = state.curveStyles[m];
+            state.colors[m] = tr.querySelector('.cfg-color').value; state.curveScales[m] = tr.querySelector('.cfg-scale').value;
+            s.visible = tr.querySelector('.cfg-visible').checked; s.lineType = tr.querySelector('.cfg-linetype').value; s.lineWidth = parseFloat(tr.querySelector('.cfg-width').value) || 1.5;
+            let pMin = parseFloat(tr.querySelector('.cfg-min').value), pMax = parseFloat(tr.querySelector('.cfg-max').value); s.customMin = isNaN(pMin) ? undefined : pMin; s.customMax = isNaN(pMax) ? undefined : pMax;
+            s.customUnit = tr.querySelector('.cfg-unit').value.trim(); 
+            let pFact = parseFloat(tr.querySelector('.cfg-factor').value); s.multiplier = isNaN(pFact) ? 1 : pFact;
+            let pOff = parseFloat(tr.querySelector('.cfg-offset').value); s.offset = isNaN(pOff) ? 0 : pOff;
+         });
+         closeModal('lasConfigModal'); renderCurveList(); renderTracks(domain);
+      }
+
+      if(el('lasBoxConfigBtn')) el('lasBoxConfigBtn').addEventListener('click', () => {
+         const body = el('lasMonitorModalBody'); body.innerHTML = '';
+         ['depth', 'time'].forEach(d => {
+             const st = getState(d);
+             if(!st || !st.curves) return;
+             const monitorSelection = st.monitorCurves || [];
+             body.innerHTML += `<div class="pxv-j-11">${d === 'depth' ? 'Variables de Profundidad' : 'Variables de Tiempo'}</div>`;
+             st.curves.forEach(c => {
+                 if(c === st.depth) return;
+                 const isChecked = monitorSelection.includes(c.mnem);
+                 body.innerHTML += `<label class="pxv-j-12"><input type="checkbox" data-domain="${d}" value="${escapeHTML(c.mnem)}" ${isChecked ? 'checked' : ''}> ${escapeHTML(c.mnem)}</label>`;
+             });
+         });
+         openModal('lasMonitorModal');
+      });
+
+      if(el('lasMonitorSaveBtn')) el('lasMonitorSaveBtn').addEventListener('click', () => {
+         if(stateDepth) stateDepth.monitorCurves = [];
+         if(stateTime) stateTime.monitorCurves = [];
+         const checks = el('lasMonitorModalBody').querySelectorAll('input[type="checkbox"]:checked');
+         checks.forEach(cb => {
+             const d = cb.getAttribute('data-domain');
+             const st = getState(d);
+             if(st) st.monitorCurves.push(cb.value);
+         });
+         closeModal('lasMonitorModal');
+         renderBoxCards();
+      });
+
+      // Parsers LAS/Excel: en parse-core.js, ejecutados en Web Worker
+      // (parse-worker.js) con respaldo en hilo principal.
+
+      // --- FUNCIONES DE FUSIÓN E INTERPOLACIÓN ---
+      function getInterpolatedValue(targetX, srcXArr, srcYArr) {
+          const isAsc = srcXArr[srcXArr.length - 1] > srcXArr[0];
+          if (isAsc) { if (targetX < srcXArr[0] || targetX > srcXArr[srcXArr.length - 1]) return NaN; } 
+          else { if (targetX > srcXArr[0] || targetX < srcXArr[srcXArr.length - 1]) return NaN; }
+          let lo = 0, hi = srcXArr.length - 1;
+          while (lo <= hi) {
+              let mid = (lo + hi) >> 1;
+              if (srcXArr[mid] === targetX) return srcYArr[mid];
+              if (isAsc) { if (srcXArr[mid] < targetX) lo = mid + 1; else hi = mid - 1; } 
+              else { if (srcXArr[mid] > targetX) lo = mid + 1; else hi = mid - 1; }
+          }
+          let i1 = lo, i0 = lo - 1;
+          if (i0 < 0 || i1 >= srcXArr.length) return NaN;
+          let x0 = srcXArr[i0], x1 = srcXArr[i1], y0 = srcYArr[i0], y1 = srcYArr[i1];
+          if (isNaN(y0) || isNaN(y1)) return NaN;
+          return y0 + (targetX - x0) * (y1 - y0) / (x1 - x0);
+      }
+
+      function mergeParsedIntoActive(parsed, fileName, targetIdx) {
+          const renamed = [];
+          const targetWell = lasWells[targetIdx];
+          const targetDepth = targetWell.depth.data;
+          const sourceDepth = parsed.depth.data;
+          parsed.curves.forEach(c => {
+              if (c === parsed.depth) return; 
+              let mnem = c.mnem; let counter = 1;
+              while (targetWell.curves.find(tc => tc.mnem === mnem)) {
+                  mnem = `${c.mnem}_${counter}`; counter++;
+              }
+              if (mnem !== c.mnem) renamed.push(c.mnem + ' → ' + mnem);
+              c.mnem = mnem;
+              const mergedData = new Float64Array(targetDepth.length);
+              let cMin = Infinity, cMax = -Infinity;
+              for (let i = 0; i < targetDepth.length; i++) {
+                  const z = targetDepth[i];
+                  const val = getInterpolatedValue(z, sourceDepth, c.data);
+                  mergedData[i] = val;
+                  if (!isNaN(val) && isFinite(val)) {
+                      if (val < cMin) cMin = val;
+                      if (val > cMax) cMax = val;
+                  }
+              }
+              if (!isFinite(cMin)) { cMin = 0; cMax = 1; }
+              const newCurve = { mnem: c.mnem, unit: c.unit, desc: c.desc || c.mnem, min: cMin, max: cMax, data: mergedData, sourceFile: fileName || 'Archivo Secundario' };
+              targetWell.curves.push(newCurve);
+              
+              const colorIdx = targetWell.curves.length % PALETTE.length;
+              targetWell.colors[c.mnem] = PALETTE[colorIdx];
+              targetWell.curveScales[c.mnem] = 'lin';
+              targetWell.curveStyles[c.mnem] = { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: undefined, customMax: undefined, customUnit: c.unit, multiplier: 1, offset: 0 };
+          });
+          renderCurveList();
+          if(targetWell === stateDepth) updateCanvases('depth');
+          if(targetWell === stateTime) updateCanvases('time');
+          return renamed;
+      }
+
+      function applyParsed(parsed, fileName) {
+        const newWell = {
+           curves: parsed.curves, depth: parsed.depth, indexIsTime: !!parsed.indexIsTime,
+           wellInfo: parsed.wellInfo || {}, fileName: fileName, colors: {}, curveScales: {},
+           curveStyles: {}, trackNames: [], markers: [], tracks: [], trackWidths: [], monitorCurves: [],
+           selection: null, rangeTop: null, rangeBottom: null, fullMin: null, fullMax: null,
+           scrollBarEl: null, scrollContentEl: null, isSyncingScroll: false, searchQuery: ''
+        };
+        
+        newWell.curves.forEach((c, i) => { 
+            c.sourceFile = fileName || 'Archivo Principal'; 
+            newWell.colors[c.mnem] = PALETTE[i % PALETTE.length]; 
+            newWell.curveScales[c.mnem] = 'lin'; 
+            newWell.curveStyles[c.mnem] = { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: undefined, customMax: undefined, customUnit: c.unit, multiplier: 1, offset: 0 }; 
+        });
+        
+        let rTop = Infinity, rBot = -Infinity; const dData = newWell.depth.data;
+        for(let i = 0; i < dData.length; i++) { let v = dData[i]; if(!isNaN(v) && isFinite(v)) { if (v < rTop) rTop = v; if (v > rBot) rBot = v; } }
+        if (rTop === Infinity || rBot === -Infinity) { rTop = 0; rBot = 100; } 
+        
+        newWell.fullMin = rTop; 
+        newWell.fullMax = rBot;
+        newWell.rangeBottom = rBot;
+        
+        if (newWell.indexIsTime) {
+            const msIn24h = 24 * 60 * 60 * 1000;
+            newWell.rangeTop = Math.max(rTop, rBot - msIn24h);
+        } else {
+            newWell.rangeTop = Math.max(rTop, rBot - 1000); 
+        }
+
+        const others = newWell.curves.filter(c => c !== newWell.depth);
+        newWell.monitorCurves = others.slice(0, 4).map(c => c.mnem); 
+        
+        const nTracks = Math.min(6, Math.max(1, Math.ceil(others.length / 4)));
+        newWell.tracks = Array.from({ length: nTracks }, () => []); newWell.trackWidths = Array(nTracks).fill(240); newWell.trackNames = Array(nTracks).fill('');
+        others.forEach((c, i) => { const ti = Math.floor(i / 4); if (ti < nTracks && newWell.tracks[ti].length < 10) newWell.tracks[ti].push(c.mnem); else if(newWell.tracks[nTracks - 1].length < 10) newWell.tracks[nTracks - 1].push(c.mnem); });
+        
+        lasWells.push(newWell); switchWell(lasWells.length - 1);
+      }
+
+      // RENDERIZADO DEL EXPLORADOR JERÁRQUICO COMPLETO
+      function renderWellInfo() { 
+          let name = 'PERSEUS';
+          if (stateDepth && stateTime) {
+             let dName = (stateDepth.wellInfo && stateDepth.wellInfo.WELL) || stateDepth.fileName;
+             let tName = (stateTime.wellInfo && stateTime.wellInfo.WELL) || stateTime.fileName;
+             name = (dName === tName) ? dName : (dName + ' / ' + tName);
+          }
+          else if (stateDepth) name = (stateDepth.wellInfo && stateDepth.wellInfo.WELL) || stateDepth.fileName;
+          else if (stateTime) name = (stateTime.wellInfo && stateTime.wellInfo.WELL) || stateTime.fileName;
+          if(centralWellName) centralWellName.textContent = name ? escapeHTML(name) : 'PERSEUS'; 
+      }
+      function updateHeaderColor(mnem, color, domain) { 
+          const wrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+          if(!wrap) return; 
+          wrap.querySelectorAll(`.las-th-name[data-mnem="${escapeHTML(mnem)}"]`).forEach(span => { span.style.color = validColor(color); }); 
+      }
+
+      function renderCurveList() {
+        if(!curveList) return; curveList.innerHTML = '';
+        if (lasWells.length === 0) { curveList.innerHTML = '<div class="pxv-j-13">Aún no hay datos cargados.</div>'; return; }
+        
+        const wellGroups = {};
+        lasWells.forEach((w, idx) => {
+            const wName = (w.wellInfo && w.wellInfo.WELL) || w.fileName || `Pozo ${idx + 1}`;
+            if (!wellGroups[wName]) wellGroups[wName] = { time: [], depth: [] };
+            if (w.indexIsTime) wellGroups[wName].time.push({ well: w, idx });
+            else wellGroups[wName].depth.push({ well: w, idx });
+        });
+
+        for (const [wName, domainGroup] of Object.entries(wellGroups)) {
+            const isActiveWellGroup = (activeDepthIdx >= 0 && ((lasWells[activeDepthIdx].wellInfo && lasWells[activeDepthIdx].wellInfo.WELL) || lasWells[activeDepthIdx].fileName || `Pozo ${activeDepthIdx+1}`) === wName) ||
+                                      (activeTimeIdx >= 0 && ((lasWells[activeTimeIdx].wellInfo && lasWells[activeTimeIdx].wellInfo.WELL) || lasWells[activeTimeIdx].fileName || `Pozo ${activeTimeIdx+1}`) === wName);
+            
+            const isSearching = (stateDepth && stateDepth.searchQuery) || (stateTime && stateTime.searchQuery);
+            if (navState.wells[wName] === undefined) navState.wells[wName] = isActiveWellGroup;
+            const isWellExpanded = isSearching ? true : navState.wells[wName];
+
+            const wellEl = document.createElement('div'); wellEl.className = 'las-tree-well';
+            const wellHeader = document.createElement('div'); wellHeader.tabIndex = 0; wellHeader.setAttribute('role','button');
+            wellHeader.className = 'las-tree-well-header' + (isActiveWellGroup ? ' active' : '');
+            wellHeader.innerHTML = `<span aria-hidden="true">●</span><span class="pxv-j-14" title="${escapeHTML(wName)}">${escapeHTML(wName)}</span><span class="las-file-toggle pxv-j-15">${isWellExpanded ? '▼' : '▶'}</span>`;
+            
+            const wellContent = document.createElement('div');
+            wellContent.style.cssText = `margin-left:8px; padding-left:8px; border-left:2px solid ${isActiveWellGroup ? 'var(--accent)' : 'var(--line)'}; display:${isWellExpanded ? 'block' : 'none'}; padding-top:4px; padding-bottom:4px;`;
+
+            wellHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); wellHeader.click(); } });
+            wellHeader.addEventListener('click', () => {
+                const isCol = wellContent.style.display === 'none';
+                wellContent.style.display = isCol ? 'block' : 'none';
+                navState.wells[wName] = isCol; 
+                wellHeader.querySelector('.las-file-toggle').textContent = isCol ? '▼' : '▶';
+            });
+
+            ['depth', 'time'].forEach(domainType => {
+                const domainArr = domainGroup[domainType];
+                if(domainArr.length === 0) return;
+                const domainKey = wName + '|' + domainType;
+                
+                const isActiveTarget = domainType === 'depth' ? (domainArr.some(d => d.idx === activeDepthIdx)) : (domainArr.some(d => d.idx === activeTimeIdx));
+                if(navState.domains[domainKey] === undefined) navState.domains[domainKey] = isActiveTarget;
+                const isDomainExpanded = isSearching ? true : navState.domains[domainKey];
+
+                const domGroup = document.createElement('div');
+                const domHeader = document.createElement('div'); domHeader.tabIndex = 0; domHeader.setAttribute('role','button');
+                domHeader.className = 'las-tree-domain-header';
+                domHeader.innerHTML = `<span class="pxv-j-16">${domainType === 'time' ? 'Tiempo' : 'Prof.'}</span><span class="pxv-j-17">${domainType === 'time' ? 'Tiempo' : 'Profundidad'}</span><span class="las-file-toggle pxv-j-18">${isDomainExpanded ? '▼' : '▶'}</span>`;
+
+                const domContent = document.createElement('div');
+                domContent.style.cssText = `display:${isDomainExpanded ? 'block' : 'none'};`;
+
+                domHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); domHeader.click(); } });
+            domHeader.addEventListener('click', () => {
+                    const isCol = domContent.style.display === 'none';
+                    domContent.style.display = isCol ? 'block' : 'none';
+                    navState.domains[domainKey] = isCol;
+                    domHeader.querySelector('.las-file-toggle').textContent = isCol ? '▼' : '▶';
+                });
+
+                domainArr.forEach(item => {
+                    const { well, idx } = item;
+                    const isTargetActive = domainType === 'depth' ? idx === activeDepthIdx : idx === activeTimeIdx;
+                    const q = well.searchQuery || '';
+
+                    const fileGroups = {};
+                    well.curves.forEach(c => {
+                        if(c === well.depth) return;
+                        if(q && !c.mnem.toLowerCase().includes(q) && !c.desc.toLowerCase().includes(q)) return;
+                        const src = c.sourceFile || 'Archivo Principal';
+                        if(!fileGroups[src]) fileGroups[src] = [];
+                        fileGroups[src].push(c);
+                    });
+
+                    for (const [src, curves] of Object.entries(fileGroups)) {
+                        const jobKey = domainKey + '|' + src;
+                        if(navState.jobs[jobKey] === undefined) navState.jobs[jobKey] = false;
+                        const isJobExpanded = isSearching ? true : navState.jobs[jobKey];
+
+                        const jobGroup = document.createElement('div');
+                        const jobHeader = document.createElement('div'); jobHeader.tabIndex = 0; jobHeader.setAttribute('role','button');
+                        jobHeader.className = 'las-tree-job-header';
+                        jobHeader.innerHTML = `<span aria-hidden="true">▸</span><span class="pxv-j-14" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span>(${curves.length})</span><span class="las-file-toggle pxv-j-19">${isJobExpanded ? '▼' : '▶'}</span>`;
+
+                        const jobContent = document.createElement('div');
+                        jobContent.style.cssText = `margin-left:14px; padding-left:8px; border-left:1px dashed var(--line); display:${isJobExpanded ? 'block' : 'none'}; margin-top:2px;`;
+
+                        jobHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); jobHeader.click(); } });
+            jobHeader.addEventListener('click', () => {
+                            const isCol = jobContent.style.display === 'none';
+                            jobContent.style.display = isCol ? 'block' : 'none';
+                            navState.jobs[jobKey] = isCol;
+                            jobHeader.querySelector('.las-file-toggle').textContent = isCol ? '▼' : '▶';
+                        });
+
+                        curves.forEach(c => {
+                            const row = document.createElement('div'); row.className = 'las-curve-row'; 
+                            if (isTargetActive) { 
+                                row.draggable = true; row.style.cursor = 'grab'; 
+                            } else { 
+                                row.draggable = false; row.style.cursor = 'pointer'; row.title = 'Clic para activar este pozo y dominio'; row.style.opacity = '0.5'; 
+                            }
+                            
+                            const currentTrack = isTargetActive ? well.tracks.findIndex(t => t.includes(c.mnem)) : -1; 
+                            const scaleType = well.curveScales[c.mnem] || 'lin';
+                            
+                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${isTargetActive ? '⠿' : '·'}</div><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)} <button type="button" class="las-scale-btn" aria-label="Cambiar escala de ${escapeHTML(c.mnem)}">${validScale(scaleType).toUpperCase()}</button><span class="pxv-j-20"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : '—'}</div>${isTargetActive ? '<button type="button" class="las-add-curve-btn" aria-label="' + (currentTrack >= 0 ? 'Quitar ' : 'Añadir ') + escapeHTML(c.mnem) + (currentTrack >= 0 ? ' de su pista' : ' a una pista') + '">' + (currentTrack >= 0 ? 'Quitar' : 'Añadir') + '</button>' : ''}`;
+                            
+                            if (isTargetActive) {
+                                row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: c.mnem, domain: domainType })); row.classList.add('las-dragging'); });
+                                row.addEventListener('dragend', () => row.classList.remove('las-dragging'));
+                                row.querySelector('.las-swatch-input').addEventListener('input', (e) => { well.colors[c.mnem] = e.target.value; updateHeaderColor(c.mnem, e.target.value, domainType); updateCanvases(domainType); });
+                                row.querySelector('.las-scale-btn').addEventListener('click', (e) => { e.stopPropagation(); well.curveScales[c.mnem] = scaleType === 'lin' ? 'log' : 'lin'; renderCurveList(); renderTracks(domainType); });
+                                const addBtn = row.querySelector('.las-add-curve-btn');
+                                if (addBtn) addBtn.addEventListener('click', (e) => {
+                                    e.stopPropagation();
+                                    if (currentTrack >= 0) {
+                                        well.tracks.forEach(t => { const i = t.indexOf(c.mnem); if (i > -1) t.splice(i, 1); });
+                                    } else {
+                                        let ti = well.tracks.findIndex(t => t.length < 10);
+                                        if (ti < 0) {
+                                            if (well.tracks.length >= 8) { showNotice('No hay pista con espacio (máximo 8 pistas, 10 curvas por pista).'); return; }
+                                            well.tracks.push([]); well.trackWidths.push(240); well.trackNames.push('');
+                                            ti = well.tracks.length - 1;
+                                        }
+                                        well.tracks[ti].push(c.mnem);
+                                        showNotice(c.mnem + ' añadida a la pista ' + (ti + 1) + '.');
+                                    }
+                                    renderCurveList(); renderTracks(domainType);
+                                });
+                            } else {
+                                row.addEventListener('click', () => switchWell(idx));
+                            }
+                            jobContent.appendChild(row);
+                        });
+                        jobGroup.appendChild(jobHeader); jobGroup.appendChild(jobContent); domContent.appendChild(jobGroup);
+                    }
+                });
+                domGroup.appendChild(domHeader); domGroup.appendChild(domContent); wellContent.appendChild(domGroup);
+            });
+            wellEl.appendChild(wellHeader); wellEl.appendChild(wellContent); curveList.appendChild(wellEl);
+        }
+        const q = (stateDepth && stateDepth.searchQuery) || (stateTime && stateTime.searchQuery);
+        if (q && !curveList.querySelector('.las-curve-row')) {
+            curveList.innerHTML = '<div class="pxv-j-13">Ninguna curva coincide con «' + escapeHTML(q) + '». Borra el filtro para ver todas.</div>';
+        }
+      }
+
+      // (estado vacío de búsqueda se pinta dentro de renderCurveList)
+      if(curveList) {
+          curveList.addEventListener('dragover', e => { e.preventDefault(); curveList.classList.add('las-drop-hover'); });
+          curveList.addEventListener('dragleave', () => curveList.classList.remove('las-drop-hover'));
+          curveList.addEventListener('drop', e => { 
+             e.preventDefault(); curveList.classList.remove('las-drop-hover'); 
+             const data = e.dataTransfer.getData('text/plain'); if (!data) return; 
+             const { mnem, domain } = JSON.parse(data); 
+             const state = getState(domain);
+             if(!state) return;
+             state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); 
+             renderCurveList(); renderTracks(domain); 
+          });
+      }
+
+      function updateCanvases(domain, syncScroll = true) {
+        requestAnimationFrame(() => {
+          const state = getState(domain);
+          const tWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+          if(!state || !tWrap) return;
+
+          const depthCanvas = tWrap.querySelector('.las-depth-col canvas');
+          if (depthCanvas) drawDepthAxis(depthCanvas, domain, state);
+          if (trackElsGlobal[domain]) {
+              trackElsGlobal[domain].forEach(t => drawTrack(t.canvas, t.mnems, t.ti, domain, state));
+          }
+          
+          if (syncScroll && state.scrollBarEl) {
+              state.isSyncingScroll = true; 
+              const containerH = state.scrollBarEl.clientHeight; 
+              const fullSpan = state.fullMax - state.fullMin; 
+              const currentSpan = state.rangeBottom - state.rangeTop;
+              if (currentSpan > 0 && fullSpan > 0) {
+                  if (isHorizontal) {
+                      const containerW = state.scrollBarEl.clientWidth;
+                      const maxScale = 15000000 / Math.max(1, containerW);
+                      const scale = Math.min(maxScale, Math.max(1, fullSpan / currentSpan)); 
+                      const contentW = containerW * scale; 
+                      state.scrollContentEl.style.width = contentW + 'px';
+                      state.scrollContentEl.style.height = '1px';
+                      const maxScroll = contentW - containerW; 
+                      const maxTop = state.fullMax - currentSpan;
+                      let ratio = 0; if (maxTop > state.fullMin) { ratio = (state.rangeTop - state.fullMin) / (maxTop - state.fullMin); }
+                      state.scrollBarEl.scrollLeft = ratio * maxScroll;
+                  } else {
+                      const containerH = state.scrollBarEl.clientHeight; 
+                      const maxScale = 15000000 / Math.max(1, containerH);
+                      const scale = Math.min(maxScale, Math.max(1, fullSpan / currentSpan)); 
+                      const contentH = containerH * scale; 
+                      state.scrollContentEl.style.height = contentH + 'px';
+                      state.scrollContentEl.style.width = '1px';
+                      const maxScroll = contentH - containerH; 
+                      const maxTop = state.fullMax - currentSpan;
+                      let ratio = 0; if (maxTop > state.fullMin) { ratio = (state.rangeTop - state.fullMin) / (maxTop - state.fullMin); }
+                      state.scrollBarEl.scrollTop = ratio * maxScroll;
+                  }
+              }
+              state.isSyncingScroll = false;
+          }
+        });
+      }
+
+      function renderTracks(domain) {
+        const state = getState(domain);
+        const tracksWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+        const xHair = domain === 'depth' ? el('lasCrosshairDepth') : el('lasCrosshairTime');
+        
+        if(!state || !tracksWrap) return;
+        
+        tracksWrap.innerHTML = ''; trackWraps[domain] = []; trackElsGlobal[domain] = []; 
+
+        let maxCurves = 0; state.tracks.forEach(t => { if(t.length > maxCurves) maxCurves = t.length; });
+        HEADER_H = Math.max(72, 35 + maxCurves * 24); 
+
+        const depthCol = document.createElement('div'); depthCol.className = 'las-depth-col'; 
+        const depthHeader = document.createElement('div');
+        depthHeader.className = 'las-track-header';
+        depthHeader.style.cssText = `border-bottom:2px solid var(--accent);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--text);text-transform:uppercase;z-index:5;`;
+        if(!isHorizontal) depthHeader.style.height = HEADER_H + 'px';
+        depthHeader.textContent = state.indexIsTime ? 'Fecha / Hora' : 'Prof.'; depthCol.appendChild(depthHeader);
+        
+        const wrapRow = document.createElement('div'); wrapRow.className = 'las-depth-canvas-container';
+        const depthCanvasWrap = document.createElement('div'); depthCanvasWrap.className = 'las-depth-canvas-wrap'; 
+        const depthCanvas = document.createElement('canvas'); depthCanvasWrap.appendChild(depthCanvas);
+        
+        const scrollBar = document.createElement('div'); scrollBar.className = 'las-native-scroll las-scrollbar'; 
+        const scrollContent = document.createElement('div'); scrollBar.appendChild(scrollContent);
+        
+        state.scrollBarEl = scrollBar; state.scrollContentEl = scrollContent; state.isSyncingScroll = false;
+        
+        scrollBar.addEventListener('scroll', () => {
+            if (state.isSyncingScroll) return; state.isSyncingScroll = true;
+            let maxScroll, ratio;
+            if (isHorizontal) {
+                maxScroll = scrollContent.clientWidth - scrollBar.clientWidth;
+                ratio = maxScroll > 0 ? scrollBar.scrollLeft / maxScroll : 0;
+            } else {
+                maxScroll = scrollContent.clientHeight - scrollBar.clientHeight;
+                ratio = maxScroll > 0 ? scrollBar.scrollTop / maxScroll : 0;
+            }
+            
+            const currentSpan = state.rangeBottom - state.rangeTop; const maxTop = state.fullMax - currentSpan;
+            state.rangeTop = state.fullMin + ratio * (maxTop - state.fullMin); state.rangeBottom = state.rangeTop + currentSpan;
+            
+            const tInput = domain === 'depth' ? el('lasTopInputDepth') : el('lasTopInputTime');
+            const bInput = domain === 'depth' ? el('lasBottomInputDepth') : el('lasBottomInputTime');
+            if(tInput) tInput.value = indexInputValue(state.rangeTop, state); 
+            if(bInput) bInput.value = indexInputValue(state.rangeBottom, state);
+            updateCanvases(domain, false); state.isSyncingScroll = false;
+        });
+
+        wrapRow.appendChild(depthCanvasWrap); wrapRow.appendChild(scrollBar); depthCol.appendChild(wrapRow); tracksWrap.appendChild(depthCol);
+
+        state.tracks.forEach((mnems, ti) => {
+          const track = document.createElement('div'); track.className = 'las-track'; 
+          if(isHorizontal) { track.style.height = (state.trackWidths[ti] || 240) + 'px'; track.style.width = '100%'; }
+          else { track.style.width = (state.trackWidths[ti] || 240) + 'px'; track.style.height = 'auto'; }
+          
+          const header = document.createElement('div'); const tName = state.trackNames[ti] && state.trackNames[ti].trim() !== '' ? escapeHTML(state.trackNames[ti]) : `PISTA ${ti + 1}`;
+
+          if (mnems.length === 0) {
+            header.className = 'las-track-header empty'; 
+            if(!isHorizontal) header.style.height = `${HEADER_H}px`;
+            header.innerHTML = `
+              <div class="pxv-j-21">
+                <div class="las-track-grip pxv-j-22" draggable="true" data-ti="${ti}">
+                    <span class="pxv-j-23" title="Mover carril">⠿</span>
+                    <span class="pxv-j-24">${tName}</span>
+                </div>
+                <div class="pxv-j-25">
+                    <button class="las-icon-btn las-gear-btn pxv-j-26" title="Configurar pista" aria-label="Configurar pista"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></button>
+                    <button class="las-icon-btn las-close-track-btn pxv-j-27" title="Eliminar Pista">✖</button>
+                </div>
+              </div><div class="pxv-j-28">Vacía</div>`;
+          } else {
+            header.className = 'las-track-header'; 
+            if(!isHorizontal) header.style.height = `${HEADER_H}px`;
+            let html = `
+              <div class="pxv-j-21">
+                <div class="las-track-grip pxv-j-22" draggable="true" data-ti="${ti}">
+                    <span class="pxv-j-23" title="Mover carril">⠿</span>
+                    <span class="pxv-j-24">${tName}</span>
+                </div>
+                <div class="pxv-j-25">
+                    <button class="las-icon-btn las-gear-btn pxv-j-26" title="Configurar pista" aria-label="Configurar pista"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg></button>
+                    <button class="las-icon-btn las-close-track-btn pxv-j-27" title="Eliminar Pista">✖</button>
+                </div>
+              </div>`;
+            html += mnems.map(m => {
+              const c = curveByMnem(m, state); if (!c) return ''; const s = state.curveStyles[m] || {}; if(s.visible === false) return '';
+              let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+              return `<div class="las-th-line" draggable="true" data-mnem="${escapeHTML(m)}"><span class="las-th-scale">${fmt(cMin)}</span><span class="las-th-name pxv-th-name" data-mnem="${escapeHTML(m)}" data-px-color="${validColor(state.colors[m])}">${escapeHTML(m)}<span class="las-th-live-val pxv-j-29" data-mnem="${escapeHTML(m)}"></span></span><span class="las-th-scale">${fmt(cMax)}</span><button class="las-th-remove" data-mnem="${escapeHTML(m)}">×</button></div>`;
+            }).join(''); header.innerHTML = html; applyPxColors(header);
+          }
+          
+          header.querySelector('.las-gear-btn').addEventListener('click', (e) => { e.stopPropagation(); openTrackConfig(ti, domain); });
+          header.querySelector('.las-close-track-btn').addEventListener('click', (e) => { 
+              e.stopPropagation(); 
+              if(confirm(`¿Eliminar ${tName}?`)) {
+                  state.tracks.splice(ti, 1); state.trackWidths.splice(ti, 1); state.trackNames.splice(ti, 1);
+                  renderCurveList(); renderTracks(domain);
+              }
+          });
+          
+          const resizer = document.createElement('div'); resizer.className = 'las-track-resizer'; resizer.title = 'Ajustar tamaño';
+          let isTrackResizing = false, trackStartX = 0, trackStartWidth = 0;
+          resizer.addEventListener('pointerdown', e => { e.preventDefault(); resizer.setPointerCapture(e.pointerId); isTrackResizing = true; trackStartX = isHorizontal ? e.clientY : e.clientX; trackStartWidth = state.trackWidths[ti] || 240; document.body.style.cursor = isHorizontal ? 'row-resize' : 'col-resize'; });
+          resizer.addEventListener('pointermove', e => { 
+              if (!isTrackResizing) return; 
+              if (isHorizontal) {
+                  let heightV = Math.max(120, trackStartWidth + (e.clientY - trackStartX)); state.trackWidths[ti] = heightV; track.style.height = heightV + 'px'; 
+              } else {
+                  let widthV = Math.max(120, trackStartWidth + (e.clientX - trackStartX)); state.trackWidths[ti] = widthV; track.style.width = widthV + 'px'; 
+              }
+              updateCanvases(domain); 
+          });
+          resizer.addEventListener('pointerup', e => { if (isTrackResizing) { isTrackResizing = false; resizer.releasePointerCapture(e.pointerId); document.body.style.cursor = ''; } });
+
+          track.appendChild(header); track.appendChild(resizer);
+          header.querySelectorAll('.las-th-line').forEach(line => { line.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: line.dataset.mnem, domain: domain })); line.classList.add('las-dragging'); }); line.addEventListener('dragend', () => line.classList.remove('las-dragging')); });
+          header.querySelectorAll('.las-th-remove').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); const mnem = btn.dataset.mnem; state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); renderCurveList(); renderTracks(domain); }); });
+
+          const grip = header.querySelector('.las-track-grip');
+          grip.addEventListener('dragstart', e => { e.dataTransfer.setData('text/track-index', ti.toString()); e.dataTransfer.setData('text/track-domain', domain); track.classList.add('las-dragging'); });
+          grip.addEventListener('dragend', () => track.classList.remove('las-dragging'));
+
+          track.addEventListener('dragover', e => { e.preventDefault(); track.classList.add('las-drop-hover'); });
+          track.addEventListener('dragleave', () => track.classList.remove('las-drop-hover'));
+          track.addEventListener('drop', e => {
+            e.preventDefault(); track.classList.remove('las-drop-hover'); 
+            
+            const sourceTiStr = e.dataTransfer.getData('text/track-index');
+            const sourceDomainStr = e.dataTransfer.getData('text/track-domain');
+            
+            if(sourceTiStr !== '') {
+                if(sourceDomainStr !== domain) return;
+                const fromIdx = parseInt(sourceTiStr);
+                const toIdx = ti;
+                if(fromIdx !== toIdx) {
+                    const moveItem = (arr) => { const item = arr.splice(fromIdx, 1)[0]; arr.splice(toIdx, 0, item); };
+                    moveItem(state.tracks); moveItem(state.trackWidths); moveItem(state.trackNames);
+                    renderTracks(domain);
+                }
+                return;
+            }
+
+            const data = e.dataTransfer.getData('text/plain'); if (!data) return;
+            const payload = JSON.parse(data);
+            if (payload.domain !== domain) {
+                showNotice("No puedes mezclar variables de tiempo y profundidad en la misma pista.");
+                return;
+            }
+            const { mnem } = payload; 
+            if (state.tracks[ti].length >= 10 && !state.tracks[ti].includes(mnem)) { showNotice("Máximo 10 curvas por pista."); return; }
+            state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); state.tracks[ti].push(mnem); renderCurveList(); renderTracks(domain);
+          });
+
+          const canvasWrap = document.createElement('div'); canvasWrap.className = 'las-track-canvas-wrap';
+          const canvas = document.createElement('canvas'); canvasWrap.appendChild(canvas); track.appendChild(canvasWrap); tracksWrap.appendChild(track);
+
+          trackElsGlobal[domain].push({ canvas, mnems, ti }); trackWraps[domain].push({ wrap: canvasWrap, ti, mnems });
+        });
+
+        if(xHair) tracksWrap.appendChild(xHair);
+
+        hoverWrapRef[domain] = depthCanvasWrap;
+        updateCanvases(domain); 
+        lastRenderIdx[domain] = state.depth.data.length - 1; updateBoxValues(lastRenderIdx[domain], domain);
+      }
+
+      function renderBoxCards() {
+        if(!boxBody) return; boxBody.innerHTML = ''; boxCardRefs = [];
+        let hasCards = false;
+
+        ['depth', 'time'].forEach(d => {
+            const st = getState(d);
+            if (!st || !st.monitorCurves || !st.monitorCurves.length) return;
+            hasCards = true;
+            st.monitorCurves.forEach(m => {
+              const c = curveByMnem(m, st); if (!c) return; const s = st.curveStyles[m] || {}; 
+              let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+              let unit = s.customUnit || c.unit;
+              const card = document.createElement('div'); card.className = 'las-box-card';
+              card.innerHTML = `<div class="las-gauge-ring" data-px-gcolor="${validColor(st.colors[m])}"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name">${escapeHTML(m)} <span class="pxv-j-30">${d==='depth'?'Profundidad':'Tiempo'}</span></div><div class="las-box-card-desc">${escapeHTML(c.desc)}</div><div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div></div>`;
+              applyPxColors(card); boxBody.appendChild(card); boxCardRefs.push({ mnem: m, domain: d, ringEl: card.querySelector('.las-gauge-ring'), valEl: card.querySelector('.las-gauge-val') });
+            });
+            updateBoxValues(lastRenderIdx[d], d);
+        });
+
+        if (!hasCards) boxBody.innerHTML = '<div class="las-box-empty">Ninguna curva seleccionada.</div>';
+      }
+
+      function updateBoxValues(idx, domain) {
+        const state = getState(domain);
+        if (!state || !state.depth) return; lastRenderIdx[domain] = idx;
+        const liveEl = domain === 'depth' ? el('lasBoxLiveDepth') : el('lasBoxLiveTime');
+        if(liveEl) liveEl.textContent = (domain==='depth'?'Profundidad: ':'Tiempo: ') + fullIndexLabel(state.depth.data[idx], state);
+        
+        boxCardRefs.forEach(ref => {
+          if(ref.domain !== domain) return;
+          const c = curveByMnem(ref.mnem, state); if (!c) return; const s = state.curveStyles[ref.mnem] || {};
+          let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+          let v = isNaN(c.data[idx]) ? NaN : c.data[idx] * (s.multiplier || 1) + (s.offset || 0);
+          const pct = isNaN(v) ? 0 : Math.max(0, Math.min(100, ((v - cMin) / (cMax - cMin || 1)) * 100));
+          if(ref.ringEl) ref.ringEl.style.setProperty('--pct', pct.toFixed(0)); if(ref.valEl) ref.valEl.textContent = fmtValue(v);
+        });
+
+        const tracksWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+        if(!tracksWrap) return;
+        tracksWrap.querySelectorAll('.las-th-live-val').forEach(span => {
+          const m = span.dataset.mnem; const c = curveByMnem(m, state);
+          if (c) { const s = state.curveStyles[m] || {}; let v = isNaN(c.data[idx]) ? NaN : c.data[idx] * (s.multiplier || 1) + (s.offset || 0); let unit = s.customUnit || c.unit; span.textContent = `[ ${fmtValue(v)}${unit ? ' ' + escapeHTML(unit) : ''} ]`; }
+        });
+      }
+
+      function setupCanvas(canvas) {
+        const wrap = canvas.parentElement; const dpr = window.devicePixelRatio || 1; const w = wrap.clientWidth, h = wrap.clientHeight;
+        canvas.width = Math.max(1, w * dpr); canvas.height = Math.max(1, h * dpr);
+        const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); return { ctx, w, h };
+      }
+      function depthToPos(d, size, state) { if(!state || !state.depth) return 0; return ((d - state.rangeTop) / (state.rangeBottom - state.rangeTop || 1)) * size; }
+
+      function drawDepthAxis(canvas, domain, state) {
+        if(!state || !state.depth) return; const { ctx, w, h } = setupCanvas(canvas); ctx.clearRect(0, 0, w, h);
+        
+        if (state.selection && state.selection.start !== state.selection.end) {
+            let p1 = depthToPos(state.selection.start, isHorizontal ? w : h, state), p2 = depthToPos(state.selection.end, isHorizontal ? w : h, state);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+            if(isHorizontal) ctx.fillRect(Math.min(p1, p2), 0, Math.abs(p2 - p1), h);
+            else ctx.fillRect(0, Math.min(p1, p2), w, Math.abs(p2 - p1));
+        }
+
+        ctx.font = '11px ui-monospace, Consolas, monospace'; ctx.fillStyle = themeColor('--text-dim'); ctx.strokeStyle = themeColor('--line'); 
+        const span = state.rangeBottom - state.rangeTop; if (span <= 0) return;
+        const step = niceStep(span / 8); if (!step || isNaN(step) || step <= 0) return;
+
+        let d = Math.ceil(state.rangeTop / step) * step;
+        for (; d <= state.rangeBottom; d += step) {
+          const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath(); 
+          if(isHorizontal) { ctx.moveTo(pos, h - 6); ctx.lineTo(pos, h); ctx.stroke(); ctx.textAlign = 'center'; ctx.fillText(indexTickLabel(d, state), pos, h - 10); }
+          else { ctx.moveTo(w - 6, pos); ctx.lineTo(w, pos); ctx.stroke(); ctx.textAlign = 'right'; ctx.fillText(indexTickLabel(d, state), w - 10, pos + 3); }
+        }
+
+        if(state.markers) {
+            state.markers.forEach(m => {
+              if (m.val >= state.rangeTop && m.val <= state.rangeBottom) { 
+                  const pos = depthToPos(m.val, isHorizontal ? w : h, state); ctx.fillStyle = m.color; 
+                  if(isHorizontal) ctx.fillRect(pos - 1, h - 10, 2, 10);
+                  else ctx.fillRect(w - 10, pos - 1, 10, 2); 
+              }
+            });
+        }
+      }
+
+      function drawTrack(canvas, mnems, ti, domain, state) {
+        if(!state || !state.depth) return; const { ctx, w, h } = setupCanvas(canvas); ctx.clearRect(0, 0, w, h);
+        
+        if (state.selection && state.selection.start !== state.selection.end) {
+            let p1 = depthToPos(state.selection.start, isHorizontal ? w : h, state); let p2 = depthToPos(state.selection.end, isHorizontal ? w : h, state);
+            let minP = Math.min(p1, p2); let sizeP = Math.abs(p2 - p1);
+            ctx.fillStyle = (state.selection.trackIndex === ti || state.selection.trackIndex === -1) ? 'rgba(201, 130, 44, 0.15)' : 'rgba(255, 255, 255, 0.03)';
+            let strokeColor = (state.selection.trackIndex === ti || state.selection.trackIndex === -1) ? 'rgba(201, 130, 44, 0.8)' : 'rgba(255, 255, 255, 0.2)';
+            if(isHorizontal) { ctx.fillRect(minP, 0, sizeP, h); ctx.strokeStyle = strokeColor; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(p1, 0); ctx.lineTo(p1, h); ctx.moveTo(p2, 0); ctx.lineTo(p2, h); ctx.stroke(); }
+            else { ctx.fillRect(0, minP, w, sizeP); ctx.strokeStyle = strokeColor; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, p1); ctx.lineTo(w, p1); ctx.moveTo(0, p2); ctx.lineTo(w, p2); ctx.stroke(); }
+        }
+
+        ctx.strokeStyle = themeColor('--grid-major'); ctx.lineWidth = 1; const span = state.rangeBottom - state.rangeTop; if (span <= 0) return;
+        const step = niceStep(span / 8); if (!step || isNaN(step) || step <= 0) return;
+        let d = Math.ceil(state.rangeTop / step) * step;
+        for (; d <= state.rangeBottom; d += step) { const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath(); if(isHorizontal) { ctx.moveTo(pos, 0); ctx.lineTo(pos, h); } else { ctx.moveTo(0, pos); ctx.lineTo(w, pos); } ctx.stroke(); }
+        ctx.strokeStyle = themeColor('--grid-minor');
+        for (let i = 1; i < 4; i++) { const vPos = ((isHorizontal ? h : w) / 4) * i; ctx.beginPath(); if(isHorizontal){ ctx.moveTo(0, vPos); ctx.lineTo(w, vPos); } else { ctx.moveTo(vPos, 0); ctx.lineTo(vPos, h); } ctx.stroke(); }
+
+        mnems.forEach(m => {
+          const c = curveByMnem(m, state); if (!c) return;
+          const s = state.curveStyles[m] || {}; if(s.visible === false) return;
+          const scale = state.curveScales[m] || 'lin'; const depths = state.depth.data; const vals = c.data;
+          let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+          if (scale === 'log') { if (cMin <= 0) cMin = 0.1; if (cMax <= cMin) cMax = cMin * 10; }
+          const range = (cMax - cMin) || 1;
+          ctx.strokeStyle = state.colors[m] || '#ffffff'; ctx.lineWidth = s.lineWidth || 1.5; ctx.setLineDash(s.lineType === 'dashed' ? [5, 5] : []);
+
+          ctx.beginPath(); let started = false;
+          for (let i = 0; i < depths.length; i++) {
+            const dv = depths[i]; if (dv < state.rangeTop || dv > state.rangeBottom) continue;
+            let rawV = vals[i]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); 
+            if (isNaN(dv) || isNaN(v) || !isFinite(v) || (scale === 'log' && v <= 0)) { started = false; continue; }
+            const dPos = depthToPos(dv, isHorizontal ? w : h, state); let vPos;
+            if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 4) + 2; } 
+            else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 4) + 2; }
+            
+            let x, y; if(isHorizontal) { x = dPos; y = h - vPos; } else { x = vPos; y = dPos; }
+            if (Number.isFinite(x) && Number.isFinite(y)) { if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); } } else { started = false; }
+          }
+          ctx.stroke(); ctx.setLineDash([]); 
+        });
+
+        if(state.markers) {
+            state.markers.forEach(m => {
+              if (m.trackIndex !== undefined && mnems.includes(m.mnem) && m.val >= state.rangeTop && m.val <= state.rangeBottom) {
+                 const s = state.curveStyles[m.mnem] || {}; if (s.visible === false) return;
+                 const dPos = depthToPos(m.val, isHorizontal ? w : h, state); const c = curveByMnem(m.mnem, state);
+                 if (c) {
+                    const idx = findNearestIndex(m.val, state); let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0);
+                    if (!isNaN(v)) {
+                       const scale = state.curveScales[m.mnem] || 'lin';
+                       let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+                       if (scale === 'log') { if(cMin<=0) cMin=0.1; if(cMax<=cMin) cMax=cMin*10; }
+                       const range = (cMax - cMin) || 1; let vPos;
+                       if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 4) + 2; } 
+                       else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 4) + 2; }
+                       
+                       let x, y; if(isHorizontal) { x = dPos; y = h - vPos; } else { x = vPos; y = dPos; }
+                       
+                       ctx.fillStyle = m.color; ctx.beginPath(); ctx.arc(x, y, 5.5, 0, Math.PI * 2); ctx.fill();
+                       ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+
+                       ctx.font = '11px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+                       const unit = s.customUnit || c.unit || '';
+                       const text = `${fmtValue(v)} ${unit}`.trim();
+                       const tW = ctx.measureText(text).width;
+                       
+                       let textX = x + 10; let textY = y;
+                       if (textX + tW + 10 > w) textX = x - tW - 10;
+                       
+                       ctx.fillStyle = 'rgba(15, 15, 15, 0.85)';
+                       ctx.fillRect(textX - 4, textY - 10, tW + 8, 20);
+                       ctx.strokeStyle = m.color; ctx.lineWidth = 1;
+                       ctx.strokeRect(textX - 4, textY - 10, tW + 8, 20);
+                       ctx.fillStyle = '#fff';
+                       ctx.fillText(text, textX, textY);
+                    }
+                 }
+              }
+            });
+        }
+      }
+
+      function generateSelectionStatsHtml(ti, domain, state) {
+          if (!state || !state.depth || state.selection.start == null || state.selection.end == null) return '';
+          let v1 = state.selection.start; let v2 = state.selection.end;
+          if(v1 > v2) { let t=v1; v1=v2; v2=t; }
+          let i1 = findNearestIndex(v1, state); let i2 = findNearestIndex(v2, state);
+          if(i1 > i2) { let t=i1; i1=i2; i2=t; }
+
+          let val1 = state.depth.data[i1]; let val2 = state.depth.data[i2];
+          let deltaIdx = Math.abs(val2 - val1);
+          let idxName = state.indexIsTime ? 'Tiempo' : 'Profundidad';
+          let deltaStr = state.indexIsTime ? formatTimeDelta(deltaIdx) : (deltaIdx.toFixed(2) + ' m');
+
+          let html = `
+          <div class="pxv-j-31" id="lasSelectionTooltipDrag">
+              <b class="pxv-j-32">≡ Área Seleccionada (${idxName})</b>
+              <button type="button" class="pxv-j-33 las-selection-close" aria-label="Cerrar selección">✖</button>
+          </div>
+          <div class="pxv-j-34">
+              <div><span class="pxv-j-35">Inicia:</span><br><b>${fullIndexLabel(val1, state)}</b></div>
+              <div><span class="pxv-j-35">Finaliza:</span><br><b>${fullIndexLabel(val2, state)}</b></div>
+              <div><span class="pxv-j-35">Delta (Δ):</span><br><b class="pxv-j-36">${deltaStr}</b></div>
+          </div>`;
+
+          const mnems = ti >= 0 ? (state.tracks[ti] || []) : [];
+          if(mnems.length > 0) {
+              html += `<table class="sel-table"><tr><th class="th-left">Curva</th><th>Inicia</th><th>Finaliza</th><th>Δ (|I-F|)</th><th>Min</th><th>Max</th><th>Δ (|M-M|)</th><th>AVG</th></tr>`;
+              mnems.forEach(m => {
+                  const c = curveByMnem(m, state); if(!c) return;
+                  const s = state.curveStyles[m] || {}; if(s.visible === false) return;
+
+                  const startV = c.data[i1] * (s.multiplier||1) + (s.offset||0);
+                  const endV = c.data[i2] * (s.multiplier||1) + (s.offset||0);
+                  const deltaIF = Math.abs(startV - endV);
+
+                  let min = Infinity, max = -Infinity, sum = 0, count = 0;
+                  for(let k=i1; k<=i2; k++) {
+                      let val = c.data[k];
+                      if(!isNaN(val)) { val = val * (s.multiplier||1) + (s.offset||0); if(val < min) min = val; if(val > max) max = val; sum += val; count++; }
+                  }
+                  if(count === 0) { min=NaN; max=NaN; }
+                  const avg = count > 0 ? sum/count : NaN;
+                  const deltaMM = Math.abs(max - min);
+                  const unit = s.customUnit || c.unit || '';
+
+                  html += `<tr>
+                      <td class="td-left pxv-td-bold" data-px-color="${validColor(state.colors[m])}">${escapeHTML(m)} <span class="pxv-j-37">${escapeHTML(unit)}</span></td>
+                      <td>${fmtValue(startV)}</td><td>${fmtValue(endV)}</td><td class="pxv-j-38">${fmtValue(deltaIF)}</td>
+                      <td>${fmtValue(min)}</td><td>${fmtValue(max)}</td><td class="pxv-j-39">${fmtValue(deltaMM)}</td>
+                      <td><b>${fmtValue(avg)}</b></td>
+                  </tr>`;
+              });
+              html += `</table>`;
+          } else if (ti === -1) {
+              html += `<div class="pxv-j-40">Selecciona dentro de una pista para ver estadísticas de curvas.</div>`;
+          }
+          return html;
+      }
+
+      // MANEJO DE ARRASTRE DEL TOOLTIP DE SELECCIÓN
+      document.addEventListener('mousedown', e => {
+          const dragHandle = e.target.closest('#lasSelectionTooltipDrag');
+          if(dragHandle) {
+              isDraggingTooltip = true;
+              const rect = selectionTooltipEl.getBoundingClientRect();
+              tOffsetX = e.clientX - rect.left;
+              tOffsetY = e.clientY - rect.top;
+              dragHandle.style.cursor = 'grabbing';
+          }
+      });
+      document.addEventListener('mousemove', e => {
+          if(!isDraggingTooltip) return;
+          let x = e.clientX - tOffsetX;
+          let y = e.clientY - tOffsetY;
+          selectionTooltipEl.style.left = x + 'px';
+          selectionTooltipEl.style.top = y + 'px';
+      });
+      document.addEventListener('mouseup', e => {
+          if(isDraggingTooltip) {
+              isDraggingTooltip = false;
+              const dragHandle = selectionTooltipEl.querySelector('#lasSelectionTooltipDrag');
+              if(dragHandle) dragHandle.style.cursor = 'grab';
+          }
+      });
+
+      // EVENTOS DE INTERACCIÓN EN CANVASES
+      function handleContextMenu(e, domain) {
+         e.preventDefault(); const state = getState(domain); if (!state || !state.depth || !hoverWrapRef[domain]) return;
+         if (e.target.closest('.las-track-header') || e.target.closest('.las-track-resizer')) return;
+
+         let clickedTrack = null, trackCanvasWrap = null;
+         for (const tw of trackWraps[domain]) { const twRect = tw.wrap.getBoundingClientRect(); if (e.clientX >= twRect.left && e.clientX <= twRect.right && e.clientY >= twRect.top && e.clientY <= twRect.bottom) { clickedTrack = tw; trackCanvasWrap = tw.wrap; break; } }
+         if (!clickedTrack || !clickedTrack.mnems.length) return;
+
+         const rect = trackCanvasWrap.getBoundingClientRect(); 
+         const size = isHorizontal ? rect.width : rect.height;
+         const offset = isHorizontal ? e.clientX - rect.left : e.clientY - rect.top;
+         const relPos = Math.max(0, Math.min(size, offset));
+         const span = state.rangeBottom - state.rangeTop; const val = state.rangeTop + (relPos / size) * span;
+         
+         const relValPos = isHorizontal ? e.clientY - rect.top : e.clientX - rect.left; 
+         const idx = findNearestIndex(val, state);
+         let closestMnem = null, minDist = Infinity, valSize = isHorizontal ? rect.height : rect.width;
+
+         clickedTrack.mnems.forEach(mnem => {
+             const c = curveByMnem(mnem, state); if(!c) return; const s = state.curveStyles[mnem] || {}; if(s.visible === false) return;
+             let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); if(isNaN(v)) return;
+
+             const scale = state.curveScales[mnem] || 'lin';
+             let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+             if(scale === 'log') { if(cMin<=0) cMin=0.1; if(cMax<=cMin) cMax=cMin*10; }
+             const range = (cMax - cMin) || 1; let x;
+             if(scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); x = t * (valSize - 4) + 2; } 
+             else { x = ((v - cMin) / range) * (valSize - 4) + 2; }
+             const dist = Math.abs(x - relValPos); if(dist < minDist) { minDist = dist; closestMnem = mnem; }
+         });
+
+         if(closestMnem) {
+             if(!state.markers) state.markers = [];
+             state.markers.push({ val: val, mnem: closestMnem, color: state.colors[closestMnem], trackIndex: clickedTrack.ti }); updateCanvases(domain);
+         }
+      }
+
+      function handlePointerDown(e, domain) {
+         if(e.button !== 0) return; const state = getState(domain);
+         if(e.target.closest('.las-track-header') || e.target.closest('.las-track-resizer') || e.target.closest('#lasSelectionTooltip')) return;
+         if(!state || !state.depth || !hoverWrapRef[domain]) return;
+
+         let targetIndex = -1;
+         for (const tw of trackWraps[domain]) { const twRect = tw.wrap.getBoundingClientRect(); if (e.clientX >= twRect.left && e.clientX <= twRect.right && e.clientY >= twRect.top && e.clientY <= twRect.bottom) { targetIndex = tw.ti; break; } }
+         
+         const rect = hoverWrapRef[domain].getBoundingClientRect();
+         const size = isHorizontal ? rect.width : rect.height;
+         const offset = isHorizontal ? e.clientX - rect.left : e.clientY - rect.top;
+         const relPos = Math.max(0, Math.min(size, offset));
+         const span = state.rangeBottom - state.rangeTop;
+         const val = state.rangeTop + (relPos / size) * span;
+
+         isSelectingArea = true;
+         state.selection = { trackIndex: targetIndex, start: val, end: val, domain: domain };
+         selectionTooltipEl.style.display = 'none';
+      }
+
+      function handlePointerMove(e, domain) {
+         const state = getState(domain);
+         if (!state || !state.depth || !hoverWrapRef[domain] || isDraggingTooltip) return; 
+         
+         const tracksWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
+         const crosshairEl = domain === 'depth' ? el('lasCrosshairDepth') : el('lasCrosshairTime');
+         
+         const twRect = tracksWrap.getBoundingClientRect();
+         if (e.clientY < twRect.top || e.clientY > twRect.bottom || e.clientX < twRect.left || e.clientX > twRect.right) { 
+             crosshairEl.style.display = 'none'; tooltipEl.style.display = 'none'; return; 
+         }
+         
+         const rect = hoverWrapRef[domain].getBoundingClientRect();
+         
+         const size = isHorizontal ? rect.width : rect.height;
+         const offset = isHorizontal ? e.clientX - rect.left : e.clientY - rect.top;
+         const relPos = Math.max(0, Math.min(size, offset)); 
+         const span = state.rangeBottom - state.rangeTop;
+         const val = state.rangeTop + (relPos / size) * span; 
+         const idx = findNearestIndex(val, state); 
+
+         if(isSelectingArea && state.selection && state.selection.domain === domain) {
+            state.selection.end = val;
+            updateCanvases(domain);
+            tooltipEl.style.display = 'none'; 
+            return;
+         }
+
+         updateBoxValues(idx, domain);
+         
+         const mainRect = tracksWrap.getBoundingClientRect();
+         if(isHorizontal) {
+             crosshairEl.style.left = (rect.left - mainRect.left + tracksWrap.scrollLeft + relPos) + 'px'; 
+             crosshairEl.style.top = '0px';
+             crosshairEl.style.width = '1px';
+             crosshairEl.style.height = Math.max(tracksWrap.scrollHeight, tracksWrap.clientHeight) + 'px';
+         } else {
+             crosshairEl.style.top = (rect.top - mainRect.top + tracksWrap.scrollTop + relPos) + 'px'; 
+             crosshairEl.style.left = '0px';
+             crosshairEl.style.height = '1px';
+             crosshairEl.style.width = Math.max(tracksWrap.scrollWidth, tracksWrap.clientWidth) + 'px';
+         }
+         crosshairEl.style.display = 'block'; 
+
+         let hovered = null; for (const tw of trackWraps[domain]) { const twRect = tw.wrap.getBoundingClientRect(); if (e.clientX >= twRect.left && e.clientX <= twRect.right && e.clientY >= twRect.top && e.clientY <= twRect.bottom) { hovered = tw; break; } }
+         if (!hovered || !hovered.mnems.length || state.selection) { tooltipEl.style.display = 'none'; return; }
+
+         let html = `<div class="pxv-j-41">${fullIndexLabel(state.depth.data[idx], state)}</div>`;
+         hovered.mnems.forEach(m => {
+           const c = curveByMnem(m, state); if (!c) return;
+           const s = state.curveStyles[m] || {}; if (s.visible === false) return;
+           let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); let unit = s.customUnit || c.unit;
+           html += `<div class="pxv-j-42"><span class="pxv-j-43"><span class="pxv-dot" data-px-bg="${validColor(state.colors[m])}"></span><span class="pxv-j-44">${escapeHTML(m)}</span></span><span class="pxv-j-45">${fmtValue(v)}${unit ? ' <span class="pxv-j-46">' + escapeHTML(unit) + '</span>' : ''}</span></div>`;
+         });
+         
+         tooltipEl.innerHTML = html; applyPxColors(tooltipEl);
+         tooltipEl.style.display = 'block'; 
+
+         // Calculando la posición con position: fixed para que siga al cursor a 15px de distancia
+         let left = e.clientX + 15; 
+         let top = e.clientY + 15;
+         
+         // Limitar al tamaño de la pantalla
+         if (left + tooltipEl.offsetWidth > window.innerWidth) left = e.clientX - tooltipEl.offsetWidth - 15;
+         if (top + tooltipEl.offsetHeight > window.innerHeight) top = e.clientY - tooltipEl.offsetHeight - 15;
+
+         tooltipEl.style.left = Math.max(4, left) + 'px'; 
+         tooltipEl.style.top = Math.max(4, top) + 'px'; 
+      }
+
+      function handlePointerUp(e, domain) {
+         if(!isSelectingArea) return;
+         isSelectingArea = false; const state = getState(domain);
+         if(!state) return;
+         
+         const span = state.rangeBottom - state.rangeTop;
+         if(state.selection && state.selection.domain === domain && Math.abs(state.selection.end - state.selection.start) > (span * 0.002)) {
+             selectionTooltipEl.innerHTML = generateSelectionStatsHtml(state.selection.trackIndex, domain, state); applyPxColors(selectionTooltipEl);
+             selectionTooltipEl.style.display = 'block';
+
+             let left = e.clientX + 20; 
+             let top = e.clientY - 20;
+             if(left + selectionTooltipEl.offsetWidth > window.innerWidth) left = e.clientX - selectionTooltipEl.offsetWidth - 20;
+             if(top + selectionTooltipEl.offsetHeight > window.innerHeight) top = e.clientY - selectionTooltipEl.offsetHeight - 20;
+             
+             selectionTooltipEl.style.left = Math.max(10, left) + 'px';
+             selectionTooltipEl.style.top = Math.max(10, top) + 'px';
+         } else {
+             state.selection = null;
+         }
+         updateCanvases(domain);
+      }
+
+      function handleMouseLeave(domain) {
+         const crosshairEl = domain === 'depth' ? el('lasCrosshairDepth') : el('lasCrosshairTime');
+         crosshairEl.style.display = 'none'; tooltipEl.style.display = 'none'; 
+         if(isSelectingArea) isSelectingArea = false; 
+         const state = getState(domain);
+         if (state && state.depth) updateBoxValues(state.depth.data.length - 1, domain); 
+      }
+
+      function handleWheel(e, domain) {
+         const state = getState(domain);
+         if (!state || !state.depth || !hoverWrapRef[domain]) return; e.preventDefault(); const span = state.rangeBottom - state.rangeTop;
+         if (e.ctrlKey || e.metaKey) {
+           const rect = hoverWrapRef[domain].getBoundingClientRect(); 
+           const size = isHorizontal ? rect.width : rect.height;
+           const offset = isHorizontal ? e.clientX - rect.left : e.clientY - rect.top;
+           const relPos = Math.max(0, Math.min(size, offset));
+           
+           const val = state.rangeTop + (span > 0 ? (relPos / size) * span : 0);
+           const factor = e.deltaY > 0 ? 1.15 : (1 / 1.15); const fullSpan = state.fullMax - state.fullMin; 
+           
+           const minSpan = state.indexIsTime ? 100 : 0.0001;
+           let newSpan = Math.max(minSpan, Math.min(fullSpan, span * factor));
+           
+           const ratio = span > 0 ? (val - state.rangeTop) / span : 0.5; let newTop = val - ratio * newSpan; let newBottom = newTop + newSpan;
+           if (newTop < state.fullMin) { newTop = state.fullMin; newBottom = newTop + newSpan; }
+           if (newBottom > state.fullMax) { newBottom = state.fullMax; newTop = newBottom - newSpan; }
+           state.rangeTop = newTop; state.rangeBottom = newBottom;
+         } else {
+           const delta = (e.deltaY > 0 ? 1 : -1) * (span * 0.05); let newTop = state.rangeTop + delta; let newBottom = state.rangeBottom + delta;
+           if (newTop < state.fullMin) { newTop = state.fullMin; newBottom = newTop + span; } if (newBottom > state.fullMax) { newBottom = state.fullMax; newTop = newBottom - span; }
+           state.rangeTop = newTop; state.rangeBottom = newBottom;
+         }
+         
+         const tInput = domain === 'depth' ? el('lasTopInputDepth') : el('lasTopInputTime');
+         const bInput = domain === 'depth' ? el('lasBottomInputDepth') : el('lasBottomInputTime');
+         if(tInput) tInput.value = indexInputValue(state.rangeTop, state); 
+         if(bInput) bInput.value = indexInputValue(state.rangeBottom, state);
+         updateCanvases(domain); 
+      }
+
+      el('lasInnerDepth').addEventListener('contextmenu', e => handleContextMenu(e, 'depth'));
+      el('lasInnerDepth').addEventListener('pointerdown', e => handlePointerDown(e, 'depth'));
+      el('lasInnerDepth').addEventListener('pointermove', e => handlePointerMove(e, 'depth'));
+      el('lasInnerDepth').addEventListener('pointerup', e => handlePointerUp(e, 'depth'));
+      el('lasInnerDepth').addEventListener('mouseleave', () => handleMouseLeave('depth'));
+      el('lasInnerDepth').addEventListener('wheel', e => handleWheel(e, 'depth'), { passive: false });
+
+      el('lasInnerTime').addEventListener('contextmenu', e => handleContextMenu(e, 'time'));
+      el('lasInnerTime').addEventListener('pointerdown', e => handlePointerDown(e, 'time'));
+      el('lasInnerTime').addEventListener('pointermove', e => handlePointerMove(e, 'time'));
+      el('lasInnerTime').addEventListener('pointerup', e => handlePointerUp(e, 'time'));
+      el('lasInnerTime').addEventListener('mouseleave', () => handleMouseLeave('time'));
+      el('lasInnerTime').addEventListener('wheel', e => handleWheel(e, 'time'), { passive: false });
+
+
+      // EVENTOS DE BOTONES INFERIORES DE RANGO
+      const applyRange = (domain) => {
+          const state = getState(domain); if(!state || !state.depth) return;
+          const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
+          const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
+          const t = parseIndexInputValue(tInput.value, state), b = parseIndexInputValue(bInput.value, state); 
+          if (!isNaN(t) && !isNaN(b) && t < b) { state.rangeTop = t; state.rangeBottom = b; updateCanvases(domain); updateFooterStatus(); } else { showNotice('Rango inválido: el inicio debe ser menor que el fin.'); }
+      };
+      const resetRange = (domain) => {
+          const state = getState(domain); if(!state || !state.depth) return;
+          state.rangeTop = state.fullMin; state.rangeBottom = state.fullMax; 
+          const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
+          const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
+          tInput.value = indexInputValue(state.rangeTop, state); bInput.value = indexInputValue(state.rangeBottom, state); updateCanvases(domain); updateFooterStatus();
+      };
+      const scrollBottom = (domain) => {
+          const state = getState(domain); if(!state || !state.depth) return;
+          const span = state.rangeBottom - state.rangeTop; state.rangeBottom = state.fullMax; state.rangeTop = Math.max(state.fullMin, state.fullMax - span); 
+          const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
+          const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
+          tInput.value = indexInputValue(state.rangeTop, state); bInput.value = indexInputValue(state.rangeBottom, state); updateCanvases(domain);
+      };
+
+      if(el('lasApplyRangeDepth')) el('lasApplyRangeDepth').addEventListener('click', () => applyRange('depth'));
+      if(el('lasResetRangeDepth')) el('lasResetRangeDepth').addEventListener('click', () => resetRange('depth'));
+      if(el('lasScrollBottomDepth')) el('lasScrollBottomDepth').addEventListener('click', () => scrollBottom('depth'));
+      
+      if(el('lasApplyRangeTime')) el('lasApplyRangeTime').addEventListener('click', () => applyRange('time'));
+      if(el('lasResetRangeTime')) el('lasResetRangeTime').addEventListener('click', () => resetRange('time'));
+      if(el('lasScrollBottomTime')) el('lasScrollBottomTime').addEventListener('click', () => scrollBottom('time'));
+
+      if(el('lasClearMarkers')) el('lasClearMarkers').addEventListener('click', () => { 
+          if(stateDepth) { stateDepth.markers = []; stateDepth.selection = null; updateCanvases('depth'); } 
+          if(stateTime) { stateTime.markers = []; stateTime.selection = null; updateCanvases('time'); } 
+          selectionTooltipEl.style.display = 'none'; 
+      });
+      if(el('lasAddTrack')) el('lasAddTrack').addEventListener('click', () => {
+          let added = 0, full = 0;
+          ['depth', 'time'].forEach(d => {
+              const state = getState(d);
+              if (!state || !state.depth) return;
+              if (state.tracks.length >= 8) { full++; return; }
+              state.tracks.push([]); state.trackWidths.push(240); if (!state.trackNames) state.trackNames = []; state.trackNames.push('');
+              renderTracks(d); added++;
+          });
+          if (!added && !full) showNotice('Carga datos primero para añadir una pista.');
+          else if (full && !added) showNotice('Ya hay 8 pistas, el máximo.');
+          else if (full) showNotice('Pista añadida donde había espacio; un dominio ya tiene 8 pistas.');
+          renderCurveList();
+      });
+
+    })();
+  

@@ -13,6 +13,7 @@ const auth = require('./auth');
 const { ApiError } = require('./services');
 const { authLimiter, generalLimiter } = require('./ratelimit');
 const { nameKey } = require('./services');
+const { version: APP_VERSION } = require('../package.json');
 
 const router = express.Router();
 router.use(generalLimiter);
@@ -51,6 +52,7 @@ router.get('/status', asyncHandler(async (req, res) => {
     setupCache = { at: Date.now(), needed: Number(count.n) === 0 };
   }
   res.json({
+    version: APP_VERSION,
     setupNeeded: setupCache.needed,
     loggedIn: Boolean(req.user),
     user: auth.publicUser(req.user),
@@ -178,5 +180,33 @@ router.post('/admin/users/:id/reset-password', auth.requireAdmin, asyncHandler(a
   await auth.recordAudit('password_reset', req.user, out.user, req.ip, null);
   res.json({ ok: true });
 }));
+
+/* ---------- Errores de cliente (Fase 5) ---------- */
+// Registro en servidor sin datos sensibles: solo mensaje/origen/línea
+// recortados y sin caracteres de control. Exige sesión, límite propio
+// 10/min por usuario+IP y cuerpo pequeño. Se escribe como JSON en el
+// log del servidor (Render), sin servicios externos.
+const clientErrorBuckets = new Map();
+router.post('/client-errors', auth.requireAuth, (req, res) => {
+  const key = req.user.id + ':' + (req.ip || 'sin-ip');
+  const now = Date.now();
+  const list = (clientErrorBuckets.get(key) || []).filter((t) => now - t < 60000);
+  if (list.length >= 10) return res.status(429).json({ error: 'Demasiados reportes de error.' });
+  list.push(now);
+  clientErrorBuckets.set(key, list);
+  if (clientErrorBuckets.size > 1000) clientErrorBuckets.clear();
+  const clean = (v, max) => String(typeof v === 'string' ? v : '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, max);
+  const body = req.body || {};
+  console.error(JSON.stringify({
+    type: 'client_error',
+    at: new Date().toISOString(),
+    user: req.user.username,
+    message: clean(body.message, 300),
+    source: clean(body.source, 200),
+    line: Number.isInteger(body.line) ? body.line : 0,
+    page: clean(body.page, 100),
+  }));
+  return res.status(204).end();
+});
 
 module.exports = router;

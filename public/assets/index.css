@@ -1,0 +1,71 @@
+* { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; min-height: 100%; background: #0a0a0a; color: #e9e9ec;
+    font-family: 'Segoe UI', system-ui, sans-serif; }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 48px 20px 64px; }
+  h1 { color: #c9822c; letter-spacing: .3em; font-size: 30px; margin: 0 0 4px; text-align: center; }
+  .sub { text-align: center; color: #9a9aa2; font-size: 14px; margin: 0 0 28px; }
+  .card { background: #141416; border: 1px solid #2a2a2e; border-radius: 10px; padding: 24px; margin-bottom: 20px; }
+  .card h2 { margin: 0 0 16px; font-size: 18px; color: #e9e9ec; }
+  label { display: block; font-size: 13px; color: #b9b9c0; margin: 12px 0 4px; }
+  input[type=text], input[type=password] { width: 100%; padding: 10px 12px; border-radius: 6px;
+    border: 1px solid #3a3a40; background: #0f0f11; color: #e9e9ec; font-size: 15px; }
+  input:focus { border-color: #c9822c; }
+  :focus-visible { outline: 3px solid #c9822c; outline-offset: 2px; }
+  button, a, input, select { min-height: 40px; }
+  select { width:100%; padding:10px 12px; border-radius:6px; border:1px solid #3a3a40; background:#0f0f11; color:#e9e9ec; font-size:15px; }
+  .table-wrap { overflow-x:auto; }
+  .toolbar { display:flex; gap:10px; flex-wrap:wrap; align-items:end; margin:18px 0 6px; }
+  .toolbar .grow { flex:1; min-width:180px; }
+  .theme-btn { position:absolute; top:18px; right:18px; margin:0; padding:8px 12px; }
+  .logo { display:block; margin:0 auto 8px; width:54px; height:54px; color:#c9822c; }
+  .audit { font-size:13px; }
+  .audit li { margin:6px 0; }
+  button { background: #c9822c; color: #111; border: 0; border-radius: 6px; padding: 11px 18px;
+    font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 18px; }
+  button.secondary { background: transparent; color: #c9822c; border: 1px solid #c9822c; }
+  button.danger { background: transparent; color: #e5484d; border: 1px solid #e5484d; }
+  button:disabled { opacity: .5; cursor: default; }
+  .msg { margin-top: 14px; font-size: 14px; min-height: 20px; }
+  .msg.err { color: #ff8589; }
+  .msg.ok { color: #7dd87d; }
+  .hint { font-size: 13px; color: #9a9aa2; margin-top: 10px; line-height: 1.5; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid #2a2a2e; }
+  th { color: #9a9aa2; font-weight: 600; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #2a2a2e; }
+  .badge.admin { background: #c9822c; color: #111; }
+  .badge.off { background: #3a1518; color: #ff8589; }
+  .mini { font-size: 13px; padding: 5px 10px; margin: 0 4px 0 0; }
+  .hidden { display: none; }
+  .waking { text-align: center; color: #9a9aa2; font-size: 15px; padding: 32px 24px; }
+  .waking .dot { color: #c9822c; font-weight: 700; }
+  .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: flex;
+    align-items: center; justify-content: center; z-index: 1000; padding: 20px; }
+  .modal-overlay.hidden { display: none; }
+  .modal { background: #141416; border: 1px solid #2a2a2e; border-radius: 10px;
+    padding: 24px; width: 420px; max-width: 100%; }
+  .modal h2 { margin: 0 0 8px; font-size: 18px; }
+  .show-pass { display: flex; align-items: center; gap: 8px; font-size: 13px;
+    color: #b9b9c0; margin-top: 10px; cursor: pointer; }
+  html[data-theme="light"] body { background: #eef0f4; color: #171a21; }
+  html[data-theme="light"] .card, html[data-theme="light"] .modal { background: #fff; border-color: #dde1e9; }
+  html[data-theme="light"] .card h2, html[data-theme="light"] .modal h2 { color: #171a21; }
+  html[data-theme="light"] label, html[data-theme="light"] .show-pass { color: #4b5563; }
+  html[data-theme="light"] input[type=text], html[data-theme="light"] input[type=password] {
+    background: #fff; border-color: #c9ced9; color: #171a21; }
+  html[data-theme="light"] th, html[data-theme="light"] td { border-bottom-color: #dde1e9; }
+  html[data-theme="light"] .badge { background: #eef0f4; }
+  html[data-theme="light"] h1 { color:#8a4b0f; }
+  html[data-theme="light"] .sub, html[data-theme="light"] .hint, html[data-theme="light"] .waking { color:#475569; }
+  html[data-theme="light"] .msg.err { color:#b42318; }
+  html[data-theme="light"] .msg.ok { color:#067647; }
+  html[data-theme="light"] th { color:#475569; }
+  html[data-theme="light"] select { background:#fff; border-color:#c9ced9; color:#171a21; }
+  html[data-theme="light"] button.secondary { color:#8a4b0f; border-color:#8a4b0f; }
+  @media (max-width:640px){ .wrap{padding:28px 14px 48px} .card{padding:18px} button{width:100%} .mini{width:auto} .theme-btn{width:auto} }
+
+/* Clases generadas desde atributos style= (Fase 5, CSP sin unsafe-inline).
+   Propiedades que el JS cambia por CSSOM van sin !important. */
+body .pxi-1.pxi-1.pxi-1 { margin-top:28px !important; }
+

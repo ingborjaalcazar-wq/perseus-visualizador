@@ -1,0 +1,16 @@
+~VERSION INFORMATION
+VERS. 2.0 : CWLS LOG ASCII STANDARD
+
+~WELL INFORMATION
+WELL. POZO-PRUEBA : Nombre del pozo
+NULL. -999.25 : Valor nulo
+
+~CURVE INFORMATION
+DEPT.M : Profundidad
+ROP .M/H : Velocidad de perforación
+WOB .KLB : Peso sobre la barrena
+
+~ASCII LOG SECTION
+1000 12.5 8.2
+1001 -999.25 8.4
+1002 11.8 8.1

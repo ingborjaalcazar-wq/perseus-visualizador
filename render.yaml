@@ -10,7 +10,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
-        value: "26.13.1"
+        value: ">=22.0.0 <27"
       - key: DATABASE_URL
         sync: false
       # SETUP_TOKEN NO se declara: solo se crea temporalmente en una

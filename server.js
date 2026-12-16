@@ -14,6 +14,7 @@ const express = require('express');
 const db = require('./src/db');
 const auth = require('./src/auth');
 const routes = require('./src/routes');
+const { version: APP_VERSION } = require('./package.json');
 
 const PORT = Number(process.env.PORT || 3000);
 const app = express();
@@ -21,6 +22,13 @@ const app = express();
 // Detrás de Render (proxy), req.ip es la IP real del visitante: el
 // limitador de intentos fallidos la necesita para bloquear por IP.
 app.set('trust proxy', 1);
+
+// Id por petición para logs estructurados (errores 5xx y de cliente).
+let requestSeq = 0;
+app.use((req, res, next) => {
+  req.id = (++requestSeq).toString(36) + '-' + Date.now().toString(36);
+  next();
+});
 
 // Cabeceras de seguridad (sin dependencias nuevas).
 app.disable('x-powered-by');
@@ -30,12 +38,13 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
-  // SheetJS (xlsx) 0.20.3 se sirve desde el propio servidor
-  // (/vendor/xlsx-0.20.3.full.min.js, solo con sesión): ningún script sale
-  // del origen. Los archivos .las/.xlsx se procesan en el navegador.
+  // Fase 5: CSS/JS en archivos propios y cero handlers/estilos inline,
+  // así el CSP ya no necesita 'unsafe-inline' ni en script ni en style.
+  // SheetJS 0.20.3 se sirve local solo con sesión y solo se descarga al
+  // cargar un Excel. Worker de parseo: worker-src 'self'.
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+    "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
   );
   next();
 });
@@ -119,9 +128,37 @@ app.get('/viewer', (req, res) => {
 // servir una versión vieja tras actualizar la librería.
 app.get('/vendor/xlsx-0.20.3.full.min.js', (req, res) => {
   if (!req.user) return res.redirect('/');
-  res.setHeader('Cache-Control', 'private, max-age=86400, immutable');
+  // Nombre versionado: caché privada larga e inmutable (1 año).
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
   res.type('application/javascript');
   res.sendFile(path.join(__dirname, 'public', 'vendor', 'xlsx-0.20.3.full.min.js'));
+});
+
+// CSS/JS propios (Fase 5). Lista blanca cerrada: nada más de public/ se
+// sirve. Los del acceso van sin sesión; los del visor (incluido el
+// worker y el núcleo de parseo) exigen sesión como /viewer. URL con
+// ?v=<versión>: caché inmutable de 1 año; sin versión, revalidar.
+const ASSETS = {
+  'theme.js': { auth: false, type: 'application/javascript' },
+  'index.css': { auth: false, type: 'text/css' },
+  'index.js': { auth: false, type: 'application/javascript' },
+  'client-errors.js': { auth: false, type: 'application/javascript' },
+  'viewer.css': { auth: true, type: 'text/css' },
+  'viewer.js': { auth: true, type: 'application/javascript' },
+  'parse-core.js': { auth: true, type: 'application/javascript' },
+  'parse-worker.js': { auth: true, type: 'application/javascript' },
+};
+app.get('/assets/:file', (req, res) => {
+  const asset = ASSETS[req.params.file];
+  if (!asset) return res.redirect('/');
+  if (asset.auth && !req.user) return res.redirect('/');
+  if (asset.auth && req.user.must_change_password) return res.redirect('/?cambiar=1');
+  const scope = asset.auth ? 'private' : 'public';
+  res.setHeader('Cache-Control', req.query.v === APP_VERSION
+    ? `${scope}, max-age=31536000, immutable`
+    : `${scope}, max-age=0, must-revalidate`);
+  res.type(asset.type);
+  res.sendFile(path.join(__dirname, 'public', 'assets', req.params.file));
 });
 
 // Archivo de ejemplo LAS, solo con sesión (se genera aquí, sin datos reales).
@@ -158,7 +195,11 @@ app.use((err, req, res, next) => {
   if (err && err.status) {
     return res.status(err.status).json({ error: err.message });
   }
-  console.error('[api]', err && err.stack ? err.stack : err);
+  console.error(JSON.stringify({
+    type: 'server_error', at: new Date().toISOString(), reqId: req.id || null,
+    method: req.method, path: req.path,
+    message: String((err && err.message) || err).slice(0, 300),
+  }));
   res.status(500).json({ error: 'Error interno del servidor.' });
 });
 
@@ -180,8 +221,9 @@ async function main() {
   db.init();
   await db.migrate();
   app.listen(PORT, () => {
-    console.log(`Perseus en http://localhost:${PORT}`);
+    console.log(`Perseus v${APP_VERSION} en http://localhost:${PORT}`);
     console.log(`Base de datos: ${db.USE_PG ? 'PostgreSQL (DATABASE_URL)' : 'SQLite local'}`);
+    if (db.USE_PG) console.log(`TLS a PostgreSQL: ${db.tlsVerified ? 'identidad verificada con CA' : 'cifrado SIN verificar identidad (falta DATABASE_CA_CERT)'}`);
   });
   await cleanSessions();
   setInterval(cleanSessions, 30 * 60 * 1000);

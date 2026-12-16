@@ -29,22 +29,52 @@ function pgSql(sql) {
   return sql.replace(/\?/g, () => `$${++i}`);
 }
 
+/**
+ * Configuración TLS hacia PostgreSQL (Fase 5).
+ * - Con DATABASE_CA_CERT (PEM pegado, p. ej. el CA de Supabase) o
+ *   DATABASE_CA_CERT_FILE (ruta a un .crt): verificación completa,
+ *   rejectUnauthorized: true con ese CA.
+ * - Sin ninguna de las dos: comportamiento anterior (cifrado sin
+ *   verificar identidad), para no romper producción hasta que el dueño
+ *   pegue el CA en Render. Ver README «TLS verificado a Supabase».
+ * Una variable presente pero inválida detiene el arranque con mensaje
+ * claro: fallar cerrado, nunca degradar en silencio a sin verificar.
+ */
+function sslConfig(env) {
+  const e = env || process.env;
+  let ca = null;
+  let source = null;
+  if (e.DATABASE_CA_CERT && String(e.DATABASE_CA_CERT).trim()) {
+    ca = String(e.DATABASE_CA_CERT).replace(/\\n/g, '\n').trim();
+    source = 'DATABASE_CA_CERT';
+  } else if (e.DATABASE_CA_CERT_FILE && String(e.DATABASE_CA_CERT_FILE).trim()) {
+    source = 'DATABASE_CA_CERT_FILE';
+    try {
+      ca = fs.readFileSync(String(e.DATABASE_CA_CERT_FILE).trim(), 'utf8').trim();
+    } catch (err) {
+      throw new Error(`DATABASE_CA_CERT_FILE no se pudo leer (${err.code || err.message}). Revisa la ruta del certificado CA.`);
+    }
+  }
+  if (!ca) return { ssl: { rejectUnauthorized: false }, verified: false, source: null };
+  if (!ca.includes('-----BEGIN CERTIFICATE-----') || !ca.includes('-----END CERTIFICATE-----')) {
+    throw new Error(`${source} no contiene un certificado PEM válido (falta BEGIN/END CERTIFICATE). Pega el contenido completo del .crt de Supabase.`);
+  }
+  return { ssl: { ca, rejectUnauthorized: true }, verified: true, source };
+}
+
+let tlsVerified = false;
+
 function init() {
   if (USE_PG) {
     const { Pool } = require('pg');
+    const tls = sslConfig();
+    tlsVerified = tls.verified;
     pool = new Pool({
       connectionString: process.env.DATABASE_URL,
-      // TLS siempre en PostgreSQL: usuario, contraseña y datos nunca viajan
-      // en texto plano entre el servidor y la base.
-      // rejectUnauthorized: false porque el pooler de Supabase (Supavisor)
-      // presenta una cadena de certificados autofirmada que Node no valida:
-      // con verificación estricta la conexión se rechaza con
-      // SELF_SIGNED_CERT_IN_CHAIN y el servidor no arranca. Mismo enfoque
-      // que el sistema de apuestas. Riesgo residual: un atacante en el
-      // trayecto Render<->Supabase podría presentar un certificado falso
-      // (MITM) sin que el cliente lo detecte; la conexión sigue cifrada,
-      // pero la identidad del servidor no se verifica.
-      ssl: { rejectUnauthorized: false },
+      // TLS siempre en PostgreSQL: usuario, contraseña y datos nunca
+      // viajan en texto plano. Identidad verificada solo si hay CA
+      // configurado (ver sslConfig arriba).
+      ssl: tls.ssl,
       max: 5,
       connectionTimeoutMillis: 5000,
       query_timeout: 10000,
@@ -264,6 +294,8 @@ async function close() {
 
 module.exports = {
   USE_PG,
+  sslConfig,
+  get tlsVerified() { return tlsVerified; },
   init,
   migrate,
   all,

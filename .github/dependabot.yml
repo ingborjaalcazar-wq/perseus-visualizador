@@ -1,0 +1,9 @@
+# Dependabot (Fase 5): avisa de actualizaciones de dependencias npm.
+# No es un workflow: no ejecuta código, solo abre PRs de actualización.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

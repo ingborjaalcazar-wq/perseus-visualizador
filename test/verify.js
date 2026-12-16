@@ -127,6 +127,11 @@ async function main() {
       && String(r.headers['permissions-policy'] || '').includes('camera=()')
       && String(r.headers['content-security-policy'] || '').includes("script-src 'self'")
       && !String(r.headers['content-security-policy'] || '').includes('cdnjs'));
+    check('CSP Fase 5 sin unsafe-inline (script y style)',
+      !String(r.headers['content-security-policy'] || '').includes('unsafe-inline')
+      && String(r.headers['content-security-policy'] || '').includes("style-src 'self'")
+      && String(r.headers['content-security-policy'] || '').includes("worker-src 'self'"));
+    check('/api/status expone versión', typeof r.json.version === 'string' && r.json.version.length > 0);
     r = await req(BASE, 'GET', '/api/status', null, 'perseus_session=%E0%A4%A');
     check('cookie malformada no tumba el servidor', r.status === 200);
 
@@ -140,6 +145,21 @@ async function main() {
       r.raw.includes('Despertando el servidor') && r.raw.includes('id="reset-overlay"') && !r.raw.includes('prompt('));
     r = await req(BASE, 'GET', '/vendor/xlsx-0.20.3.full.min.js');
     check('SheetJS local sin sesión -> 302 a /', r.status === 302 && r.headers.location === '/');
+    const pkgVersion = require('../package.json').version;
+    r = await req(BASE, 'GET', '/assets/index.css?v=' + pkgVersion);
+    check('CSS del acceso sin sesión -> 200 inmutable', r.status === 200
+      && String(r.headers['cache-control'] || '').includes('immutable')
+      && String(r.headers['content-type'] || '').includes('css'));
+    r = await req(BASE, 'GET', '/assets/theme.js?v=' + pkgVersion);
+    check('theme.js sin sesión -> 200', r.status === 200 && r.raw.includes('perseus_theme'));
+    r = await req(BASE, 'GET', '/assets/viewer.js?v=' + pkgVersion);
+    check('JS del visor sin sesión -> 302 a /', r.status === 302 && r.headers.location === '/');
+    r = await req(BASE, 'GET', '/assets/parse-worker.js?v=' + pkgVersion);
+    check('worker sin sesión -> 302 a /', r.status === 302);
+    r = await req(BASE, 'GET', '/assets/no-existe.js');
+    check('asset fuera de lista blanca -> 302 a /', r.status === 302);
+    r = await req(BASE, 'POST', '/api/client-errors', { message: 'x' });
+    check('errores de cliente sin sesión -> 401', r.status === 401);
 
     console.log('\n-- Configuración inicial (/setup) --');
     r = await req(BASE, 'POST', '/api/setup', { username: 'admin', displayName: 'Valentín', password: 'admin1234', setupToken: 'token-malo' });
@@ -156,16 +176,24 @@ async function main() {
 
     console.log('\n-- Visor con sesión --');
     r = await req(BASE, 'GET', '/viewer', null, adminCookie);
-    check('GET /viewer con sesión -> 200 con el visor y SheetJS local',
+    check('GET /viewer con sesión -> 200, assets propios y SheetJS perezoso (no en HTML)',
       r.status === 200 && r.raw.includes('Perseus - Análisis de Parámetros Operativos')
-      && r.raw.includes('/vendor/xlsx-0.20.3.full.min.js') && !r.raw.includes('cdnjs'));
+      && r.raw.includes('/assets/viewer.js?v=') && !r.raw.includes('/vendor/xlsx')
+      && !r.raw.includes('cdnjs') && !r.raw.includes('style="'));
     check('GET /viewer -> Cache-Control no-store', String(r.headers['cache-control'] || '').includes('no-store'));
     check('visor trae usuario, cerrar sesión y exportar/importar plantillas',
       r.raw.includes('id="lasLogoutBtn"') && r.raw.includes('id="lasUserName"')
       && r.raw.includes('lasExportTemplateBtn') && r.raw.includes('lasImportTemplateInput'));
     r = await req(BASE, 'GET', '/vendor/xlsx-0.20.3.full.min.js', null, adminCookie);
-    check('SheetJS local con sesión -> 200 JavaScript',
-      r.status === 200 && String(r.headers['content-type'] || '').includes('javascript') && r.raw.length > 500000);
+    check('SheetJS local con sesión -> 200 JavaScript, caché 1 año inmutable',
+      r.status === 200 && String(r.headers['content-type'] || '').includes('javascript') && r.raw.length > 500000
+      && String(r.headers['cache-control'] || '').includes('max-age=31536000'));
+    r = await req(BASE, 'GET', '/assets/viewer.js?v=' + require('../package.json').version, null, adminCookie);
+    check('JS del visor con sesión -> 200 privado inmutable', r.status === 200
+      && String(r.headers['cache-control'] || '').includes('private')
+      && String(r.headers['cache-control'] || '').includes('immutable'));
+    r = await req(BASE, 'POST', '/api/client-errors', { message: 'Error de prueba\ncon salto', source: '/viewer', line: 1, page: '/viewer' }, adminCookie);
+    check('errores de cliente con sesión -> 204', r.status === 204);
     r = await req(BASE, 'GET', '/api/status', null, adminCookie);
     check('GET /api/status con sesión -> loggedIn true, admin',
       r.status === 200 && r.json.loggedIn === true && r.json.user.role === 'admin');
@@ -324,7 +352,8 @@ async function main() {
     check('respaldo cifrado no contiene el texto plano', !enc.includes('"users"'));
     check('respaldo descifra con la frase correcta', backup.decrypt(enc, 'frase-de-prueba-larga') === '{"users":[]}');
     const viewerHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'viewer.html'), 'utf8');
-    const lightPalette = viewerHtml.match(/PALETTE_LIGHT = \[([^\]]+)\]/)[1].match(/#[0-9a-f]{6}/gi);
+    const viewerJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'assets', 'viewer.js'), 'utf8');
+    const lightPalette = viewerJs.match(/PALETTE_LIGHT = \[([^\]]+)\]/)[1].match(/#[0-9a-f]{6}/gi);
     const lum = (hex) => {
       const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
         .map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
@@ -333,8 +362,8 @@ async function main() {
     check('paleta clara contraste >= 4.5:1 sobre blanco',
       lightPalette.length === 10 && lightPalette.every((hex) => 1.05 / (lum(hex) + 0.05) >= 4.5),
       lightPalette.map((hex) => (1.05 / (lum(hex) + 0.05)).toFixed(2)).join(', '));
-    check('visor sin alert() y con ayuda/renovación/resumen',
-      !viewerHtml.includes('alert(') && viewerHtml.includes('lasHelpModal')
+    check('visor sin alert() ni prompt() y con ayuda/renovación/resumen',
+      !viewerJs.includes('alert(') && !viewerJs.includes('prompt(') && viewerHtml.includes('lasHelpModal')
       && viewerHtml.includes('lasRenewModal') && viewerHtml.includes('lasSummaryModal'));
     const renderYaml = fs.readFileSync(path.join(__dirname, '..', 'render.yaml'), 'utf8');
     check('render.yaml no resucita SETUP_TOKEN', !renderYaml.includes('generateValue'));

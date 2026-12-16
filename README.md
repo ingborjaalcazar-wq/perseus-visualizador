@@ -7,14 +7,21 @@ de acceso; el visor no se sirve hasta entrar.
 
 ## Qué es
 
-- `public/viewer.html`: el visor (pantalla de pistas, plantillas y carga de
-  archivos `.las` y `.xlsx`). Todo corre en el navegador del usuario; no
-  hay servidor de datos. SheetJS (xlsx) 0.20.3 se sirve local desde
-  `public/vendor/`, solo con sesión; ningún script sale del origen.
+- `public/viewer.html` + `public/assets/viewer.{css,js}`: el visor
+  (pistas, plantillas y carga de `.las`/`.xlsx`). Todo corre en el
+  navegador; no hay servidor de datos. El parseo va en un **Web Worker**
+  (`public/assets/parse-worker.js` + `parse-core.js`, mismo código que
+  prueban los tests) con progreso y cancelación; SheetJS 0.20.3 se sirve
+  local desde `public/vendor/`, solo con sesión y **solo se descarga al
+  cargar un Excel**. El espacio de trabajo se autoguarda en IndexedDB,
+  separado por usuario, y al volver se ofrece restaurar o descartar.
 - `server.js` + `src/`: servidor Node/Express con autenticación (mismo
-  patrón de seguridad que el sistema de apuestas).
-- `public/index.html`: pantalla de acceso (login, configuración inicial y
-  panel de administración de usuarios).
+  patrón de seguridad que el sistema de apuestas). Sirve los assets por
+  lista blanca: los del acceso sin sesión, los del visor con sesión.
+- `public/index.html` + `public/assets/index.{css,js}`: pantalla de
+  acceso (login, configuración inicial y administración de usuarios).
+- Versión actual: ver `package.json` (visible en el pie del visor y en
+  Mi cuenta; también en `GET /api/status`). Historial en `CHANGELOG.md`.
 
 ## Seguridad
 
@@ -40,9 +47,13 @@ de acceso; el visor no se sirve hasta entrar.
   mismo. Auditoría de accesos y cambios en el panel, con último acceso.
 - Respaldo cifrado de cuentas con `scripts/respaldo-usuarios.js` y runbook
   en `docs/RECUPERACION.md` (Supabase Free no tiene backups automáticos).
-- Cabeceras de seguridad (CSP sin CDN, HSTS, Permissions-Policy,
-  X-Frame-Options, nosniff, `no-store` en páginas con sesión), rechazo de
-  cuerpos Brotli y comprobación de Origin/Referer en mutaciones de la API.
+- Cabeceras de seguridad (CSP **sin `unsafe-inline`** en script ni style
+  y sin CDN, HSTS, Permissions-Policy, X-Frame-Options, nosniff,
+  `no-store` en páginas con sesión), rechazo de cuerpos Brotli y
+  comprobación de Origin/Referer en mutaciones de la API.
+- Errores de cliente y del servidor en el log como JSON estructurado
+  (`POST /api/client-errors`, solo con sesión, con rate limit y sin
+  datos de pozos/archivos). Sin servicios externos de monitoreo.
 
 ## Cómo correrlo en local
 
@@ -55,8 +66,21 @@ npm start          # http://localhost:3000
 Sin `DATABASE_URL` usa SQLite local (`./data/perseus.db`, se crea solo).
 Con `DATABASE_URL` usa PostgreSQL (ver abajo).
 
+### Tests
+
+- `test/viewer.js`: parseo LAS/Excel con fixtures (`test/fixtures/`),
+  LAS grande generado (200 000 filas, progreso), XSS de plantillas,
+  CSV seguro, CSP sin inline, SheetJS perezoso, worker simulado con el
+  mismo código, y `sslConfig` del CA.
+- `test/verify.js`: flujo completo de autenticación/admin contra SQLite
+  temporal, cabeceras, assets y errores de cliente.
+- PostgreSQL: `test/pg-smoke.js` (migración idempotente + auditoría)
+  corre dentro de `npm test` solo si defines
+  `PERSEUS_TEST_DATABASE_URL` apuntando a una base **desechable** de
+  prueba. Sin esa variable se declara omitido.
+
 ```bash
-npm test           # pruebas de punta a punta (SQLite temporal)
+npm test           # visor/fixtures/XSS/CSV/CA + punta a punta (SQLite temporal)
 ```
 
 ## Variables de entorno
@@ -65,9 +89,30 @@ npm test           # pruebas de punta a punta (SQLite temporal)
 | --- | --- | --- |
 | `PORT` | No (def. 3000) | Puerto del servidor. Render lo fija solo. |
 | `NODE_ENV` | No (`production` en Render) | Activa la cookie `Secure`. |
-| `DATABASE_URL` | Sí en producción | Cadena de conexión PostgreSQL (Supabase/Neon). TLS con `rejectUnauthorized: false` (pooler Supabase), igual que el sistema de apuestas. Sin ella, SQLite local. |
+| `DATABASE_URL` | Sí en producción | Cadena de conexión PostgreSQL (Supabase/Neon), siempre con TLS. Sin ella, SQLite local. |
+| `DATABASE_CA_CERT` | Recomendada | PEM completo del CA de Supabase: activa verificación TLS (`rejectUnauthorized: true`). Ver «TLS verificado a Supabase». |
+| `DATABASE_CA_CERT_FILE` | No | Alternativa: ruta a un archivo `.crt` con el CA (p. ej. secret file de Render). |
 | `SETUP_TOKEN` | No (solo recuperación) | Token temporal para crear el primer admin si la base está vacía. Se crea a mano, se usa una vez y se elimina de Render. |
 | `DB_PATH` | No | Ruta del SQLite local (def. `./data/perseus.db`). Solo sin `DATABASE_URL`. |
+
+## TLS verificado a Supabase (paso del dueño, una sola vez)
+
+El código ya soporta verificar la identidad de Supabase; falta pegar el
+certificado en Render (no se puede hacer desde el repo):
+
+1. En Supabase: **Project Settings → Database → SSL Configuration →
+   Download certificate** (descarga `prod-ca-2021.crt`).
+2. En Render: servicio `perseus-visualizador` → **Environment** → añade
+   `DATABASE_CA_CERT` pegando el contenido completo del archivo,
+   incluidas las líneas `-----BEGIN CERTIFICATE-----` y
+   `-----END CERTIFICATE-----`. Guarda (Render redespliega solo).
+3. Verifica en los logs de Render: `TLS a PostgreSQL: identidad
+   verificada con CA` y `GET /api/health` = `{"ok":true}`.
+
+Hasta completar ese paso, la conexión sigue **cifrada pero sin verificar
+identidad** (como antes; el log lo dice en cada arranque). Si el PEM
+está mal pegado, el servidor no arranca y el log explica por qué: corrige
+la variable o elimínala para volver al comportamiento anterior.
 
 ## Primera cuenta de administrador
 
@@ -93,7 +138,8 @@ cuenta debe cambiar al entrar.
 | Ruta | Método | Acceso | Descripción |
 | --- | --- | --- | --- |
 | `/api/health` | GET | Público | `{ ok: true }` probando la base (503 si no responde) |
-| `/api/status` | GET | Público | `{ setupNeeded, loggedIn, user }` |
+| `/api/status` | GET | Público | `{ version, setupNeeded, loggedIn, user, sessionExpiresAt }` |
+| `/api/client-errors` | POST | Sesión | Registra un error de cliente (recortado, rate limit) |
 | `/api/setup` | POST | Token | Primera cuenta (admin) |
 | `/api/auth/login` | POST | Público | Inicio de sesión (cookie de sesión) |
 | `/api/auth/logout` | POST | Público | Cierra la sesión |
@@ -114,11 +160,19 @@ El visor vive en `/viewer` (solo con sesión; sin login redirige a `/`).
 
 - Tipo: **Web Service** (Node), no Static Site: el login necesita servidor.
 - Repositorio: `perseus-visualizador` en GitHub.
-- Build: `npm ci`. Arranque: `npm start`. Health check: `/api/health`.
+- Build: `npm ci && npm test`. Arranque: `npm start`. Health check:
+  `/api/health` (profundo: prueba la base).
 - URL pública: `https://perseus-visualizador.onrender.com`
-- Variables en Render (*Environment*): `DATABASE_URL` (cadena de
-  PostgreSQL, p. ej. Supabase), `NODE_ENV = production`,
-  `NODE_VERSION = 26.13.1`. Sin `SETUP_TOKEN` en operación normal.
+- Variables en Render (*Environment*): `DATABASE_URL`, `NODE_ENV =
+  production` y, cuando el dueño lo pegue, `DATABASE_CA_CERT`. Sin
+  `SETUP_TOKEN` en operación normal.
+- Node en rango compatible `>=22.0.0 <27` (`engines` en `package.json` y
+  `NODE_VERSION` en `render.yaml`): los parches de seguridad entran sin
+  editar el repo. Ojo: si en el dashboard de Render quedó un
+  `NODE_VERSION` exacto de antes, esa variable manda sobre el repo;
+  actualízala al rango o elimínala para que mande `engines`.
+- Dependabot (`.github/dependabot.yml`, semanal, solo npm) abre PRs de
+  actualización; no es un workflow.
 - Render despliega automáticamente al hacer push a `main` y su build corre
   `npm ci && npm test`: si los tests fallan, el despliegue no pasa. (La
   puerta con GitHub Actions quedó pendiente: el token OAuth actual no tiene
