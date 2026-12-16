@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.3.0';
+      const PERSEUS_VERSION = '1.4.0';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -114,6 +114,14 @@
 
       let customTemplates = loadCustomTemplates();
       let currentTemplateName = null;
+      // Fase D: plantillas en servidor (personales/compartidas), recientes
+      // y plantilla habitual. Si el servidor no responde, las locales
+      // siguen funcionando y se avisa.
+      let serverTemplates = { personal: [], shared: [] };
+      let currentTemplateRef = null; // {kind:'personal'|'shared'|'local'|'preset', id, name, domain}
+      let currentUserRole = '';
+      let templatePrefs = { autoApplyTemplate: false, habitualKind: null, habitualId: null, habitualName: null };
+      let serverTemplatesLoaded = false;
 
       // GESTOR DE ESTADO PARA EL ÁRBOL DE NAVEGACIÓN
       let navState = { wells: {}, domains: {}, jobs: {} };
@@ -551,6 +559,54 @@
 
       if(sidebarToggleBtn) sidebarToggleBtn.addEventListener('click', () => sidebar.classList.toggle('collapsed'));
       if(toggleBoxBtn) toggleBoxBtn.addEventListener('click', () => lasBox.classList.toggle('collapsed'));
+      // Menús por tarea (Fase D): un solo menú abierto, cierre con clic
+      // fuera o Esc, aria-expanded correcto. En móvil el panel se coloca
+      // bajo su botón sin salirse de la ventana.
+      function closeMenus() {
+        document.querySelectorAll('.las-menu.open').forEach((m) => m.classList.remove('open'));
+        document.querySelectorAll('.las-menu-btn').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+      }
+      document.querySelectorAll('.las-menu-btn').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const menu = el(btn.dataset.menu);
+          const wasOpen = menu && menu.classList.contains('open');
+          closeMenus();
+          if (menu && !wasOpen) {
+            menu.classList.add('open');
+            btn.setAttribute('aria-expanded', 'true');
+            if (window.innerWidth <= 1020) {
+              const r = btn.getBoundingClientRect();
+              menu.style.top = Math.min(window.innerHeight - 80, r.bottom + 6) + 'px';
+            } else { menu.style.top = ''; }
+          }
+        });
+      });
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('.las-menu-wrap')) closeMenus();
+        else if (e.target.closest('.las-menu-item')) closeMenus();
+      });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
+      // Modo presentación: vista limpia para sala, Esc o botón para salir.
+      function updatePresentationBar() {
+        const st = stateDepth || stateTime;
+        const title = el('lasPresentationTitle');
+        const range = el('lasPresentationRange');
+        if (title) title.textContent = centralWellName ? centralWellName.textContent : 'Perseus';
+        if (range) range.textContent = st
+          ? (st.indexIsTime ? 'Tiempo: ' : 'Profundidad: ') + fullIndexLabel(st.rangeTop, st) + ' a ' + fullIndexLabel(st.rangeBottom, st)
+          : 'Sin datos cargados';
+      }
+      function setPresentation(on) {
+        document.body.classList.toggle('presentation', Boolean(on));
+        if (on) updatePresentationBar();
+        window.dispatchEvent(new Event('resize'));
+      }
+      if (el('lasPresentationBtn')) el('lasPresentationBtn').addEventListener('click', () => setPresentation(true));
+      if (el('lasPresentationExit')) el('lasPresentationExit').addEventListener('click', () => setPresentation(false));
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && document.body.classList.contains('presentation')) setPresentation(false);
+      });
       
       const resizeObserver = new ResizeObserver(() => { 
           if(stateDepth) updateCanvases('depth');
@@ -670,6 +726,7 @@
         };
         if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
         let fallbackNoted = false;
+        let loadedAny = false;
         try {
           for (let currentIndex = 0; currentIndex < files.length; currentIndex++) {
             if (cancelState.cancelled) {
@@ -722,6 +779,8 @@
                 throw new Error('el archivo no trae filas de datos. Revisa el formato en Ayuda.');
               }
               summary.push.apply(summary, U.qualityReport(parsed, f.name).lines);
+              loadedAny = true;
+              recordRecentFile(f.name, parsed);
               const mergeCheckbox = el('lasMergeCheckbox');
               const targetIdx = parsed.indexIsTime ? activeTimeIdx : activeDepthIdx;
               if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0) {
@@ -762,6 +821,7 @@
           if (summary.length) showLoadSummary(summary);
           updateFooterStatus();
           scheduleWorkspaceSave();
+          if (loadedAny) applyHabitualTemplateIfEnabled();
         }
       }
       if (fileInput) fileInput.addEventListener('change', e => handleFiles(e.target.files));
@@ -1199,39 +1259,127 @@
         inner.addEventListener('pointercancel', endPointer);
       });
 
-      // EXPORTAR E IMPORTAR PLANTILLAS
+      // PLANTILLAS: servidor (personales/equipo) + locales (Fase D)
+      function templateValue(ref) {
+        if (!ref) return '';
+        if (ref.kind === 'shared') return 'shared_' + ref.id;
+        if (ref.kind === 'personal') return 'server_' + ref.id;
+        if (ref.kind === 'local') return 'custom_' + ref.name;
+        return ref.name || '';
+      }
+      function findServerTemplate(kind, id) {
+        const list = kind === 'shared' ? serverTemplates.shared : serverTemplates.personal;
+        return list.find((t) => t.id === id) || null;
+      }
       function renderTemplateOptions() {
-        if (!templateSelect) return; 
-        Array.from(templateSelect.options).forEach(opt => { if (opt.value.startsWith('custom_')) templateSelect.remove(opt.index); });
-        
-        let depthGroup = el('lasOptgroupDepth');
-        let timeGroup = el('lasOptgroupTime');
-        
-        if(!depthGroup) {
-            depthGroup = document.createElement('optgroup'); depthGroup.id = 'lasOptgroupDepth'; depthGroup.label = 'Personalizadas (Profundidad)';
-            templateSelect.appendChild(depthGroup);
+        if (!templateSelect) return;
+        const keep = templateSelect.value;
+        templateSelect.querySelectorAll('optgroup:not(#lasOptgroupDefault)').forEach((g) => g.remove());
+        const addGroup = (label, items, prefix, mark) => {
+          if (!items.length) return;
+          const group = document.createElement('optgroup'); group.label = label;
+          items.forEach((t) => {
+            const opt = document.createElement('option');
+            opt.value = prefix + (t.id != null ? t.id : t.name);
+            opt.textContent = mark + ' ' + t.name + ' (' + (t.domain === 'time' ? 'Tiempo' : 'Profundidad') + ')';
+            group.appendChild(opt);
+          });
+          templateSelect.appendChild(group);
+        };
+        addGroup('Equipo (compartidas)', serverTemplates.shared, 'shared_', '👥');
+        addGroup('Mis plantillas (servidor)', serverTemplates.personal, 'server_', '☁');
+        const locals = Object.keys(customTemplates).sort().map((name) => ({ name, domain: customTemplates[name].domain }));
+        addGroup('Este navegador (locales)', locals, 'custom_', '★');
+        if (keep && Array.from(templateSelect.options).some((o) => o.value === keep)) templateSelect.value = keep;
+        const src = el('lasTemplateSource');
+        if (src) src.textContent = serverTemplatesLoaded
+          ? serverTemplates.shared.length + ' de equipo · ' + serverTemplates.personal.length + ' tuyas · ' + locals.length + ' locales'
+          : 'Sin conexión con el servidor: solo locales';
+        const sharedOpt = el('lasSaveTemplateSharedOpt');
+        if (sharedOpt) sharedOpt.disabled = currentUserRole !== 'admin';
+        renderHabitualLabel();
+      }
+      function renderHabitualLabel() {
+        const label = el('lasHabitualLabel');
+        const toggle = el('lasAutoTemplateToggle');
+        if (toggle) toggle.checked = Boolean(templatePrefs.autoApplyTemplate);
+        if (!label) return;
+        label.textContent = templatePrefs.habitualName
+          ? 'Habitual: ' + templatePrefs.habitualName + (templatePrefs.autoApplyTemplate ? ' (se aplica al cargar)' : '')
+          : 'Sin plantilla habitual';
+      }
+      async function apiJson(url, options) {
+        const res = await fetch(url, Object.assign({ headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' } }, options || {}));
+        const data = await res.json().catch(() => null);
+        if (!res.ok) throw new Error((data && data.error) || 'El servidor no respondió.');
+        return data;
+      }
+      async function loadServerTemplates() {
+        try {
+          const data = await apiJson('/api/templates');
+          serverTemplates = { personal: data.personal || [], shared: data.shared || [] };
+          serverTemplatesLoaded = true;
+        } catch (_) {
+          serverTemplatesLoaded = false;
         }
-        if(!timeGroup) {
-            timeGroup = document.createElement('optgroup'); timeGroup.id = 'lasOptgroupTime'; timeGroup.label = 'Personalizadas (Tiempo)';
-            templateSelect.appendChild(timeGroup);
+        renderTemplateOptions();
+      }
+      async function loadTemplatePrefs() {
+        try {
+          const data = await apiJson('/api/prefs');
+          if (data.prefs) templatePrefs = data.prefs;
+        } catch (_) { /* preferencias locales por defecto: no aplicar sola */ }
+        renderHabitualLabel();
+      }
+      async function saveTemplatePrefs() {
+        try { await apiJson('/api/prefs', { method: 'PUT', body: JSON.stringify(templatePrefs) }); }
+        catch (_) { showNotice('No se pudo guardar la preferencia de plantilla habitual en el servidor.'); }
+        renderHabitualLabel();
+      }
+      function renderRecents(recents) {
+        const list = el('lasRecentsList');
+        if (!list) return;
+        list.innerHTML = '';
+        if (!recents || !recents.length) {
+          list.innerHTML = '<div class="las-recents-empty">Aún no hay archivos recientes en tu cuenta.</div>';
+          return;
         }
-        
-        depthGroup.innerHTML = ''; timeGroup.innerHTML = '';
-
-        Object.keys(customTemplates).forEach(k => { 
-            const tpl = customTemplates[k];
-            const opt = document.createElement('option'); opt.value = 'custom_' + k; opt.textContent = '🌟 ' + escapeHTML(k); 
-            if(tpl.domain === 'time') timeGroup.appendChild(opt);
-            else depthGroup.appendChild(opt);
+        recents.slice(0, 8).forEach((r) => {
+          const btn = document.createElement('button');
+          btn.type = 'button'; btn.className = 'las-recent-item';
+          btn.title = 'Volver a cargar este archivo';
+          const when = r.last_opened_at ? new Date(r.last_opened_at).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }) : '';
+          btn.innerHTML = '<span>' + escapeHTML(r.well_name || r.file_name) + '</span><small>' +
+            escapeHTML(r.file_name) + ' · ' + (r.domain === 'time' ? 'Tiempo' : 'Profundidad') +
+            (r.curve_count ? ' · ' + r.curve_count + ' curvas' : '') + (when ? ' · ' + escapeHTML(when) : '') + '</small>';
+          btn.addEventListener('click', () => {
+            showNotice('Vuelve a elegir «' + r.file_name + '» para cargarlo; si está en tu autoguardado, restaura el espacio al entrar.');
+            if (fileInput) fileInput.click();
+          });
+          list.appendChild(btn);
         });
+      }
+      async function loadRecents() {
+        try { const data = await apiJson('/api/recents'); renderRecents(data.recents || []); }
+        catch (_) { /* recientes solo en servidor; sin red no se interrumpe */ }
+      }
+      function recordRecentFile(fileName, parsed) {
+        if (!currentUsername) return;
+        const wellName = (parsed.wellInfo && parsed.wellInfo.WELL) || fileName;
+        apiJson('/api/recents', { method: 'POST', body: JSON.stringify({
+          fileName, wellName, domain: parsed.indexIsTime ? 'time' : 'depth',
+          curveCount: (parsed.curves || []).length,
+        }) }).then(loadRecents).catch(() => { /* metadatos: best-effort */ });
       }
       renderTemplateOptions();
 
-      // Exportar plantillas a JSON descargable
+      // Exportar plantillas a JSON descargable (locales + personales)
       if (el('lasExportTemplateBtn')) el('lasExportTemplateBtn').addEventListener('click', () => {
-          const names = Object.keys(customTemplates);
+          const all = Object.assign({}, customTemplates);
+          serverTemplates.personal.forEach((t) => { if (!all[t.name] && t.data) all[t.name] = t.data; });
+          const names = Object.keys(all);
           if (!names.length) { showNotice('No hay plantillas personalizadas para exportar.'); return; }
-          const payload = JSON.stringify({ app: 'perseus', version: 1, templates: sanitizeTemplates(customTemplates) }, null, 2);
+          const payload = JSON.stringify({ app: 'perseus', version: 1, templates: sanitizeTemplates(all) }, null, 2);
           const blob = new Blob([payload], { type: 'application/json' });
           const a = document.createElement('a');
           a.href = URL.createObjectURL(blob);
@@ -1243,7 +1391,7 @@
           showNotice('Plantillas exportadas: ' + names.length + '.');
       });
 
-      // Importar plantillas desde JSON, validando forma y valores
+      // Importar plantillas desde JSON a locales, validando forma y valores
       if (el('lasImportTemplateBtn') && el('lasImportTemplateInput')) {
           el('lasImportTemplateBtn').addEventListener('click', () => el('lasImportTemplateInput').click());
           el('lasImportTemplateInput').addEventListener('change', async (e) => {
@@ -1267,13 +1415,63 @@
                   });
                   if (saveCustomTemplates()) {
                       renderTemplateOptions();
-                      showNotice('Plantillas importadas: ' + added + '.');
+                      showNotice('Plantillas importadas a este navegador: ' + added + '. Usa «Subir locales» para guardarlas en tu cuenta.');
                   }
               } catch (_) {
                   showNotice('No se pudo importar: el archivo no es un JSON de plantillas válido.');
               }
           });
       }
+      if (el('lasUploadLocalTemplatesBtn')) el('lasUploadLocalTemplatesBtn').addEventListener('click', async () => {
+          const names = Object.keys(customTemplates);
+          if (!names.length) { showNotice('No hay plantillas locales para subir.'); return; }
+          if (!confirm('Subir ' + names.length + ' plantilla(s) local(es) a tu cuenta en el servidor? Si ya existe una tuya con el mismo nombre y dominio, se actualiza. Las locales se conservan.')) return;
+          let ok = 0; let fail = 0;
+          for (const name of names) {
+            try {
+              await apiJson('/api/templates', { method: 'POST', body: JSON.stringify({ name, data: customTemplates[name], shared: false }) });
+              ok++;
+            } catch (_) { fail++; }
+          }
+          await loadServerTemplates();
+          showNotice('Plantillas subidas a tu cuenta: ' + ok + (fail ? '; fallaron ' + fail : '') + '.');
+      });
+      if (el('lasCopyTemplateBtn')) el('lasCopyTemplateBtn').addEventListener('click', async () => {
+          const val = templateSelect ? templateSelect.value : '';
+          if (!val.startsWith('shared_')) { showNotice('Selecciona primero una plantilla de equipo para copiarla a personal.'); return; }
+          try {
+            const data = await apiJson('/api/templates/' + val.slice(7) + '/copy', { method: 'POST', body: '{}' });
+            await loadServerTemplates();
+            if (data.template) { templateSelect.value = 'server_' + data.template.id; }
+            showNotice('Plantilla copiada a tus personales: ' + (data.template ? data.template.name : ''));
+          } catch (err) { showNotice(err.message); }
+      });
+      if (el('lasMarkHabitualBtn')) el('lasMarkHabitualBtn').addEventListener('click', async () => {
+          const ref = currentTemplateRef;
+          if (!ref) { showNotice('Selecciona primero una plantilla para marcarla como habitual.'); return; }
+          templatePrefs.habitualKind = ref.kind === 'preset' ? 'preset' : ref.kind;
+          templatePrefs.habitualId = ref.id || null;
+          templatePrefs.habitualName = ref.name;
+          await saveTemplatePrefs();
+          showNotice('Plantilla habitual: ' + ref.name + '. Activa «Aplicar al cargar» si quieres que se aplique sola.');
+      });
+      if (el('lasAutoTemplateToggle')) el('lasAutoTemplateToggle').addEventListener('change', async (e) => {
+          if (e.target.checked && !templatePrefs.habitualName) {
+            e.target.checked = false;
+            showNotice('Primero selecciona una plantilla y pulsa «Marcar habitual».');
+            return;
+          }
+          templatePrefs.autoApplyTemplate = e.target.checked;
+          await saveTemplatePrefs();
+          showNotice(e.target.checked
+            ? 'Al cargar archivos se aplicará tu plantilla habitual «' + templatePrefs.habitualName + '».'
+            : 'Ya no se aplicará ninguna plantilla automáticamente al cargar.');
+      });
+      if (el('lasRecentsBtn')) el('lasRecentsBtn').addEventListener('click', () => {
+          const section = el('lasRecentsSection');
+          if (sidebar) sidebar.classList.remove('collapsed');
+          if (section) section.scrollIntoView({ block: 'nearest' });
+      });
 
       // Usuario actual, aviso/renovación de sesión y cerrar sesión.
       // El descarte se guarda contra la expiración, no contra el texto con
@@ -1571,7 +1769,7 @@
                   if (!res.ok) return;
                   const data = await res.json();
                   if (data.loggedIn && data.user) {
-                      const _prevUser = currentUsername; currentUsername = data.user.username || ''; if (_prevUser !== currentUsername) { loadUserPrefs(); renderCurveList(); updateEventsCount(); }
+                      const _prevUser = currentUsername; currentUsername = data.user.username || ''; currentUserRole = data.user.role || ''; if (_prevUser !== currentUsername) { loadUserPrefs(); renderCurveList(); updateEventsCount(); loadServerTemplates(); loadRecents(); loadTemplatePrefs(); }
                       maybeOfferRestore();
                       el('lasUserName').textContent = data.user.display_name || data.user.username || '';
                       if (data.user.must_change_password) { location.href = '/?cambiar=1'; return; }
@@ -1813,20 +2011,49 @@
         }
       });
 
-      function doSaveTemplate(name, state, domain) {
-         if(!state) return;
-         const clean = sanitizeTemplate({ domain: domain, tracks: state.tracks, trackWidths: state.trackWidths, colors: state.colors, curveScales: state.curveScales, trackNames: state.trackNames, curveStyles: state.curveStyles, monitorCurves: state.monitorCurves, calculatedDefs: state.curves.filter((c) => c.calculated).map((c) => c.calculated) });
-         if (!clean) { showNotice('No se pudo guardar la plantilla.'); return; }
-         customTemplates[String(name).trim().slice(0, 80)] = clean;
-         name = String(name).trim().slice(0, 80);
-         saveCustomTemplates();
-         currentTemplateName = name;
-         renderTemplateOptions(); 
-         templateSelect.value = 'custom_' + name;
+      function buildTemplateData(state, domain) {
+        return sanitizeTemplate({ domain: domain, tracks: state.tracks, trackWidths: state.trackWidths,
+          colors: state.colors, curveScales: state.curveScales, trackNames: state.trackNames,
+          curveStyles: state.curveStyles, monitorCurves: state.monitorCurves,
+          calculatedDefs: state.curves.filter((c) => c.calculated).map((c) => c.calculated) });
+      }
+      async function doSaveTemplate(name, state, domain, dest) {
+        if (!state) return false;
+        const cleanName = String(name).trim().slice(0, 80);
+        const data = buildTemplateData(state, domain);
+        if (!data) { showNotice('No se pudo guardar la plantilla.'); return false; }
+        if (dest === 'local') {
+          customTemplates[cleanName] = data;
+          if (!saveCustomTemplates()) return false;
+          currentTemplateName = cleanName;
+          currentTemplateRef = { kind: 'local', id: null, name: cleanName, domain };
+          renderTemplateOptions();
+          if (templateSelect) templateSelect.value = 'custom_' + cleanName;
+          showNotice('Plantilla guardada en este navegador: ' + cleanName);
+          scheduleWorkspaceSave();
+          return true;
+        }
+        try {
+          const result = await apiJson('/api/templates', { method: 'POST',
+            body: JSON.stringify({ name: cleanName, data, shared: dest === 'shared' }) });
+          await loadServerTemplates();
+          const t = result.template;
+          currentTemplateName = t.name;
+          currentTemplateRef = { kind: dest === 'shared' ? 'shared' : 'personal', id: t.id, name: t.name, domain: t.domain };
+          if (templateSelect) templateSelect.value = templateValue(currentTemplateRef);
+          showNotice(dest === 'shared'
+            ? 'Plantilla de equipo publicada: ' + t.name + ' (visible para todos).'
+            : 'Plantilla guardada en tu cuenta: ' + t.name);
+          scheduleWorkspaceSave();
+          return true;
+        } catch (err) {
+          showNotice(err.message + ' Puedes guardarla en este navegador eligiendo destino local.');
+          return false;
+        }
       }
 
-      // Guardar como plantilla: diálogo propio (sin prompt), accesible
-      // con Esc/foco como los demás modales.
+      // Guardar como plantilla: diálogo propio (sin prompt), con destino
+      // servidor/local/equipo (Fase D).
       if (el('lasSaveAsTemplateBtn')) el('lasSaveAsTemplateBtn').addEventListener('click', () => {
           if (!stateDepth && !stateTime) { showNotice('No hay datos cargados para guardar plantilla.'); return; }
           const wrap = el('lasSaveTemplateDomainWrap');
@@ -1836,12 +2063,13 @@
             r.disabled = (r.value === 'depth' && !stateDepth) || (r.value === 'time' && !stateTime);
             r.checked = r.value === (stateDepth ? 'depth' : 'time');
           });
+          if (el('lasSaveTemplateDest')) el('lasSaveTemplateDest').value = serverTemplatesLoaded ? 'personal' : 'local';
           el('lasSaveTemplateName').value = '';
           el('lasSaveTemplateMsg').textContent = '';
           openModal('lasSaveTemplateModal');
           el('lasSaveTemplateName').focus();
       });
-      if (el('lasSaveTemplateForm')) el('lasSaveTemplateForm').addEventListener('submit', (e) => {
+      if (el('lasSaveTemplateForm')) el('lasSaveTemplateForm').addEventListener('submit', async (e) => {
           e.preventDefault();
           const checked = document.querySelector('input[name="lasSaveDomain"]:checked');
           const domain = checked && checked.value === 'time' ? 'time' : 'depth';
@@ -1851,88 +2079,145 @@
           const cleanName = el('lasSaveTemplateName').value.trim().slice(0, 80);
           if (!cleanName) { msg.textContent = 'Escribe un nombre para la plantilla.'; return; }
           if (['__proto__', 'constructor', 'prototype'].includes(cleanName)) { msg.textContent = 'Ese nombre de plantilla no está permitido.'; return; }
-          if (customTemplates[cleanName] && !confirm('Ya existe una plantilla llamada "' + cleanName + '". ¿Sobrescribirla?')) return;
-          doSaveTemplate(cleanName, st, domain);
-          closeModal('lasSaveTemplateModal');
-          showNotice('Plantilla guardada: ' + cleanName);
-          scheduleWorkspaceSave();
+          const dest = el('lasSaveTemplateDest') ? el('lasSaveTemplateDest').value : 'personal';
+          const exists = dest === 'local'
+            ? Boolean(customTemplates[cleanName])
+            : (dest === 'shared' ? serverTemplates.shared : serverTemplates.personal)
+                .some((t) => t.name.toLowerCase() === cleanName.toLowerCase() && t.domain === domain);
+          if (exists && !confirm('Ya existe una plantilla llamada "' + cleanName + '" en ese destino. ¿Sobrescribirla?')) return;
+          if (await doSaveTemplate(cleanName, st, domain, dest)) closeModal('lasSaveTemplateModal');
       });
-      
-      if(el('lasSaveTemplateBtn')) el('lasSaveTemplateBtn').addEventListener('click', () => { 
-          if (currentTemplateName && customTemplates[currentTemplateName]) {
-              const domain = customTemplates[currentTemplateName].domain || 'depth';
-              const st = getState(domain);
-              if (!st) { showNotice('El dominio de esta plantilla no está activo.'); return; }
-              if (!confirm('¿Sobrescribir la plantilla "' + currentTemplateName + '" con la vista actual?')) return;
-              doSaveTemplate(currentTemplateName, st, domain);
-              showNotice("Plantilla actualizada: " + currentTemplateName);
+
+      // Guardar: actualiza la seleccionada según su origen.
+      if (el('lasSaveTemplateBtn')) el('lasSaveTemplateBtn').addEventListener('click', async () => {
+          const ref = currentTemplateRef;
+          if (!ref || ref.kind === 'preset') { el('lasSaveAsTemplateBtn').click(); return; }
+          const st = getState(ref.domain);
+          if (!st) { showNotice('El dominio de esta plantilla no está activo.'); return; }
+          if (ref.kind === 'shared' && currentUserRole !== 'admin') {
+            showNotice('La plantilla de equipo solo la actualiza el administrador. Cópiala a personal para editar tu versión.');
+            return;
+          }
+          if (!confirm('¿Sobrescribir la plantilla "' + ref.name + '" con la vista actual?')) return;
+          if (ref.kind === 'local') { await doSaveTemplate(ref.name, st, ref.domain, 'local'); return; }
+          const data = buildTemplateData(st, ref.domain);
+          try {
+            await apiJson('/api/templates/' + ref.id, { method: 'PUT', body: JSON.stringify({ name: ref.name, data }) });
+            await loadServerTemplates();
+            if (templateSelect) templateSelect.value = templateValue(ref);
+            showNotice('Plantilla actualizada: ' + ref.name);
+          } catch (err) { showNotice(err.message); }
+      });
+
+      if (el('lasDeleteTemplateBtn')) el('lasDeleteTemplateBtn').addEventListener('click', async () => {
+          const ref = currentTemplateRef;
+          if (!ref || ref.kind === 'preset') { showNotice('Selecciona una plantilla personalizada para eliminarla.'); return; }
+          const label = ref.kind === 'shared' ? 'la plantilla de equipo' : ref.kind === 'personal' ? 'tu plantilla del servidor' : 'la plantilla local';
+          if (!confirm('¿Eliminar ' + label + ' "' + ref.name + '"?' + (ref.kind === 'shared' ? ' Dejará de estar disponible para todo el equipo.' : ''))) return;
+          if (ref.kind === 'local') {
+            delete customTemplates[ref.name];
+            if (!saveCustomTemplates()) return;
           } else {
-              el('lasSaveAsTemplateBtn').click();
+            try { await apiJson('/api/templates/' + ref.id, { method: 'DELETE' }); }
+            catch (err) { showNotice(err.message); return; }
+            await loadServerTemplates();
           }
-      });
-      
-      if(el('lasDeleteTemplateBtn')) el('lasDeleteTemplateBtn').addEventListener('click', () => {
-          const val = templateSelect.value;
-          if (!val.startsWith('custom_')) { showNotice("Selecciona una plantilla personalizada para eliminarla."); return; }
-          const name = val.replace('custom_', '');
-          if (confirm(`¿Eliminar la plantilla "${name}"?`)) {
-              delete customTemplates[name]; saveCustomTemplates();
-              currentTemplateName = null; renderTemplateOptions(); templateSelect.value = '';
-          }
+          currentTemplateName = null; currentTemplateRef = null;
+          renderTemplateOptions();
+          if (templateSelect) templateSelect.value = '';
+          showNotice('Plantilla eliminada: ' + ref.name);
       });
 
-      if(templateSelect) templateSelect.addEventListener('change', e => {
+      function applyTemplateData(rawTpl, ref) {
+        const tpl = sanitizeTemplate(rawTpl);
+        if (!tpl) { showNotice('Esa plantilla no es válida.'); return false; }
+        const d = tpl.domain || 'depth';
+        const st = getState(d);
+        if (!st) {
+          showNotice('No hay datos cargados en el dominio de ' + (d === 'depth' ? 'Profundidad' : 'Tiempo') + ' para aplicar esta plantilla.');
+          if (templateSelect) templateSelect.value = templateValue(currentTemplateRef);
+          return false;
+        }
+        let skippedCalc = 0, skippedCompare = 0;
+        (tpl.calculatedDefs || []).forEach((def) => { try { upsertCalculatedCurve(st, def); } catch (_) { skippedCalc++; } });
+        st.tracks = (tpl.tracks || []).map((t) => (t || []).filter((entry) => {
+          if (!U.isCompareEntry(entry)) return Boolean(U.entryMnem(entry));
+          const ok = Boolean(resolveEntry(entry, st, d));
+          if (!ok) skippedCompare++;
+          return ok;
+        }));
+        if (!st.tracks.length) st.tracks = [[]];
+        st.trackWidths = JSON.parse(JSON.stringify(tpl.trackWidths || []));
+        st.trackNames = JSON.parse(JSON.stringify(tpl.trackNames || Array(st.tracks.length).fill('')));
+        st.colors = Object.assign(st.colors, tpl.colors || {});
+        st.curveScales = Object.assign(st.curveScales, tpl.curveScales || {});
+        st.curveStyles = Object.assign(st.curveStyles || {}, tpl.curveStyles || {});
+        st.monitorCurves = JSON.parse(JSON.stringify(tpl.monitorCurves || []));
+        currentTemplateName = ref.name;
+        currentTemplateRef = Object.assign({}, ref, { domain: d });
+        if (templateSelect) templateSelect.value = templateValue(currentTemplateRef);
+        renderTracks(d);
+        renderCurveList();
+        renderBoxCards();
+        scheduleWorkspaceSave();
+        showNotice('Plantilla aplicada: ' + ref.name +
+          (skippedCalc || skippedCompare ? '. Se omitieron ' + skippedCalc + ' calculadas (faltan variables) y ' + skippedCompare + ' series de comparación (pozo no cargado).' : '.'));
+        return true;
+      }
+      function applyPredefinedTemplate(key) {
+        let rest;
+        if (key === 'drilling') rest = [ ['TORQ', 'RPM'], ['ROP'], ['WOB'], [] ];
+        else if (key === 'pressures') rest = [ ['SPP'], ['GPM'], [], [] ];
+        else return false;
+        currentTemplateName = null;
+        currentTemplateRef = { kind: 'preset', id: null, name: key, domain: stateDepth ? 'depth' : 'time' };
+        ['depth', 'time'].forEach((d) => {
+          const st = getState(d);
+          if (st) {
+            st.tracks = JSON.parse(JSON.stringify(rest));
+            st.trackWidths = Array(st.tracks.length).fill(240);
+            st.trackNames = Array(st.tracks.length).fill('');
+            renderTracks(d);
+          }
+        });
+        renderCurveList();
+        renderBoxCards();
+        scheduleWorkspaceSave();
+        return true;
+      }
+      async function applyHabitualTemplateIfEnabled() {
+        if (!templatePrefs.autoApplyTemplate || !templatePrefs.habitualName) return;
+        const kind = templatePrefs.habitualKind;
+        const name = templatePrefs.habitualName;
+        if (kind === 'preset') { applyPredefinedTemplate(name); return; }
+        if (kind === 'local') {
+          const tpl = customTemplates[name];
+          if (tpl) applyTemplateData(tpl, { kind: 'local', id: null, name, domain: tpl.domain });
+          else showNotice('Tu plantilla habitual local "' + name + '" ya no existe en este navegador; no se aplicó ninguna.');
+          return;
+        }
+        if (kind === 'shared' || kind === 'personal') {
+          if (!serverTemplatesLoaded) await loadServerTemplates();
+          const list = kind === 'shared' ? serverTemplates.shared : serverTemplates.personal;
+          const found = findServerTemplate(kind, templatePrefs.habitualId) || list.find((t) => t.name === name);
+          if (found && found.data) applyTemplateData(found.data, { kind, id: found.id, name: found.name, domain: found.domain });
+          else showNotice('Tu plantilla habitual "' + name + '" no está disponible en el servidor; no se aplicó ninguna.');
+        }
+      }
+      if (templateSelect) templateSelect.addEventListener('change', (e) => {
         const val = e.target.value;
-        if(val === '') return;
-
-        if (val.startsWith('custom_')) { 
-            currentTemplateName = val.replace('custom_', '');
-            const tpl = sanitizeTemplate(customTemplates[currentTemplateName]);
-            if (!tpl) { showNotice('Esa plantilla no es válida.'); templateSelect.value = ''; return; }
-            const d = tpl.domain || 'depth';
-            const st = getState(d);
-            if(st && tpl) {
-                let skippedCalc = 0, skippedCompare = 0;
-                (tpl.calculatedDefs || []).forEach((def) => { try { upsertCalculatedCurve(st, def); } catch (_) { skippedCalc++; } });
-                st.tracks = (tpl.tracks || []).map((t) => (t || []).filter((entry) => {
-                  if (!U.isCompareEntry(entry)) return Boolean(U.entryMnem(entry));
-                  const ok = Boolean(resolveEntry(entry, st, d));
-                  if (!ok) skippedCompare++;
-                  return ok;
-                }));
-                st.trackWidths = JSON.parse(JSON.stringify(tpl.trackWidths || [])); 
-                st.trackNames = JSON.parse(JSON.stringify(tpl.trackNames || Array(st.tracks.length).fill(''))); 
-                st.colors = Object.assign(st.colors, tpl.colors || {}); 
-                st.curveScales = Object.assign(st.curveScales, tpl.curveScales || {}); 
-                st.curveStyles = Object.assign(st.curveStyles || {}, tpl.curveStyles || {}); 
-                st.monitorCurves = JSON.parse(JSON.stringify(tpl.monitorCurves || []));
-                renderTracks(d);
-                renderCurveList(); 
-                renderBoxCards();
-                scheduleWorkspaceSave();
-                if (skippedCalc || skippedCompare) showNotice('Plantilla aplicada. Se omitieron ' + skippedCalc + ' calculadas (faltan variables) y ' + skippedCompare + ' series de comparación (pozo no cargado).');
-            } else {
-                showNotice("No hay datos cargados en el dominio de " + (d==='depth'?'Profundidad':'Tiempo') + " para aplicar esta plantilla.");
-                templateSelect.value = '';
-            }
-        } 
-        else { 
-            currentTemplateName = null;
-            let rest; 
-            if (val === 'drilling') rest = [ ['TORQ', 'RPM'], ['ROP'], ['WOB'], [] ]; 
-            else if (val === 'pressures') rest = [ ['SPP'], ['GPM'], [], [] ]; 
-            
-            ['depth', 'time'].forEach(d => {
-                const st = getState(d);
-                if(st && rest) {
-                    st.tracks = JSON.parse(JSON.stringify(rest)); 
-                    st.trackWidths = Array(st.tracks.length).fill(240); 
-                    st.trackNames = Array(st.tracks.length).fill('');
-                    renderTracks(d);
-                }
-            });
-            renderCurveList(); 
-            renderBoxCards();
+        if (val === '') { currentTemplateName = null; currentTemplateRef = null; return; }
+        if (val === 'drilling' || val === 'pressures') { applyPredefinedTemplate(val); return; }
+        if (val.startsWith('custom_')) {
+          const name = val.replace('custom_', '');
+          if (customTemplates[name]) applyTemplateData(customTemplates[name], { kind: 'local', id: null, name, domain: customTemplates[name].domain });
+          return;
+        }
+        if (val.startsWith('shared_') || val.startsWith('server_')) {
+          const kind = val.startsWith('shared_') ? 'shared' : 'personal';
+          const found = findServerTemplate(kind, Number(val.slice(7)));
+          if (found && found.data) applyTemplateData(found.data, { kind, id: found.id, name: found.name, domain: found.domain });
+          else showNotice('Esa plantilla ya no está disponible.');
         }
       });
 

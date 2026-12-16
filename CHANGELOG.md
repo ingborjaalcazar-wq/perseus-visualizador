@@ -1,3 +1,37 @@
+# Cambios
+
+## 1.4.0 — Diseño sin solapes y utilidades Fase D: equipo y campo (16 dic 2026)
+
+- **Diseño corregido**: la barra superior ya no se enciman botones ni título.
+  El título del pozo va en flujo (antes absoluto al centro), las acciones
+  se agrupan por tarea en menús Archivo / Análisis / Compartir / Vista
+  (Cargar y Ayuda siempre visibles), todo envuelve a segunda fila en
+  ventanas estrechas y no hay scroll horizontal. Plantillas en rejilla,
+  rangos en rejilla, monitor/pie/modales que envuelven, tabla de
+  configuración con scroll propio, acceso/admin sin solape del botón de
+  tema y tabla ancha solo en administración. Botones de 38 px, radios y
+  sombras consistentes, temas claro/oscuro legibles.
+- **Plantillas en servidor**: personales por cuenta y compartidas de
+  equipo (solo el admin publica/actualiza/borra compartidas; los demás
+  las aplican y pueden copiarlas a personal). Autorización estricta:
+  nadie ve ni edita plantillas personales de otro. Misma lista blanca de
+  validación, máximo 50 personales y 50 compartidas, 128 KB por plantilla,
+  auditoría de publicar/actualizar/borrar compartida. Las locales se
+  pueden subir a la cuenta («Subir locales») sin perderlas; si el
+  servidor no responde, el visor sigue con las locales y avisa.
+- **Recientes y habitual**: últimos archivos/pozos por usuario (solo
+  metadatos: archivo, pozo, dominio, curvas, fecha; máximo 20). Plantilla
+  habitual marcada por el usuario y opción «Aplicar al cargar» apagada
+  por defecto: solo se aplica sola si el usuario lo activa.
+- **Modo presentación**: vista limpia para pantalla de sala sin paneles
+  laterales, con pozo y rango visibles en barra grande, salir con botón
+  o Esc, compatible con pantalla completa.
+- **PWA / sin conexión**: manifest e iconos instalables y service worker
+  que cachea la cáscara y assets versionados. La API nunca se cachea y
+  `/viewer` solo se guarda tras entrar con sesión en línea. Caché por
+  versión con aviso «Hay una versión nueva de Perseus» para actualizar
+  sin quedarse en cáscara vieja.
+
 # Perseus — Historial de cambios
 
 ## 1.3.0 — Utilidades Fase C: comparar y calcular (16 dic 2026)

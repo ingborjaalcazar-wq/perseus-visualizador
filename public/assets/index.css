@@ -69,3 +69,24 @@
    Propiedades que el JS cambia por CSSOM van sin !important. */
 body .pxi-1.pxi-1.pxi-1 { margin-top:28px !important; }
 
+
+/* Fase D: diseño acceso/admin sin solapes */
+.wrap { width:100%; }
+.wrap:has(#admin-card:not(.hidden)) { max-width:920px; }
+.theme-btn { z-index:5; }
+.card { border-radius:12px; box-shadow:0 10px 30px rgba(0,0,0,.25); }
+.row button, .row a { flex:0 1 auto; }
+table { min-width:720px; }
+td:last-child { display:flex; flex-wrap:wrap; gap:6px; }
+.audit { overflow-wrap:anywhere; padding-left:20px; }
+.perseus-update-banner { position:fixed; left:50%; transform:translateX(-50%); bottom:18px; z-index:10002;
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:center; max-width:94vw;
+  background:#151515; color:#e9e9ec; border:1px solid #c9822c; border-radius:10px; padding:10px 14px;
+  font-size:14px; box-shadow:0 10px 30px rgba(0,0,0,.4); }
+.perseus-update-banner button { margin:0; width:auto; min-height:38px; padding:7px 12px; }
+html[data-theme="light"] .perseus-update-banner { background:#fff; color:#171a21; }
+@media (max-width:640px){
+  .wrap{padding-top:76px}
+  .row button{flex:1 1 140px}
+  .modal{width:100%}
+}

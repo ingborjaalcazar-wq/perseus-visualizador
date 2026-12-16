@@ -22,6 +22,13 @@ de acceso; el visor no se sirve hasta entrar.
   acceso (login, configuración inicial y administración de usuarios).
 - Versión actual: ver `package.json` (visible en el pie del visor y en
   Mi cuenta; también en `GET /api/status`). Historial en `CHANGELOG.md`.
+- Diseño y Fase D (v1.4.0): barra superior agrupada por tarea
+  (Archivo/Análisis/Compartir/Vista) sin botones sobrepuestos a ningún
+  ancho; plantillas personales en servidor y compartidas de equipo (solo
+  admin publica), recientes por usuario (metadatos), plantilla habitual
+  con aplicación automática opcional apagada por defecto, modo
+  presentación para sala y PWA instalable con cáscara offline (la API
+  nunca se cachea; el visor solo se cachea tras entrar con sesión).
 - Utilidades Fase C (v1.3.0): comparación superpuesta de la misma curva
   entre pozos/archivos del mismo dominio (botón «Comparar», identidad
   propia, sin fusionar), curvas calculadas con parser seguro sin `eval`

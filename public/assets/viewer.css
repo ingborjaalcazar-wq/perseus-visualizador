@@ -353,3 +353,100 @@ body .pxv-j-46.pxv-j-46.pxv-j-46 { color:var(--text-dim); font-size:9px !importa
 #lasCalcMsg{color:#e0555a;min-height:20px;margin-top:8px}
 .las-config-table .cfg-unit-preset{max-width:130px}
 .las-config-table .cfg-smoothing-window{max-width:76px}
+
+/* ===== Fase D: diseño, menús por tarea y presentación (v1.4.0) =====
+   La barra acumuló acciones en Fases A-C y el título central absoluto
+   se encimaba con los botones. Ahora todo va en flujo, agrupado por
+   tarea, con envoltura: nada se sobrepone a ningún ancho. */
+#las-app { width:100%; --radius:8px; --shadow:0 10px 30px rgba(0,0,0,.35); }
+.las-topbar { flex-wrap:wrap; gap:8px 10px; padding:8px 12px; row-gap:8px; }
+.las-brand { flex-shrink:0; }
+.las-central-title { position:static; transform:none; flex:1 1 140px; min-width:0; max-width:none; text-align:left; font-size:15px; }
+.las-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-left:auto; }
+.las-load-btn { display:inline-flex; align-items:center; min-height:38px; padding:8px 14px; }
+.las-demo-btn { min-height:38px; padding:8px 12px; border-radius:var(--radius); white-space:nowrap; }
+.las-demo-btn:active, .las-menu-btn[aria-expanded="true"] { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); }
+.las-menu-wrap { position:relative; }
+.las-menu { display:none; position:absolute; top:calc(100% + 6px); left:0; z-index:200; min-width:230px; max-width:min(320px,92vw);
+  background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow); padding:6px; }
+.las-menu.open { display:flex; flex-direction:column; gap:2px; }
+.las-menu-right { left:auto; right:0; }
+.las-menu-item { display:flex; align-items:center; gap:8px; width:100%; text-align:left; background:transparent; border:0; color:var(--text);
+  font-size:13px; padding:9px 10px; border-radius:7px; cursor:pointer; text-decoration:none; min-height:38px; box-sizing:border-box; }
+.las-menu-item:hover, .las-menu-item:focus-visible { background:var(--accent-soft); color:var(--accent); }
+.las-menu-check { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--text); padding:9px 10px; border-radius:7px; cursor:pointer; min-height:38px; box-sizing:border-box; }
+.las-menu-check:hover { background:var(--panel-2); }
+.las-user-bar { flex-shrink:0; gap:6px; }
+.las-user-link { min-height:38px; display:inline-flex; align-items:center; border-radius:var(--radius); }
+.las-theme-btn { width:38px; height:38px; border-radius:var(--radius); }
+.las-presentation-bar { display:none; align-items:center; gap:14px; flex-wrap:wrap; padding:10px 16px;
+  background:var(--panel); border-bottom:2px solid var(--accent); font-size:16px; font-weight:700; flex-shrink:0; }
+.las-presentation-bar span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#lasPresentationRange { color:var(--text-dim); font-family:var(--mono); font-size:14px; font-weight:400; flex:1; }
+body.presentation .las-presentation-bar { display:flex; }
+body.presentation .las-sidebar, body.presentation .las-box, body.presentation .las-footer,
+body.presentation .las-actions, body.presentation .las-user-bar, body.presentation #lasToggleSidebar { display:none !important; }
+body.presentation .las-topbar { padding:6px 14px; }
+body.presentation .las-pane-header { font-size:15px; padding:10px; }
+body.presentation .las-track-header { font-size:14px; }
+body.presentation .las-th-line { font-size:13px; }
+body.presentation .las-central-title { font-size:20px; }
+/* Plantillas y recientes en el explorador: rejilla, sin desbordar 320px */
+.las-sidebar { width:324px; }
+.las-templates, .las-recents { padding:10px; border-bottom:1px solid var(--line); background:var(--panel-2); display:flex; flex-direction:column; gap:8px; }
+.las-templates-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; color:var(--accent); }
+.las-template-source { font-size:11px; color:var(--text-dim); text-transform:none; letter-spacing:0; font-weight:400; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.las-template-select { width:100%; min-height:38px; font-size:13px; padding:7px 8px; border-radius:var(--radius); }
+.las-template-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+.las-template-grid .las-demo-btn { padding:7px 4px; font-size:12px; white-space:normal; line-height:1.2; }
+.las-auto-template { display:flex; align-items:flex-start; gap:8px; font-size:13px; color:var(--text); cursor:pointer; }
+.las-auto-template input { margin-top:2px; flex-shrink:0; }
+.las-habitual-row { display:flex; align-items:center; gap:8px; }
+.las-habitual-row .las-template-source { flex:1; text-align:left; white-space:normal; }
+.las-recents-list { display:flex; flex-direction:column; gap:4px; max-height:132px; overflow:auto; }
+.las-recent-item { display:flex; flex-direction:column; gap:1px; text-align:left; background:var(--panel); border:1px solid var(--line);
+  color:var(--text); border-radius:7px; padding:7px 9px; cursor:pointer; font-size:12px; min-height:38px; }
+.las-recent-item:hover { border-color:var(--accent); }
+.las-recent-item small { color:var(--text-dim); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.las-recent-item span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; }
+.las-recents-empty { font-size:12px; color:var(--text-dim); }
+/* Rangos y filas: rejilla que envuelve, inputs sin encimar */
+.las-range-row { display:grid; grid-template-columns:auto 1fr auto 1fr; align-items:center; }
+.las-range-row input { width:100%; min-width:0; min-height:36px; }
+.las-range-row button { min-height:36px; }
+.las-curve-row { flex-wrap:wrap; }
+.las-th-line { flex-wrap:wrap; }
+.las-th-name, .pxv-th-name { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.las-box-head { flex-wrap:wrap; }
+.las-footer { flex-wrap:wrap; gap:4px 14px; }
+.las-modal-footer { flex-wrap:wrap; }
+.las-config-wrap, .pxv-j-5 { max-width:100%; }
+.las-config-table { min-width:980px; }
+.perseus-update-banner { position:fixed; left:50%; transform:translateX(-50%); bottom:18px; z-index:10002;
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:center; max-width:94vw;
+  background:var(--panel-2,#151515); color:var(--text,#e9e9ec); border:1px solid var(--accent,#c9822c);
+  border-radius:10px; padding:10px 14px; font-size:14px; box-shadow:var(--shadow); }
+.perseus-update-banner button { min-height:38px; border-radius:8px; border:1px solid var(--accent,#c9822c);
+  background:transparent; color:inherit; padding:7px 12px; cursor:pointer; font-weight:700; }
+@media (max-width: 1240px) {
+  .las-actions { order:4; flex-basis:100%; margin-left:0; }
+  .las-user-bar { margin-left:auto; }
+}
+@media (max-width: 1020px) {
+  .las-sidebar { width:100%; }
+  .las-menu { position:fixed; left:10px; right:10px; top:auto; min-width:0; max-width:none; }
+  .las-menu-right { right:10px; }
+}
+@media (max-width: 720px) {
+  .las-brand-name { display:none; }
+  .las-user-name { display:none; }
+  .las-central-title { flex-basis:90px; font-size:13px; }
+  .las-template-grid { grid-template-columns:repeat(2,1fr); }
+  .las-range-row { grid-template-columns:auto 1fr; }
+  .las-modal { width:100%; }
+  .las-modal-footer .las-demo-btn, .las-modal-footer .las-file-btn { flex:1; text-align:center; }
+}
+@media (max-width: 420px) {
+  .las-actions .las-demo-btn, .las-load-btn { padding:8px 9px; font-size:12px; }
+  .las-user-link { padding:6px 8px; }
+}

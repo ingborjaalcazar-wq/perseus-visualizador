@@ -208,6 +208,29 @@ CREATE TABLE IF NOT EXISTS perseus_audit (
   ip TEXT, detail TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_perseus_audit_created ON perseus_audit(created_at DESC);
+CREATE TABLE IF NOT EXISTS perseus_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_id INTEGER NOT NULL REFERENCES perseus_users(id),
+  name TEXT NOT NULL, name_key TEXT NOT NULL, domain TEXT NOT NULL,
+  data TEXT NOT NULL, is_shared INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_perseus_templates_personal ON perseus_templates(owner_id, name_key, domain) WHERE is_shared = 0;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_perseus_templates_shared ON perseus_templates(name_key, domain) WHERE is_shared = 1;
+CREATE TABLE IF NOT EXISTS perseus_recent_files (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES perseus_users(id),
+  file_name TEXT NOT NULL, well_name TEXT NOT NULL DEFAULT '',
+  domain TEXT NOT NULL, curve_count INTEGER NOT NULL DEFAULT 0,
+  last_opened_at TEXT NOT NULL,
+  UNIQUE(user_id, file_name, well_name, domain)
+);
+CREATE TABLE IF NOT EXISTS perseus_user_prefs (
+  user_id INTEGER PRIMARY KEY REFERENCES perseus_users(id),
+  auto_apply_template INTEGER NOT NULL DEFAULT 0,
+  habitual_kind TEXT, habitual_id INTEGER, habitual_name TEXT,
+  updated_at TEXT NOT NULL
+);
 `;
 
 const DDL_PG = `
@@ -239,6 +262,30 @@ CREATE TABLE IF NOT EXISTS perseus_audit (
   ip TEXT, detail TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_perseus_audit_created ON perseus_audit(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS perseus_templates (
+  id SERIAL PRIMARY KEY,
+  owner_id INTEGER NOT NULL REFERENCES perseus_users(id),
+  name TEXT NOT NULL, name_key TEXT NOT NULL, domain TEXT NOT NULL,
+  data TEXT NOT NULL, is_shared INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_perseus_templates_personal ON perseus_templates(owner_id, name_key, domain) WHERE is_shared = 0;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_perseus_templates_shared ON perseus_templates(name_key, domain) WHERE is_shared = 1;
+CREATE TABLE IF NOT EXISTS perseus_recent_files (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES perseus_users(id),
+  file_name TEXT NOT NULL, well_name TEXT NOT NULL DEFAULT '',
+  domain TEXT NOT NULL, curve_count INTEGER NOT NULL DEFAULT 0,
+  last_opened_at TEXT NOT NULL,
+  UNIQUE(user_id, file_name, well_name, domain)
+);
+CREATE TABLE IF NOT EXISTS perseus_user_prefs (
+  user_id INTEGER PRIMARY KEY REFERENCES perseus_users(id),
+  auto_apply_template INTEGER NOT NULL DEFAULT 0,
+  habitual_kind TEXT, habitual_id INTEGER, habitual_name TEXT,
+  updated_at TEXT NOT NULL
+);
 `;
 
 async function columnExists(table, column) {

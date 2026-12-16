@@ -381,6 +381,32 @@ check('favoritos/recientes por usuario', viewerJs.includes('perseus_prefs:') && 
     Float64Array.from([1, 2, NaN, NaN, 5, 6]), 0, 5, 6);
   check('diezmado hueco todo nulo corta línea', withGap.some((pt) => pt.break));
 }
+// Fase D: diseño sin solapes, menús, presentación, plantillas servidor, PWA
+const viewerCss = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'viewer.css'), 'utf8');
+check('título del pozo ya no es absoluto (no se encima)', !viewerCss.includes('.las-central-title { position:absolute'));
+check('barra superior envuelve en ventanas estrechas', viewerCss.includes('.las-topbar { flex-wrap:wrap'));
+check('menús por tarea presentes', ['lasMenuArchivo','lasMenuAnalisis','lasMenuCompartir','lasMenuVista']
+  .every((id) => viewerHtml.includes('id="' + id + '"')));
+check('modo presentación con entrar/salir y Esc', viewerHtml.includes('lasPresentationBtn')
+  && viewerHtml.includes('lasPresentationExit') && viewerJs.includes("classList.toggle('presentation'"));
+check('UI plantillas servidor/equipo, subir locales, habitual y recientes',
+  ['lasCopyTemplateBtn','lasUploadLocalTemplatesBtn','lasAutoTemplateToggle','lasMarkHabitualBtn','lasRecentsList','lasSaveTemplateDest']
+    .every((id) => viewerHtml.includes(id)));
+check('visor usa API plantillas/recientes/prefs', viewerJs.includes('/api/templates')
+  && viewerJs.includes('/api/recents') && viewerJs.includes('/api/prefs'));
+check('habitual solo se aplica sola si está activada', viewerJs.includes('applyHabitualTemplateIfEnabled')
+  && viewerJs.includes('templatePrefs.autoApplyTemplate'));
+check('manifest y registro PWA en visor y acceso', viewerHtml.includes('rel="manifest"')
+  && indexHtml.includes('rel="manifest"') && viewerHtml.includes('pwa.js?v=') && indexHtml.includes('pwa.js?v='));
+{
+  const sw = fs.readFileSync(path.join(ROOT, 'public', 'sw.js'), 'utf8');
+  check('SW nunca cachea API ni visor redirigido sin sesión',
+    sw.includes("url.pathname.startsWith('/api/')") && sw.includes('!fresh.redirected'));
+  const ids = [...viewerHtml.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
+  check('sin IDs duplicados en viewer.html', new Set(ids).size === ids.length, ids.length + ' ids');
+  const idsIndex = [...indexHtml.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
+  check('sin IDs duplicados en index.html', new Set(idsIndex).size === idsIndex.length, idsIndex.length + ' ids');
+}
 // Integración Fase C en código servido
 check('comparar en explorador y pistas', viewerJs.includes('las-compare-curve-btn') && viewerJs.includes('resolveEntry')
   && viewerJs.includes('sin fusionar'));

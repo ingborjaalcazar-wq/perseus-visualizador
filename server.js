@@ -143,6 +143,7 @@ const ASSETS = {
   'index.css': { auth: false, type: 'text/css' },
   'index.js': { auth: false, type: 'application/javascript' },
   'client-errors.js': { auth: false, type: 'application/javascript' },
+  'pwa.js': { auth: false, type: 'application/javascript' },
   'viewer.css': { auth: true, type: 'text/css' },
   'viewer.js': { auth: true, type: 'application/javascript' },
   'parse-core.js': { auth: true, type: 'application/javascript' },
@@ -177,6 +178,31 @@ app.get('/ejemplo.las', (req, res) => {
     '1000 12.5 8.2 3.1', '1001 13.1 8.4 3.3', '1002 11.8 8.1 3.0',
     '1003 14.0 8.6 3.5', '1004 13.4 8.3 3.2', '',
   ].join('\n'));
+});
+
+
+// PWA (Fase D): manifest, iconos y service worker públicos. La cáscara
+// offline nunca cachea la API ni sirve /viewer sin sesión previa en
+// línea (ver public/sw.js). El SW se sirve sin caché para detectar
+// versiones nuevas; la versión va inyectada en el nombre de su caché.
+app.get('/manifest.webmanifest', (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.type('application/manifest+json');
+  res.sendFile(path.join(__dirname, 'public', 'manifest.webmanifest'));
+});
+app.get('/icons/:file', (req, res) => {
+  if (!['icon-192.png', 'icon-512.png'].includes(req.params.file)) return res.redirect('/');
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.type('image/png');
+  res.sendFile(path.join(__dirname, 'public', 'icons', req.params.file));
+});
+app.get('/sw.js', (req, res) => {
+  noStore(res);
+  res.type('application/javascript');
+  const fs = require('fs');
+  const code = fs.readFileSync(path.join(__dirname, 'public', 'sw.js'), 'utf8')
+    .replace('__PERSEUS_VERSION__', APP_VERSION);
+  res.send(code);
 });
 
 // Pantalla de acceso (login / configuración inicial / administración).
