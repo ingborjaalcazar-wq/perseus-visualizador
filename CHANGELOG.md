@@ -1,5 +1,68 @@
 # Cambios
 
+## 1.5.0 — Paquete 3: utilidades de turno (16 dic 2026)
+
+Versión final del paquete de utilidades sobre 1.4.5, sin romper los
+Paquetes 1–2: CSP sin `unsafe-inline` ni `eval`, plantillas y
+autoguardado compatibles (los campos nuevos son opcionales).
+
+- **Actualizar pozo con archivo nuevo**: «Actualizar pozo activo…» en
+  Archivo y «Actualizar…» junto a cada pozo en el explorador. Reemplaza
+  los datos sin fusionar, conservando pistas, anotaciones, umbrales,
+  estilos por mnemotécnico, monitor, plantilla/vista y rango (si la
+  vista seguía el fondo, sigue el fondo nuevo). Antes de aplicar avisa
+  filas, filas fuera del rango anterior, rango nuevo y curvas nuevas o
+  desaparecidas; las calculadas se recalculan y, si faltan variables,
+  su definición se conserva avisando. Si al cargar un archivo coincide
+  con un pozo ya cargado (nombre o archivo, mismo dominio) se pregunta:
+  actualizarlo o cargarlo separado para Comparar. No se puede deshacer
+  (confirmación previa con el resumen de cambios).
+- **Primer minuto sin modal bloqueante**: el resumen de carga es un
+  panel cerrable que no tapa la gráfica. La vista inicial usa tus
+  favoritas presentes en el archivo o, en la primera carga del dominio,
+  la plantilla de equipo si existe; la plantilla habitual activada
+  sigue mandando. Sin favoritas ni plantilla, primeras curvas como
+  antes, explicado en el resumen.
+- **Comparar con alineación**: desplazamiento ajustable por serie
+  comparada en la configuración de pista (input en m o min, pasos
+  ±1/±10 m o ±10/±60 min y Restablecer). Se aplica igual en dibujo,
+  tooltip, valor vivo, medición, CSV y PNG (la leyenda lo declara) y se
+  guarda en autoguardado y plantilla (`alignOffset`, opcional: las
+  plantillas viejas siguen válidas). La medición muestra el delta
+  comparación − propio (promedio/mín/máx) cuando la misma curva propia
+  está en la medición.
+- **Paquete de turno en un clic** (Compartir): elige dominio y rango
+  visible o selección; genera PNG del tramo (con el recorte corregido
+  del Paquete 1) y texto copiable con pozo, rango, eventos y
+  estadísticas de curvas visibles. Copiar imagen al portapapeles si el
+  navegador lo permite, con descarga PNG de respaldo; WhatsApp abre
+  `wa.me` con el texto listo, sin envío automático (la imagen se
+  adjunta a mano).
+- **Cruces de umbral y revisión** (Análisis): lista de cruces en rango
+  visible o selección por curva visible con umbral (posición
+  interpolada, dirección y valores), ir al primer cruce, al máximo y
+  al mínimo. «Marcar revisión ahora» guarda en este navegador, solo
+  para tu usuario, filas/rango/últimos valores; al volver, «qué cambió
+  desde mi última revisión» compara contra esa marca sin servidor nuevo.
+- **Deshacer** (Archivo o Ctrl+Z, pila de 30): quitar/añadir/mover
+  curva o comparación, eliminar/añadir/mover pista, borrar marcas,
+  anotar/editar/borrar anotación, aplicar plantilla, configuración de
+  pista y curvas del monitor. No deshace cargas, fusiones,
+  actualizaciones ni borrados de pozo (piden confirmación).
+- **Sala**: presentación con Wake Lock si el navegador lo permite
+  (respaldo silencioso), «Seguir último dato» al actualizar e «Ir al
+  último dato», y antigüedad del dato visible en presentación y
+  monitor (último dato en tiempo; fondo y edad del archivo en
+  profundidad).
+- **Tablet en campo**: pulsación larga táctil/lápiz para anotar, toque
+  corto para ver valores sin hover, «Medir tramo» arrastrando sin que
+  el navegador robe el gesto, y botones de fila ≥40 px (× de pista y
+  engrane 40 px con puntero grueso). Clic derecho y arrastre de
+  escritorio sin cambios.
+- **Higiene**: test de consistencia de versión en todos los sitios
+  (package.json/lock, `?v=` de HTML, `PERSEUS_VERSION`, worker, pies y
+  CHANGELOG) y utilidades puras nuevas en `viewer-utils.js` con tests.
+
 ## 1.4.5 — Paquete 2: visual a detalle (16 dic 2026)
 
 Sin utilidades nuevas (Paquete 3 intacto) y sin tocar la lógica del

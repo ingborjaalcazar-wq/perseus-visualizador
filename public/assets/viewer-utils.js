@@ -550,14 +550,15 @@
      eje del índice emite primero/último/mínimo/máximo en orden de
      aparición. Un píxel todo nulo emite {break:true} para cortar la
      línea. Estadísticas/medición siguen sobre datos completos. */
-  function decimateMinMax(indexData, values, rangeTop, rangeBottom, pixelCount) {
+  function decimateMinMax(indexData, values, rangeTop, rangeBottom, pixelCount, indexOffset) {
     const n = values ? values.length : 0;
     const pixels = Math.max(1, Math.floor(Number(pixelCount) || 1));
     const span = rangeBottom - rangeTop;
     if (!n || !(span > 0)) return [];
     const buckets = new Array(pixels);
+    const off = isFinite(Number(indexOffset)) ? Number(indexOffset) : 0;
     for (let i = 0; i < n; i++) {
-      const x = indexData[i];
+      const x = indexData[i] + off;
       if (!isFinite(x) || x < rangeTop || x > rangeBottom) continue;
       let b = Math.floor(((x - rangeTop) / span) * pixels);
       if (b >= pixels) b = pixels - 1;
@@ -1021,6 +1022,240 @@
   }
 
 
+  /* ---------- Paquete 3: utilidades de turno (puras) ---------- */
+  // Desplazamiento de alineación de una serie comparada, en unidades
+  // del índice (m en profundidad, ms en tiempo). Se guarda en el estilo
+  // de la comparación (autoguardado y plantilla) y se aplica igual en
+  // dibujo, tooltip, medición, CSV y PNG: el dato comparado que se ve
+  // en x es el que el archivo trae en x - desplazamiento.
+  function sanitizeAlignOffset(v, indexIsTime) {
+    const n = Number(v);
+    if (!isFinite(n)) return 0;
+    const cap = indexIsTime ? 366 * 24 * 3600 * 1000 : 100000;
+    return Math.min(cap, Math.max(-cap, n));
+  }
+  function indexRangeOf(indexData) {
+    let min = Infinity, max = -Infinity, rows = 0;
+    const data = indexData || [];
+    for (let i = 0; i < data.length; i++) {
+      const v = data[i];
+      if (v == null || !isFinite(v)) continue;
+      rows++;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    return { rows, totalRows: data.length, min: rows ? min : NaN, max: rows ? max : NaN };
+  }
+  // Diferencia al actualizar un pozo con archivo nuevo: filas, rango y
+  // curvas nuevas/desaparecidas. Sin inventar: solo conteos del archivo.
+  function diffWellUpdate(oldWell, newParsed) {
+    const oldIdx = indexRangeOf(oldWell && oldWell.indexData);
+    const newIdx = indexRangeOf(newParsed && newParsed.indexData);
+    const oldMnems = (oldWell && oldWell.mnems) || [];
+    const newMnems = (newParsed && newParsed.mnems) || [];
+    let beyond = 0;
+    const data = (newParsed && newParsed.indexData) || [];
+    if (isFinite(oldIdx.min) && isFinite(oldIdx.max)) {
+      for (let i = 0; i < data.length; i++) {
+        const v = data[i];
+        if (v != null && isFinite(v) && (v < oldIdx.min || v > oldIdx.max)) beyond++;
+      }
+    }
+    return {
+      oldRows: oldIdx.totalRows, newRows: newIdx.totalRows,
+      rowsDelta: newIdx.totalRows - oldIdx.totalRows,
+      rowsBeyondOldRange: beyond,
+      oldMin: oldIdx.min, oldMax: oldIdx.max, newMin: newIdx.min, newMax: newIdx.max,
+      addedMnems: newMnems.filter((m) => !oldMnems.includes(m)),
+      removedMnems: oldMnems.filter((m) => !newMnems.includes(m)),
+    };
+  }
+  // Vista rápida del primer minuto: favoritas presentes mandan; si no,
+  // curvas de la plantilla de equipo; si no, las primeras del archivo.
+  function quickViewPlan(input) {
+    const available = (input && input.available) || [];
+    const pick = (list) => {
+      const out = [];
+      (list || []).forEach((m) => { if (available.includes(m) && !out.includes(m)) out.push(m); });
+      return out;
+    };
+    const favs = pick(input && input.favorites);
+    if (favs.length) return { source: 'favoritas', mnems: favs };
+    const tpl = pick(input && input.templateMnems);
+    if (tpl.length) return { source: 'plantilla-equipo', mnems: tpl };
+    return { source: 'primeras', mnems: available.slice() };
+  }
+  // Cruces de umbral en un rango (coordenadas de pantalla: el índice
+  // comparado se desplaza con alignOffset). Cruce = cambio de estado
+  // entre dos muestras finitas consecutivas; la posición se interpola
+  // linealmente entre ellas. Valores convertidos (factor/desfase).
+  function thresholdCrossings(indexData, values, opts) {
+    const o = opts || {};
+    const lo = Math.min(o.rangeTop, o.rangeBottom);
+    const hi = Math.max(o.rangeTop, o.rangeBottom);
+    const thr = sanitizeThresholds(o);
+    const mult = isFinite(Number(o.multiplier)) ? Number(o.multiplier) : 1;
+    const off = isFinite(Number(o.offset)) ? Number(o.offset) : 0;
+    const align = isFinite(Number(o.alignOffset)) ? Number(o.alignOffset) : 0;
+    const limit = Math.max(1, Math.min(500, Math.floor(Number(o.limit) || 100)));
+    const out = [];
+    if (thr.thresholdMin == null && thr.thresholdMax == null) return out;
+    const pairs = [];
+    const n = Math.min((indexData || []).length, (values || []).length);
+    for (let i = 0; i < n; i++) {
+      const x = indexData[i] + align;
+      const raw = values[i];
+      if (!isFinite(x) || raw == null || !isFinite(raw)) continue;
+      pairs.push({ x, v: raw * mult + off });
+    }
+    pairs.sort((a, b) => a.x - b.x);
+    const stateOf = (v) => (thr.thresholdMax != null && v > thr.thresholdMax) ? 'alto'
+      : (thr.thresholdMin != null && v < thr.thresholdMin) ? 'bajo' : 'dentro';
+    for (let i = 1; i < pairs.length && out.length < limit; i++) {
+      const a = pairs[i - 1], b = pairs[i];
+      if (b.x < lo || a.x > hi) continue;
+      const sa = stateOf(a.v), sb = stateOf(b.v);
+      if (sa === sb) continue;
+      const level = (sb === 'alto' || sa === 'alto') ? thr.thresholdMax : thr.thresholdMin;
+      let x = b.x;
+      if (level != null && b.v !== a.v) {
+        const t = (level - a.v) / (b.v - a.v);
+        if (isFinite(t) && t >= 0 && t <= 1) x = a.x + t * (b.x - a.x);
+      }
+      if (x < lo || x > hi) continue;
+      out.push({
+        x, level,
+        direction: sb === 'alto' ? 'sube sobre el máximo'
+          : sb === 'bajo' ? 'baja bajo el mínimo'
+          : sa === 'alto' ? 'vuelve bajo el máximo' : 'vuelve sobre el mínimo',
+        from: a.v, to: b.v,
+      });
+    }
+    return out;
+  }
+  // Extremos en rango (pantalla), para «ir al máximo/mínimo».
+  function extremesInRange(indexData, values, opts) {
+    const o = opts || {};
+    const lo = Math.min(o.rangeTop, o.rangeBottom);
+    const hi = Math.max(o.rangeTop, o.rangeBottom);
+    const mult = isFinite(Number(o.multiplier)) ? Number(o.multiplier) : 1;
+    const off = isFinite(Number(o.offset)) ? Number(o.offset) : 0;
+    const align = isFinite(Number(o.alignOffset)) ? Number(o.alignOffset) : 0;
+    let min = Infinity, max = -Infinity, minAt = NaN, maxAt = NaN, n = 0;
+    const total = Math.min((indexData || []).length, (values || []).length);
+    for (let i = 0; i < total; i++) {
+      const x = indexData[i] + align;
+      const raw = values[i];
+      if (!isFinite(x) || x < lo || x > hi || raw == null || !isFinite(raw)) continue;
+      const v = raw * mult + off;
+      n++;
+      if (v < min) { min = v; minAt = x; }
+      if (v > max) { max = v; maxAt = x; }
+    }
+    return n ? { n, min, max, minAt, maxAt } : { n: 0, min: NaN, max: NaN, minAt: NaN, maxAt: NaN };
+  }
+  function formatAge(ms) {
+    if (!isFinite(ms)) return '';
+    if (ms < 0) return 'en el futuro según este equipo';
+    const sec = Math.floor(ms / 1000);
+    if (sec < 60) return 'hace ' + sec + ' s';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return 'hace ' + min + ' min';
+    const hrs = Math.floor(min / 60);
+    if (hrs < 48) return 'hace ' + hrs + ' h ' + (min % 60) + ' min';
+    return 'hace ' + Math.floor(hrs / 24) + ' d ' + (hrs % 24) + ' h';
+  }
+  // Texto del paquete de turno: solo datos ya calculados por el visor.
+  function shiftPackageText(input) {
+    const inp = input || {};
+    const lines = [];
+    lines.push('PERSEUS — Paquete de turno');
+    lines.push('Pozo: ' + (safeStr(inp.wellName, 120) || 'Pozo') +
+      (inp.fileName ? ' · Archivo: ' + safeStr(inp.fileName, 160) : ''));
+    lines.push('Dominio: ' + (inp.indexIsTime ? 'Tiempo' : 'Profundidad') +
+      ' · Rango: ' + (inp.indexIsTime
+        ? formatDateTime(inp.rangeTop) + ' a ' + formatDateTime(inp.rangeBottom)
+        : fmtNum(inp.rangeTop, 1) + ' m a ' + fmtNum(inp.rangeBottom, 1) + ' m') +
+      (inp.rangeLabel ? ' (' + inp.rangeLabel + ')' : ''));
+    if (inp.generatedAt) lines.push('Generado: ' + inp.generatedAt + (inp.username ? ' · Usuario: ' + safeStr(inp.username, 80) : ''));
+    const events = inp.events || [];
+    lines.push('');
+    lines.push('Eventos en el rango (' + events.length + '):');
+    if (!events.length) lines.push('- Sin eventos anotados en el rango.');
+    events.slice(0, 20).forEach((e) => lines.push('- ' + e));
+    if (events.length > 20) lines.push('- … y ' + (events.length - 20) + ' más (ver Eventos en el visor).');
+    const stats = inp.stats || [];
+    lines.push('');
+    lines.push('Estadísticas de curvas visibles en el rango:');
+    if (!stats.length) lines.push('- Sin curvas visibles.');
+    stats.forEach((s) => {
+      lines.push('- ' + s.label + (s.unit ? ' (' + s.unit + ')' : '') +
+        ': prom ' + fmtNum(s.mean) + ' · mín ' + fmtNum(s.min) + ' · máx ' + fmtNum(s.max) +
+        ' · n ' + s.n + (s.note ? ' · ' + s.note : ''));
+    });
+    (inp.notes || []).forEach((note) => lines.push(note));
+    lines.push('');
+    lines.push('Imagen PNG del tramo generada en Perseus (adjúntala al mensaje si la compartes).');
+    return lines.join('\n');
+  }
+  function whatsappShareUrl(text) {
+    return 'https://wa.me/?text=' + encodeURIComponent(String(text || ''));
+  }
+  // «Qué cambió desde mi última revisión»: compara dos marcas locales
+  // {at, wells:{clave:{label, rows, fullMin, fullMax, indexIsTime,
+  // curves:{MNEM:{last, unit}}}}}. Solo diferencias reales.
+  function reviewChanges(prev, curr) {
+    const lines = [];
+    if (!prev || !curr) return lines;
+    const prevWells = prev.wells || {};
+    const currWells = curr.wells || {};
+    Object.keys(currWells).forEach((key) => {
+      const c = currWells[key];
+      const p = prevWells[key];
+      if (!p) { lines.push('Pozo nuevo desde la revisión: ' + c.label + ' (' + c.rows + ' filas).'); return; }
+      const rangeTxt = (w) => w.indexIsTime
+        ? formatDateTime(w.fullMin) + ' a ' + formatDateTime(w.fullMax)
+        : fmtNum(w.fullMin, 1) + ' a ' + fmtNum(w.fullMax, 1) + ' m';
+      if (c.rows !== p.rows || c.fullMax !== p.fullMax || c.fullMin !== p.fullMin) {
+        lines.push(c.label + ': ' + p.rows + ' → ' + c.rows + ' filas; rango ' +
+          rangeTxt(p) + ' → ' + rangeTxt(c) + '.');
+      }
+      const pCurves = p.curves || {};
+      const cCurves = c.curves || {};
+      const added = Object.keys(cCurves).filter((m) => !pCurves[m]);
+      const removed = Object.keys(pCurves).filter((m) => !cCurves[m]);
+      if (added.length) lines.push(c.label + ': curvas nuevas ' + added.slice(0, 12).join(', ') + (added.length > 12 ? '…' : '') + '.');
+      if (removed.length) lines.push(c.label + ': curvas que ya no están ' + removed.slice(0, 12).join(', ') + (removed.length > 12 ? '…' : '') + '.');
+      let shown = 0;
+      Object.keys(cCurves).forEach((m) => {
+        if (shown >= 12 || !pCurves[m]) return;
+        const a = pCurves[m].last, b = cCurves[m].last;
+        if (isFinite(a) && isFinite(b) && a !== b) {
+          lines.push(c.label + ' · ' + m + ': último valor ' + fmtNum(a) + ' → ' + fmtNum(b) +
+            ' (Δ ' + fmtNum(b - a) + (cCurves[m].unit ? ' ' + cCurves[m].unit : '') + ').');
+          shown++;
+        }
+      });
+    });
+    Object.keys(prevWells).forEach((key) => {
+      if (!currWells[key]) lines.push('Ya no está cargado: ' + prevWells[key].label + '.');
+    });
+    return lines;
+  }
+  // Pila de deshacer limitada (instantáneas de configuración).
+  function createUndoStack(limit) {
+    const cap = Math.max(1, Math.min(100, Math.floor(Number(limit) || 30)));
+    const items = [];
+    return {
+      push(item) { items.push(item); while (items.length > cap) items.shift(); },
+      pop() { return items.length ? items.pop() : null; },
+      peek() { return items.length ? items[items.length - 1] : null; },
+      clear() { items.length = 0; },
+      get size() { return items.length; },
+    };
+  }
+
+
   const api = {
     normalizeText, formatDateTime, safeFilename, SYNONYMS, expandQuery, curveMatches,
     sanitizeMnemList, pushRecent, percentile, selectionStats, statsTableTSV, fmtNum,
@@ -1034,6 +1269,9 @@
     orderCalculatedDefs, calculatedDependents, planInitialTracks,
     resolveCompareWellIndex, cleanupAfterWellDeletion, validateStyleInput,
     colorToHex, presetScaleAdjustment, exportTemplateEntries,
+    sanitizeAlignOffset, indexRangeOf, diffWellUpdate, quickViewPlan,
+    thresholdCrossings, extremesInRange, formatAge, shiftPackageText,
+    whatsappShareUrl, reviewChanges, createUndoStack,
   };
   global.PerseusUtils = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

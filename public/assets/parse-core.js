@@ -96,6 +96,8 @@
           thresholdMin: s.thresholdMin !== null && s.thresholdMin !== '' && isFinite(Number(s.thresholdMin)) ? Number(s.thresholdMin) : null,
           thresholdMax: s.thresholdMax !== null && s.thresholdMax !== '' && isFinite(Number(s.thresholdMax)) ? Number(s.thresholdMax) : null,
           smoothing: s.smoothing === true,
+          alignOffset: isFinite(Number(s.alignOffset))
+            ? Math.min(366 * 24 * 3600 * 1000, Math.max(-366 * 24 * 3600 * 1000, Number(s.alignOffset))) : 0,
           smoothingWindow: isFinite(Number(s.smoothingWindow)) && Number(s.smoothingWindow) > 0
             ? Math.min(3600, Math.max(0.1, Number(s.smoothingWindow))) : undefined,
         };

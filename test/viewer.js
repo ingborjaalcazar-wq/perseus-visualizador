@@ -826,6 +826,147 @@ console.log('\n-- Paquete 2: geometria y estructura --');
 }
 
 
+/* ---------- Paquete 3 v1.5.0: utilidades de turno ---------- */
+console.log('\n-- Paquete 3: actualizar pozo y vista rapida --');
+{
+  const diff = U.diffWellUpdate(
+    { indexData: Float64Array.from([1000, 1100, 1200]), mnems: ['ROP', 'TORQ'] },
+    { indexData: Float64Array.from([1000, 1100, 1200, 1300, 1400]), mnems: ['ROP', 'WOB'] });
+  check('P3 actualizar: filas y fuera de rango anterior',
+    diff.oldRows === 3 && diff.newRows === 5 && diff.rowsDelta === 2 && diff.rowsBeyondOldRange === 2);
+  check('P3 actualizar: rango y curvas nuevas/desaparecidas',
+    diff.newMax === 1400 && diff.addedMnems.join() === 'WOB' && diff.removedMnems.join() === 'TORQ');
+  check('P3 vista rapida favoritas manda sobre plantilla',
+    U.quickViewPlan({ available: ['A', 'B', 'C'], favorites: ['C', 'X'], templateMnems: ['B'] }).source === 'favoritas'
+    && U.quickViewPlan({ available: ['A', 'B', 'C'], favorites: ['C'], templateMnems: ['B'] }).mnems.join() === 'C');
+  check('P3 vista rapida plantilla equipo y primeras',
+    U.quickViewPlan({ available: ['A', 'B'], favorites: ['X'], templateMnems: ['B', 'A'] }).source === 'plantilla-equipo'
+    && U.quickViewPlan({ available: ['A', 'B'], favorites: [], templateMnems: [] }).source === 'primeras');
+  check('P3 actualizar gesto en Archivo y explorador, sin fusionar',
+    viewerHtml.includes('id="lasUpdateWellBtn"') && viewerHtml.includes('Actualizar pozo activo')
+    && viewerJs.includes('las-update-well-btn') && viewerJs.includes('function replaceWellData')
+    && viewerJs.includes('coincide con el pozo ya cargado')
+    && viewerJs.includes('conservando pistas, anotaciones, umbrales y vista'));
+  check('P3 resumen no modal y panel cerrable',
+    viewerHtml.includes('id="lasSummaryPanel"') && !viewerHtml.includes('lasSummaryModal')
+    && viewerJs.includes("panel.classList.add('open')") && !viewerJs.includes("openModal('lasSummaryModal')")
+    && viewerCss.includes('.las-summary-panel.open { display:flex; }'));
+}
+console.log('\n-- Paquete 3: alineacion de comparacion --');
+{
+  check('P3 alignOffset saneado y con tope',
+    U.sanitizeAlignOffset(25, false) === 25 && U.sanitizeAlignOffset('x', false) === 0
+    && U.sanitizeAlignOffset(1e12, false) === 100000
+    && U.sanitizeAlignOffset(-1e15, true) === -366 * 24 * 3600 * 1000);
+  const pts = U.decimateMinMax(Float64Array.from([0, 1, 2]), Float64Array.from([1, 2, 3]), 10, 12, 3, 10);
+  check('P3 diezmado dibuja desplazado', pts.length === 3 && pts[0].x === 10 && pts[2].x === 12);
+  const tpl = core.sanitizeTemplate({ domain: 'depth', tracks: [[{ mnem: 'ROP', compare: true, wellName: 'P2', fileName: 'p2.las' }]],
+    curveStyles: { '@cmp:P2|p2.las|ROP': { alignOffset: 15, thresholdMax: 9 } } });
+  check('P3 plantilla conserva alignOffset y umbral',
+    tpl.curveStyles['@cmp:P2|p2.las|ROP'].alignOffset === 15
+    && tpl.curveStyles['@cmp:P2|p2.las|ROP'].thresholdMax === 9);
+  const tplOld = core.sanitizeTemplate({ domain: 'depth', tracks: [['ROP']], curveStyles: { ROP: {} } });
+  check('P3 plantilla vieja sin alignOffset sigue valida', tplOld.curveStyles.ROP.alignOffset === 0);
+  check('P3 alineacion en dibujo/tooltip/medicion/CSV/PNG y delta',
+    viewerJs.includes('alignOffsetOf(r))') && viewerJs.includes('compareValueAt(r,')
+    && viewerJs.includes('entryStatsInRange') && viewerJs.includes('Delta comparación')
+    && viewerJs.includes('Float64Array.from(r.indexData, (x) => x + align)')
+    && viewerJs.includes('las-align-row') && viewerJs.includes('las-align-reset'));
+}
+console.log('\n-- Paquete 3: paquete de turno --');
+{
+  const text = U.shiftPackageText({ wellName: 'POZO-1', fileName: 'p1.las', indexIsTime: false,
+    rangeTop: 1000, rangeBottom: 1500, rangeLabel: 'rango visible', generatedAt: '16/12/2026 12:00:00',
+    username: 'op', events: ['1200.0 m · Evento · prueba'],
+    stats: [{ label: 'ROP', unit: 'm/h', mean: 10, min: 5, max: 15, n: 42, note: '' }] });
+  check('P3 texto de turno con pozo/rango/eventos/estadisticas',
+    text.includes('POZO-1') && text.includes('1000.0 m a 1500.0 m')
+    && text.includes('Eventos en el rango (1)') && text.includes('ROP (m/h): prom 10.00'));
+  check('P3 WhatsApp wa.me con texto codificado, sin envio automatico',
+    U.whatsappShareUrl('a b&c') === 'https://wa.me/?text=a%20b%26c'
+    && viewerHtml.includes('id="lasShiftWhatsApp"') && viewerHtml.includes('rel="noopener noreferrer"')
+    && viewerJs.includes('ClipboardItem') && viewerJs.includes('se descargó el PNG'));
+}
+console.log('\n-- Paquete 3: cruces, extremos y revision --');
+{
+  const idx = Float64Array.from([0, 1, 2, 3, 4]);
+  const vals = Float64Array.from([0, 10, 0, -10, 0]);
+  const cross = U.thresholdCrossings(idx, vals, { rangeTop: 0, rangeBottom: 4, thresholdMax: 5, thresholdMin: -5 });
+  check('P3 cruces interpolados con direccion',
+    cross.length === 4 && cross[0].x === 0.5 && cross[0].direction === 'sube sobre el máximo'
+    && cross[2].direction === 'baja bajo el mínimo');
+  const crossShifted = U.thresholdCrossings(idx, vals, { rangeTop: 10, rangeBottom: 14, thresholdMax: 5, alignOffset: 10 });
+  check('P3 cruces con alineacion en coordenadas de pantalla',
+    crossShifted.length === 2 && crossShifted[0].x === 10.5);
+  const ext = U.extremesInRange(idx, vals, { rangeTop: 0, rangeBottom: 4 });
+  check('P3 extremos en rango', ext.max === 10 && ext.maxAt === 1 && ext.min === -10 && ext.minAt === 3);
+  const prev = { at: '2026-12-16T10:00:00Z', wells: { k: { label: 'P1 (Profundidad)', rows: 3,
+    fullMin: 1000, fullMax: 1200, indexIsTime: false, curves: { ROP: { last: 10, unit: 'm/h' } } } } };
+  const curr = { at: '2026-12-16T12:00:00Z', wells: { k: { label: 'P1 (Profundidad)', rows: 5,
+    fullMin: 1000, fullMax: 1400, indexIsTime: false, curves: { ROP: { last: 12, unit: 'm/h' }, WOB: { last: 3, unit: 'klb' } } } } };
+  const changes = U.reviewChanges(prev, curr);
+  check('P3 que cambio desde revision: filas, rango, ultimo valor, curva nueva',
+    changes.some((l) => l.includes('3 → 5 filas')) && changes.some((l) => l.includes('Δ 2.00 m/h'))
+    && changes.some((l) => l.includes('curvas nuevas WOB')));
+  check('P3 sin cambios no inventa diferencias', U.reviewChanges(prev, prev).length === 0);
+  check('P3 UI cruces/revision local por usuario',
+    viewerHtml.includes('id="lasThresholdModal"') && viewerJs.includes('perseus_review:')
+    && viewerJs.includes('Ir al primer cruce') && viewerJs.includes('Marcar revisión ahora'));
+}
+console.log('\n-- Paquete 3: deshacer, sala y tablet --');
+{
+  const stack = U.createUndoStack(3);
+  [1, 2, 3, 4].forEach((n) => stack.push(n));
+  check('P3 pila deshacer limitada', stack.size === 3 && stack.pop() === 4 && stack.peek() === 3);
+  check('P3 deshacer vista/config con Ctrl+Z y boton',
+    viewerHtml.includes('id="lasUndoBtn"') && viewerJs.includes('function pushUndo')
+    && viewerJs.includes("e.key === 'z'") && viewerJs.includes("pushUndo('borrar marcas')")
+    && viewerJs.includes("pushUndo('eliminar pista')") && viewerJs.includes('aplicar plantilla'));
+  check('P3 sala Wake Lock, seguir ultimo dato y antiguedad',
+    viewerJs.includes('navigator.wakeLock.request') && viewerHtml.includes('id="lasFollowLatest"')
+    && viewerHtml.includes('id="lasDataAge"') && viewerHtml.includes('id="lasBoxDataAge"')
+    && U.formatAge(5 * 60000) === 'hace 5 min' && U.formatAge(26 * 3600000) === 'hace 26 h 0 min');
+  check('P3 tablet long-press, toque y medir sin hover',
+    viewerJs.includes("e.pointerType === 'touch'") && viewerJs.includes('550')
+    && viewerJs.includes('handlePointerCancel')
+    && viewerCss.includes('body.measure-mode .las-track-canvas-wrap')
+    && viewerCss.includes('touch-action:none'));
+  check('P3 botones de fila >=40px',
+    viewerCss.includes('.las-add-curve-btn, .las-compare-curve-btn { min-height:40px; }')
+    && viewerCss.includes('#las-app .las-fav-btn { width:40px; height:40px; min-height:40px; }')
+    && viewerCss.includes('@media (pointer:coarse)'));
+}
+console.log('\n-- Paquete 3: version consistente en todos los sitios --');
+{
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const version = pkg.version;
+  check('P3 version final 1.5.0', version === '1.5.0');
+  const sites = {
+    'public/viewer.html': viewerHtml,
+    'public/index.html': indexHtml,
+    'public/assets/viewer.js': viewerJs,
+    'public/assets/parse-worker.js': fs.readFileSync(path.join(ROOT, 'public', 'assets', 'parse-worker.js'), 'utf8'),
+  };
+  let consistent = true;
+  const details = [];
+  Object.entries(sites).forEach(([file, content]) => {
+    const found = [...content.matchAll(/\?v=(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+    found.forEach((v) => { if (v !== version) { consistent = false; details.push(file + ' ?v=' + v); } });
+  });
+  if (!viewerJs.includes("PERSEUS_VERSION = '" + version + "'")) { consistent = false; details.push('viewer.js PERSEUS_VERSION'); }
+  if (!sites['public/assets/parse-worker.js'].includes("VERSION = '" + version + "'")) { consistent = false; details.push('parse-worker VERSION'); }
+  if (!viewerHtml.includes('Perseus v' + version)) { consistent = false; details.push('viewer.html pie'); }
+  if (!indexHtml.includes('Perseus v' + version)) { consistent = false; details.push('index.html pie'); }
+  const changelog = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
+  if (!changelog.startsWith('# Cambios\n\n## ' + version + ' ')) { consistent = false; details.push('CHANGELOG encabezado'); }
+  const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8'));
+  if (lock.version !== version) { consistent = false; details.push('package-lock'); }
+  check('P3 version unica en HTML/JS/worker/CHANGELOG/lock', consistent, details.join(', ') || version);
+  check('P3 CSP sin unsafe-inline ni eval en lo nuevo',
+    !viewerHtml.includes('onclick=') && !viewerJs.includes('eval(') && !viewerJs.includes('new Function'));
+}
+
+
 console.log('\n-- PostgreSQL (migración/auditoría) --');
 if (process.env.PERSEUS_TEST_DATABASE_URL) {
   const out = spawnSync('node', [path.join(__dirname, 'pg-smoke.js')], {

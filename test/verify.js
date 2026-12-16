@@ -469,7 +469,7 @@ async function main() {
       lightPalette.map((hex) => (1.05 / (lum(hex) + 0.05)).toFixed(2)).join(', '));
     check('visor sin alert() ni prompt() y con ayuda/renovación/resumen',
       !viewerJs.includes('alert(') && !viewerJs.includes('prompt(') && viewerHtml.includes('lasHelpModal')
-      && viewerHtml.includes('lasRenewModal') && viewerHtml.includes('lasSummaryModal'));
+      && viewerHtml.includes('lasRenewModal') && viewerHtml.includes('lasSummaryPanel') && !viewerHtml.includes('lasSummaryModal'));
     const renderYaml = fs.readFileSync(path.join(__dirname, '..', 'render.yaml'), 'utf8');
     check('render.yaml no resucita SETUP_TOKEN', !renderYaml.includes('generateValue'));
   } finally {

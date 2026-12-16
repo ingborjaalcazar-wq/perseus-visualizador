@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.4.5';
+      const PERSEUS_VERSION = '1.5.0';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -91,7 +91,143 @@
       let pendingConfigTemplate = null; // plantilla de restauración solo-configuración
       let editingCalcMnem = null;
       let loadingFiles = false;
-      let targetConfigDomain = null; 
+      let targetConfigDomain = null;
+      let pendingUpdateIdx = -1; // pozo a actualizar con el próximo archivo
+      let longPressFiredAt = 0;
+
+      /* Paquete 3: deshacer cambios de vista/configuración.
+         Instantánea de configuración de todos los pozos (pistas,
+         estilos/umbrales, anotaciones, marcas, rangos), pila de 30.
+         NO deshace cargas, fusiones, actualizaciones ni borrados de
+         pozo: esas acciones piden confirmación y se avisan. */
+      const undoStack = U.createUndoStack(30);
+      function refreshUndoBtn() {
+        const b = el('lasUndoBtn');
+        if (!b) return;
+        const top = undoStack.peek();
+        b.disabled = !top;
+        b.textContent = top ? 'Deshacer: ' + top.label : 'Deshacer';
+      }
+      function pushUndo(label) {
+        if (!lasWells.length) return;
+        try {
+          undoStack.push({
+            label,
+            activeDepthIdx, activeTimeIdx, activeDomain,
+            currentTemplateName, currentTemplateRef: currentTemplateRef ? Object.assign({}, currentTemplateRef) : null,
+            wells: lasWells.map((w) => JSON.parse(JSON.stringify({
+              tracks: w.tracks || [], trackWidths: w.trackWidths || [], trackNames: w.trackNames || [],
+              colors: w.colors || {}, curveScales: w.curveScales || {}, curveStyles: w.curveStyles || {},
+              monitorCurves: w.monitorCurves || [], markers: w.markers || [],
+              annotations: w.annotations || [], selection: w.selection || null,
+              rangeTop: w.rangeTop, rangeBottom: w.rangeBottom,
+            }))),
+          });
+        } catch (_) { /* instantánea imposible: no bloquear la acción */ }
+        refreshUndoBtn();
+      }
+      function doUndo() {
+        const snap = undoStack.pop();
+        refreshUndoBtn();
+        if (!snap) { showNotice('Nada que deshacer.'); return; }
+        if (snap.wells.length !== lasWells.length) {
+          showNotice('No se puede deshacer «' + snap.label + '»: desde entonces se cargó o borró un pozo.');
+          return;
+        }
+        snap.wells.forEach((cfg, i) => { Object.assign(lasWells[i], cfg); });
+        currentTemplateName = snap.currentTemplateName;
+        currentTemplateRef = snap.currentTemplateRef;
+        if (templateSelect) templateSelect.value = templateValue(currentTemplateRef);
+        activeDomain = snap.activeDomain || activeDomain;
+        if (snap.activeTimeIdx >= 0) switchWell(snap.activeTimeIdx);
+        if (snap.activeDepthIdx >= 0) switchWell(snap.activeDepthIdx);
+        if (snap.activeDepthIdx < 0 && snap.activeTimeIdx < 0) {
+          renderCurveList(); renderBoxCards();
+          if (stateDepth) renderTracks('depth');
+          if (stateTime) renderTracks('time');
+        }
+        updateEventsCount(); updateFooterStatus(); scheduleWorkspaceSave();
+        showNotice('Deshecho: ' + snap.label + '.');
+      }
+      // Desplazamiento de alineación de una comparación (m o ms).
+      function alignOffsetOf(r) {
+        if (!r || !r.isCompare) return 0;
+        return U.sanitizeAlignOffset(r.style && r.style.alignOffset, r.sourceWell && r.sourceWell.indexIsTime);
+      }
+      function alignNote(r, state) {
+        const off = alignOffsetOf(r);
+        if (!off) return '';
+        return state && state.indexIsTime
+          ? 'desplaz. ' + (off >= 0 ? '+' : '') + U.fmtNum(off / 60000, 1) + ' min'
+          : 'desplaz. ' + (off >= 0 ? '+' : '') + U.fmtNum(off, 1) + ' m';
+      }
+      // Valor comparado que se ve en la coordenada x de pantalla.
+      function compareValueAt(r, x) {
+        return U.interpolateAt(x - alignOffsetOf(r), r.indexData, r.curve.data);
+      }
+      // Estadísticas de una serie en un tramo de pantalla, con
+      // alineación: la comparación se mide en su índice desplazado y
+      // min/max se reportan en coordenadas de pantalla.
+      function entryStatsInRange(r, v1, v2) {
+        const off = alignOffsetOf(r);
+        const j1 = findNearestIndexIn(v1 - off, r.indexData);
+        const j2 = findNearestIndexIn(v2 - off, r.indexData);
+        const stats = U.selectionStats(r.indexData, r.curve.data,
+          Math.min(j1, j2), Math.max(j1, j2), r.style.multiplier || 1, r.style.offset || 0);
+        if (off) {
+          if (isFinite(stats.minAt)) stats.minAt += off;
+          if (isFinite(stats.maxAt)) stats.maxAt += off;
+          if (isFinite(stats.firstAt)) stats.firstAt += off;
+          if (isFinite(stats.lastAt)) stats.lastAt += off;
+        }
+        return stats;
+      }
+      function goToIndexValue(domain, val) {
+        const state = getState(domain);
+        if (!state || !isFinite(val)) return;
+        const span = state.rangeBottom - state.rangeTop;
+        let top = val - span / 2;
+        top = Math.max(state.fullMin, Math.min(top, state.fullMax - span));
+        state.rangeTop = top; state.rangeBottom = top + span;
+        const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
+        const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
+        if (tInput) tInput.value = indexInputValue(state.rangeTop, state);
+        if (bInput) bInput.value = indexInputValue(state.rangeBottom, state);
+        activeDomain = domain;
+        updateCanvases(domain); updateFooterStatus();
+        if (document.body.classList.contains('presentation')) updatePresentationBar();
+      }
+      // Antigüedad del dato y seguir el último dato (sala/monitor).
+      function dataAgeText() {
+        const parts = [];
+        if (stateTime) {
+          parts.push('Último dato: ' + fullIndexLabel(stateTime.fullMax, stateTime) +
+            ' (' + U.formatAge(Date.now() - stateTime.fullMax) + ')');
+        }
+        if (stateDepth) {
+          parts.push('Fondo: ' + U.fmtNum(stateDepth.fullMax, 1) + ' m' +
+            (stateDepth.loadedAt ? ' · archivo cargado ' + U.formatAge(Date.now() - stateDepth.loadedAt) : ''));
+        }
+        return parts.join(' · ');
+      }
+      function refreshDataAge() {
+        const txt = dataAgeText();
+        const a = el('lasDataAge'); if (a) a.textContent = txt;
+        const b = el('lasBoxDataAge'); if (b) b.textContent = txt;
+      }
+      function followLatestIfEnabled() {
+        const chk = el('lasFollowLatest');
+        if (!document.body.classList.contains('presentation') || (chk && !chk.checked)) return;
+        ['depth', 'time'].forEach((domain) => {
+          const state = getState(domain);
+          if (!state) return;
+          const span = state.rangeBottom - state.rangeTop;
+          state.rangeBottom = state.fullMax;
+          state.rangeTop = Math.max(state.fullMin, state.fullMax - span);
+          updateCanvases(domain);
+        });
+        updatePresentationBar(); refreshDataAge();
+      }
       
       // Validación de plantillas: en parse-core.js (lista blanca).
       function loadCustomTemplates() {
@@ -375,6 +511,7 @@
             thresholdMin: base.thresholdMin != null ? base.thresholdMin : null,
             thresholdMax: base.thresholdMax != null ? base.thresholdMax : null,
             smoothing: false, smoothingWindow: undefined,
+            alignOffset: U.sanitizeAlignOffset(base.alignOffset, state.indexIsTime),
           };
         }
         if (!state.colors[key]) {
@@ -742,12 +879,43 @@
         presentationBarCache = key;
         if (title) title.textContent = titleText;
         if (range) range.textContent = rangeText;
+        refreshDataAge();
       }
+      let wakeLockSentinel = null;
+      async function requestWakeLock() {
+        // Sala: que la pantalla no se duerma, si el navegador lo
+        // permite; si no, silencio (sin avisos que tapen la gráfica).
+        try {
+          if (navigator.wakeLock && navigator.wakeLock.request) {
+            wakeLockSentinel = await navigator.wakeLock.request('screen');
+          }
+        } catch (_) { wakeLockSentinel = null; }
+      }
+      function releaseWakeLock() {
+        try { if (wakeLockSentinel) wakeLockSentinel.release(); } catch (_) { /* ya liberado */ }
+        wakeLockSentinel = null;
+      }
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && document.body.classList.contains('presentation')) requestWakeLock();
+      });
       function setPresentation(on) {
         document.body.classList.toggle('presentation', Boolean(on));
-        if (on) updatePresentationBar();
+        if (on) { updatePresentationBar(); refreshDataAge(); followLatestIfEnabled(); requestWakeLock(); }
+        else releaseWakeLock();
         window.dispatchEvent(new Event('resize'));
       }
+      if (el('lasGoLatestBtn')) el('lasGoLatestBtn').addEventListener('click', () => {
+        ['depth', 'time'].forEach((domain) => {
+          const state = getState(domain);
+          if (!state) return;
+          const span = state.rangeBottom - state.rangeTop;
+          state.rangeBottom = state.fullMax;
+          state.rangeTop = Math.max(state.fullMin, state.fullMax - span);
+          updateCanvases(domain);
+        });
+        updatePresentationBar(); refreshDataAge();
+      });
+      setInterval(refreshDataAge, 30000);
       if (el('lasPresentationBtn')) el('lasPresentationBtn').addEventListener('click', () => setPresentation(true));
       if (el('lasPresentationExit')) el('lasPresentationExit').addEventListener('click', () => setPresentation(false));
       document.addEventListener('keydown', (e) => {
@@ -771,12 +939,19 @@
       // CARGA DE ARCHIVOS: límites, resumen único y fusión explicada.
       const MAX_FILE_BYTES = 50 * 1024 * 1024;
       const MAX_FILES = 10;
+      // Primer minuto sin modal bloqueante: el resumen es un panel
+      // cerrable que no tapa la gráfica ni exige «Entendido».
       function showLoadSummary(lines) {
+          const panel = el('lasSummaryPanel');
           const body = el('lasSummaryBody');
-          if (!body) { showNotice(lines.join(' ')); return; }
+          if (!panel || !body) { showNotice(lines.join(' ')); return; }
           body.innerHTML = '<ul>' + lines.map(l => '<li>' + escapeHTML(l) + '</li>').join('') + '</ul>';
-          openModal('lasSummaryModal');
+          panel.classList.add('open');
       }
+      if (el('lasSummaryClose')) el('lasSummaryClose').addEventListener('click', () => {
+        const panel = el('lasSummaryPanel');
+        if (panel) panel.classList.remove('open');
+      });
       /* Parseo en Web Worker (Fase 5): la UI no se congela con archivos
          grandes. SheetJS solo se descarga si llega un Excel (dentro del
          worker, o en el respaldo). Cancelar = terminar el worker.
@@ -852,7 +1027,8 @@
         return { parsed: null, usedFallback: true, needReread: false };
       }
 
-      async function handleFiles(fileList) {
+      async function handleFiles(fileList, opts) {
+        const updateIdx = opts && Number.isInteger(opts.updateIdx) ? opts.updateIdx : -1;
         let files = Array.from(fileList || []);
         const summary = [];
         if (!files.length) return;
@@ -862,6 +1038,10 @@
           return;
         }
         loadingFiles = true;
+        if (updateIdx >= 0 && files.length > 1) {
+          summary.push('Actualizar pozo usa un solo archivo; se omitieron ' + (files.length - 1) + '.');
+          files = files.slice(0, 1);
+        }
         if (files.length > MAX_FILES) {
           summary.push('Solo se cargan los primeros ' + MAX_FILES + ' archivos; se omitieron ' + (files.length - MAX_FILES) + '.');
           files = files.slice(0, MAX_FILES);
@@ -880,6 +1060,10 @@
         if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
         let fallbackNoted = false;
         let loadedAny = false;
+        // Primer minuto: favoritas/plantilla de equipo/habitual deben
+        // estar cargadas antes de decidir la vista inicial.
+        if (!serverTemplatesLoaded) { try { await loadServerTemplates(); } catch (_) { /* locales siguen */ } }
+        try { await loadTemplatePrefs(); } catch (_) { /* sin prefs: no aplicar sola */ }
         const loadedDomains = new Set();
         try {
           for (let currentIndex = 0; currentIndex < files.length; currentIndex++) {
@@ -943,11 +1127,40 @@
               recordRecentFile(f.name, parsed);
               const mergeCheckbox = el('lasMergeCheckbox');
               const targetIdx = parsed.indexIsTime ? activeTimeIdx : activeDepthIdx;
-              // Fusionar SOLO si el usuario lo marcó explícitamente, y
-              // siempre en el pozo activo de ese dominio (nunca en un
-              // homónimo). Por defecto cada archivo es un pozo separado,
-              // listo para Comparar sin fusionar.
-              if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0 && lasWells[targetIdx]) {
+              // Actualizar pozo: reemplaza datos conservando vista.
+              // Gesto explícito («Actualizar…») o archivo que coincide
+              // con un pozo ya cargado (se pregunta; cancelar = pozo
+              // separado para Comparar). Nunca fusiona por defecto.
+              let updateTarget = -1;
+              let updatePreConfirmed = false;
+              if (updateIdx >= 0 && lasWells[updateIdx]) {
+                if (!!lasWells[updateIdx].indexIsTime !== !!parsed.indexIsTime) {
+                  summary.push(f.name + ': no actualiza «' + wellDisplayName(lasWells[updateIdx], updateIdx) +
+                    '» porque el dominio no coincide (' + (parsed.indexIsTime ? 'Tiempo' : 'Profundidad') +
+                    ' contra ' + (lasWells[updateIdx].indexIsTime ? 'Tiempo' : 'Profundidad') + '); no se cargó.');
+                  continue;
+                }
+                updateTarget = updateIdx;
+              } else if (!(mergeCheckbox && mergeCheckbox.checked)) {
+                const parsedName = (parsed.wellInfo && parsed.wellInfo.WELL) || '';
+                const matches = lasWells.map((w, i) => ({ w, i })).filter(({ w }) =>
+                  !!w.indexIsTime === !!parsed.indexIsTime &&
+                  ((parsedName && w.wellInfo && w.wellInfo.WELL === parsedName) || (f.name && w.fileName === f.name)));
+                if (matches.length) {
+                  const chosen = matches.find(({ i }) => i === targetIdx) || matches[0];
+                  if (confirm('«' + f.name + '» coincide con el pozo ya cargado «' + wellDisplayName(chosen.w, chosen.i) +
+                    '».\n\nAceptar: actualizarlo con este archivo conservando pistas, anotaciones, umbrales y vista.' +
+                    '\nCancelar: cargarlo como pozo separado para Comparar.')) {
+                    updateTarget = chosen.i;
+                    updatePreConfirmed = true;
+                  }
+                }
+              }
+              if (updateTarget >= 0) {
+                const upd = replaceWellData(updateTarget, parsed, f.name, updatePreConfirmed);
+                summary.push.apply(summary, upd.lines);
+                // Actualizar no dispara la plantilla habitual: la vista conservada manda.
+              } else if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0 && lasWells[targetIdx]) {
                 const currentWellName = wellDisplayName(lasWells[targetIdx], targetIdx);
                 const renamed = mergeParsedIntoActive(parsed, f.name, targetIdx);
                 summary.push(f.name + ': fusionado en el pozo activo ' + currentWellName + ' interpolando sobre su índice' +
@@ -959,6 +1172,7 @@
                 const applied = applyParsed(parsed, f.name);
                 summary.push(f.name + ': cargado como pozo separado (' + parsed.curves.length + ' curvas).' +
                   (lasWells.length > 1 ? ' Usa «Comparar» en el explorador para superponerlo sin fusionar.' : ''));
+                if (applied && applied.quick) summary.push(applied.quick);
                 if (applied && applied.overflowMnems && applied.overflowMnems.length) {
                   summary.push('Aviso: ' + applied.overflowMnems.length + ' curva(s) no entraron en las pistas iniciales (máximo 8 pistas × 10): ' +
                     applied.overflowMnems.slice(0, 12).join(', ') + (applied.overflowMnems.length > 12 ? '…' : '') +
@@ -981,7 +1195,7 @@
           loadingModal.style.display = 'none';
           if (fileInput) fileInput.value = '';
           if (summary.length) showLoadSummary(summary);
-          updateFooterStatus();
+          updateFooterStatus(); refreshDataAge(); followLatestIfEnabled();
           scheduleWorkspaceSave();
           if (loadedAny) {
             // Plantilla de una restauración solo-configuración: se
@@ -996,6 +1210,29 @@
         }
       }
       if (fileInput) fileInput.addEventListener('change', e => handleFiles(e.target.files));
+      if (el('lasUpdateFileInput')) el('lasUpdateFileInput').addEventListener('change', (e) => {
+        const idx = pendingUpdateIdx;
+        pendingUpdateIdx = -1;
+        handleFiles(e.target.files, { updateIdx: idx });
+        e.target.value = '';
+      });
+      if (el('lasUpdateWellBtn')) el('lasUpdateWellBtn').addEventListener('click', () => {
+        const idx = preferredDomain() === 'time' ? activeTimeIdx : activeDepthIdx;
+        if (idx < 0 || !lasWells[idx]) { showNotice('Carga un pozo primero para actualizarlo.'); return; }
+        pendingUpdateIdx = idx;
+        showNotice('Elige el archivo nuevo para actualizar «' + wellDisplayName(lasWells[idx], idx) +
+          '» conservando pistas, anotaciones, umbrales y vista.');
+        el('lasUpdateFileInput').click();
+      });
+      if (el('lasUndoBtn')) el('lasUndoBtn').addEventListener('click', doUndo);
+      document.addEventListener('keydown', (e) => {
+        const t = e.target;
+        const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+        if (typing) return;
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) {
+          e.preventDefault(); doUndo();
+        }
+      });
       ['dragenter','dragover'].forEach(ev => document.addEventListener(ev, e => e.preventDefault()));
       document.addEventListener('drop', e => {
           e.preventDefault();
@@ -1073,15 +1310,24 @@
           });
           // La comparación visible viaja también en «todas», con identidad.
           visibleEntries(state, domain).filter((r) => r.isCompare).forEach((r) => {
-            curves.push({ mnem: r.mnem, label: r.label, unit: r.style.customUnit || r.curve.unit || '',
-              data: r.curve.data, indexData: r.indexData, multiplier: r.style.multiplier || 1, offset: r.style.offset || 0 });
+            const align = alignOffsetOf(r);
+            curves.push({ mnem: r.mnem, label: r.label + (align ? ' (' + alignNote(r, state) + ')' : ''),
+              unit: r.style.customUnit || r.curve.unit || '',
+              data: r.curve.data,
+              indexData: align ? Float64Array.from(r.indexData, (x) => x + align) : r.indexData,
+              multiplier: r.style.multiplier || 1, offset: r.style.offset || 0 });
           });
         } else {
-          curves = visibleEntries(state, domain).map((r) => ({
-            mnem: r.mnem, label: r.label, unit: r.style.customUnit || r.curve.unit || '',
-            data: r.curve.data, indexData: r.isCompare ? r.indexData : undefined,
-            multiplier: r.style.multiplier || 1, offset: r.style.offset || 0,
-          }));
+          curves = visibleEntries(state, domain).map((r) => {
+            const align = alignOffsetOf(r);
+            return {
+              mnem: r.mnem, label: r.label + (align ? ' (' + alignNote(r, state) + ')' : ''),
+              unit: r.style.customUnit || r.curve.unit || '',
+              data: r.curve.data,
+              indexData: r.isCompare ? (align ? Float64Array.from(r.indexData, (x) => x + align) : r.indexData) : undefined,
+              multiplier: r.style.multiplier || 1, offset: r.style.offset || 0,
+            };
+          });
         }
         if (!curves.length) { msg.textContent = 'No hay curvas visibles en pistas para exportar.'; return; }
         const mnems = curves.map((c) => c.label);
@@ -1098,7 +1344,7 @@
       });
 
       // Imagen PNG / vista imprimible del tramo con encabezado y leyenda.
-      function composeReportCanvas(domain) {
+      function composeReportCanvas(domain, rangeMode) {
         const state = exportDomainState(domain);
         if (!state) return null;
         const tracksWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
@@ -1108,7 +1354,8 @@
         // Si hay selección medida, la imagen se RECORTA a ese tramo y
         // el encabezado anuncia ese rango real; sin selección, el
         // rango visible. Nunca se etiqueta un tramo que no se muestra.
-        const hasSelection = Boolean(state.selection && state.selection.start !== state.selection.end);
+        const hasSelection = rangeMode === 'visible' ? false
+          : Boolean(state.selection && state.selection.start !== state.selection.end);
         const range = rangeForExport(state, hasSelection ? 'selection' : 'visible');
         if (hasSelection) {
           range.top = Math.max(range.top, state.rangeTop);
@@ -1123,7 +1370,8 @@
           let lMin = st.customMin !== undefined && !isNaN(st.customMin) ? st.customMin : r.curve.min * mult + off;
           let lMax = st.customMax !== undefined && !isNaN(st.customMax) ? st.customMax : r.curve.max * mult + off;
           if (lMin > lMax) { const t = lMin; lMin = lMax; lMax = t; }
-          return { mnem: r.label + (r.style.lineType === 'dashed' ? ' (discontinua)' : '') + (st.smoothing ? ' (suavizada)' : ''),
+          return { mnem: r.label + (r.style.lineType === 'dashed' ? ' (discontinua)' : '') + (st.smoothing ? ' (suavizada)' : '') +
+            (alignOffsetOf(r) ? ' (' + alignNote(r, state) + ')' : ''),
             unit: st.customUnit || r.curve.unit || '', color: validColor(r.color),
             min: lMin, max: lMax, scale: r.scale };
         }));
@@ -1238,6 +1486,245 @@
       });
       if (el('lasPrintNowBtn')) el('lasPrintNowBtn').addEventListener('click', () => window.print());
 
+      // Paquete de turno en un clic: PNG + texto copiable + WhatsApp.
+      function shiftPackageData(domain, rangeMode) {
+        const state = exportDomainState(domain);
+        if (!state) return null;
+        const hasSelection = Boolean(state.selection && state.selection.start !== state.selection.end);
+        if (rangeMode === 'selection' && !hasSelection) return { error: 'No hay selección medida en ese dominio: arrastra sobre una pista o elige rango visible.' };
+        const range = rangeForExport(state, rangeMode === 'selection' ? 'selection' : 'visible');
+        const events = U.sanitizeAnnotations(state.annotations || [])
+          .filter((a) => a.val >= range.top && a.val <= range.bottom)
+          .map((a) => (a.domain === 'time' ? U.formatDateTime(a.val) : U.fmtNum(a.val, 1) + ' m') +
+            ' · ' + a.category + (a.mnem ? ' · ' + a.mnem : '') + ' · ' + a.text);
+        const stats = visibleEntries(state, domain).map((r) => {
+          const st = entryStatsInRange(r, range.top, range.bottom);
+          return { label: r.label, unit: r.style.customUnit || r.curve.unit || '',
+            mean: st.mean, min: st.min, max: st.max, n: st.n,
+            note: alignNote(r, state) || (r.style.smoothing ? 'suavizada en vista; estadística sobre datos reales' : '') };
+        });
+        const text = U.shiftPackageText({
+          wellName: wellDisplayName(state, domain === 'time' ? activeTimeIdx : activeDepthIdx),
+          fileName: state.fileName, indexIsTime: state.indexIsTime,
+          rangeTop: range.top, rangeBottom: range.bottom,
+          rangeLabel: rangeMode === 'selection' ? 'selección medida' : 'rango visible',
+          generatedAt: U.formatDateTime(Date.now()), username: currentUsername,
+          events, stats,
+          notes: [dataAgeText()].filter(Boolean),
+        });
+        return { state, domain, rangeMode, text };
+      }
+      function refreshShiftPackage() {
+        const domain = el('lasShiftDomain').value;
+        const rangeMode = el('lasShiftRange').value;
+        const msg = el('lasShiftMsg');
+        const data = shiftPackageData(domain, rangeMode);
+        if (!data || data.error) {
+          el('lasShiftText').value = '';
+          msg.textContent = data ? data.error : 'Ese dominio no está activo.';
+          el('lasShiftWhatsApp').href = 'https://wa.me/';
+          return null;
+        }
+        msg.textContent = '';
+        el('lasShiftText').value = data.text;
+        el('lasShiftWhatsApp').href = U.whatsappShareUrl(data.text);
+        return data;
+      }
+      function shiftCanvasBlob() {
+        const data = refreshShiftPackage();
+        if (!data) return Promise.resolve(null);
+        const out = composeReportCanvas(data.domain, data.rangeMode);
+        if (!out) { el('lasShiftMsg').textContent = 'No se pudo generar la imagen del tramo.'; return Promise.resolve(null); }
+        return new Promise((resolve) => out.canvas.toBlob(resolve, 'image/png'));
+      }
+      if (el('lasShiftBtn')) el('lasShiftBtn').addEventListener('click', () => {
+        if (!stateDepth && !stateTime) { showNotice('Carga datos primero para el paquete de turno.'); return; }
+        const sel = el('lasShiftDomain');
+        sel.querySelector('option[value="depth"]').disabled = !stateDepth;
+        sel.querySelector('option[value="time"]').disabled = !stateTime;
+        sel.value = preferredDomain();
+        const st = exportDomainState(sel.value);
+        el('lasShiftRange').value = st && st.selection && st.selection.start !== st.selection.end ? 'selection' : 'visible';
+        refreshShiftPackage();
+        openModal('lasShiftModal');
+      });
+      ['lasShiftDomain', 'lasShiftRange'].forEach((id) => {
+        if (el(id)) el(id).addEventListener('change', refreshShiftPackage);
+      });
+      if (el('lasShiftCopyTextBtn')) el('lasShiftCopyTextBtn').addEventListener('click', async () => {
+        const data = refreshShiftPackage();
+        if (!data) return;
+        try {
+          await navigator.clipboard.writeText(data.text);
+          el('lasShiftMsg').textContent = 'Texto del paquete copiado.';
+        } catch (_) {
+          const ta = el('lasShiftText');
+          ta.focus(); ta.select();
+          el('lasShiftMsg').textContent = 'El navegador no dejó copiar solo: el texto quedó seleccionado, cópialo con Ctrl+C.';
+        }
+      });
+      if (el('lasShiftDownloadBtn')) el('lasShiftDownloadBtn').addEventListener('click', async () => {
+        const blob = await shiftCanvasBlob();
+        if (!blob) return;
+        const domain = el('lasShiftDomain').value;
+        const state = exportDomainState(domain);
+        downloadBlob(blob, U.safeFilename(wellDisplayName(state, 0) + '-' + domain + '-turno', 'perseus-turno') + '.png');
+        el('lasShiftMsg').textContent = 'PNG del paquete descargado.';
+      });
+      if (el('lasShiftCopyImageBtn')) el('lasShiftCopyImageBtn').addEventListener('click', async () => {
+        const blob = await shiftCanvasBlob();
+        if (!blob) return;
+        try {
+          if (!navigator.clipboard || !navigator.clipboard.write || typeof ClipboardItem === 'undefined') {
+            throw new Error('sin-portapapeles-imagen');
+          }
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          el('lasShiftMsg').textContent = 'Imagen copiada al portapapeles: pégala en el chat o reporte.';
+        } catch (_) {
+          const domain = el('lasShiftDomain').value;
+          const state = exportDomainState(domain);
+          downloadBlob(blob, U.safeFilename(wellDisplayName(state, 0) + '-' + domain + '-turno', 'perseus-turno') + '.png');
+          el('lasShiftMsg').textContent = 'Este navegador no permite copiar la imagen: se descargó el PNG para adjuntarlo.';
+        }
+      });
+
+      // Cruces de umbral, extremos y marca de revisión local por usuario.
+      function reviewKey() { return currentUsername ? 'perseus_review:' + currentUsername.toLowerCase() : null; }
+      function lastFiniteValue(well, curve) {
+        const pos = finitePositions(well.depth.data);
+        for (let k = pos.length - 1; k >= 0; k--) {
+          const v = curve.data[pos[k]];
+          if (v != null && isFinite(v)) {
+            const st = well.curveStyles[curve.mnem] || {};
+            return v * (st.multiplier || 1) + (st.offset || 0);
+          }
+        }
+        return NaN;
+      }
+      function buildReviewSnapshot() {
+        const wells = {};
+        lasWells.forEach((w, i) => {
+          const key = (w.indexIsTime ? 'time' : 'depth') + '|' + wellDisplayName(w, i) + '|' + (w.fileName || '');
+          const curves = {};
+          w.curves.filter((c) => c !== w.depth).forEach((c) => {
+            const st = w.curveStyles[c.mnem] || {};
+            curves[c.mnem] = { last: lastFiniteValue(w, c), unit: st.customUnit || c.unit || '' };
+          });
+          wells[key] = {
+            label: wellDisplayName(w, i) + ' (' + (w.indexIsTime ? 'Tiempo' : 'Profundidad') + ')',
+            rows: w.depth.data.length, fullMin: w.fullMin, fullMax: w.fullMax,
+            indexIsTime: !!w.indexIsTime, curves,
+          };
+        });
+        return { at: new Date().toISOString(), wells };
+      }
+      function loadReviewMark() {
+        const key = reviewKey();
+        if (!key) return null;
+        try {
+          const raw = JSON.parse(localStorage.getItem(key) || 'null');
+          return raw && raw.at && raw.wells ? raw : null;
+        } catch (_) { return null; }
+      }
+      function renderThresholdPanel() {
+        const domain = el('lasThresholdDomain').value;
+        const scope = el('lasThresholdScope').value;
+        const state = exportDomainState(domain);
+        const list = el('lasThresholdList');
+        const msg = el('lasThresholdMsg');
+        // Qué cambió desde la última revisión (marca local por usuario).
+        const mark = loadReviewMark();
+        const reviewBox = el('lasReviewBox');
+        if (mark) {
+          const changes = U.reviewChanges(mark, buildReviewSnapshot());
+          reviewBox.innerHTML = '<div class="pxv-j-4">Qué cambió desde tu última revisión (' +
+            escapeHTML(new Date(mark.at).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' })) + ')</div>' +
+            (changes.length
+              ? '<ul>' + changes.slice(0, 30).map((l) => '<li>' + escapeHTML(l) + '</li>').join('') + '</ul>' +
+                (changes.length > 30 ? '<p class="pxv-help-note">… y ' + (changes.length - 30) + ' cambio(s) más.</p>' : '')
+              : '<p class="pxv-help-note">Sin cambios en filas, rango ni últimos valores desde la marca.</p>');
+        } else {
+          reviewBox.innerHTML = '<div class="pxv-j-4">Qué cambió desde tu última revisión</div>' +
+            '<p class="pxv-help-note">Aún no hay marca de revisión en este navegador para tu usuario. Pulsa «Marcar revisión ahora» y al volver verás aquí filas/rango nuevos y cambios de último valor.</p>';
+        }
+        if (!state) { list.innerHTML = ''; msg.textContent = 'Ese dominio no está activo.'; return; }
+        const hasSelection = Boolean(state.selection && state.selection.start !== state.selection.end);
+        if (scope === 'selection' && !hasSelection) {
+          list.innerHTML = '';
+          msg.textContent = 'No hay selección medida en ese dominio: arrastra sobre una pista o elige rango visible.';
+          return;
+        }
+        msg.textContent = '';
+        const range = rangeForExport(state, scope === 'selection' ? 'selection' : 'visible');
+        const at = (v) => state.indexIsTime ? U.formatDateTime(v) : U.fmtNum(v, 1) + ' m';
+        const withThreshold = visibleEntries(state, domain).filter((r) => {
+          const thr = U.sanitizeThresholds(r.style);
+          return thr.thresholdMin != null || thr.thresholdMax != null;
+        });
+        if (!withThreshold.length) {
+          list.innerHTML = '<p class="pxv-help-note">Ninguna curva visible tiene umbral en este dominio. Pon umbral mín/máx en la configuración de pista (engrane) y vuelve aquí. El umbral es referencia visual, no alarma certificada.</p>';
+          return;
+        }
+        list.innerHTML = withThreshold.map((r, ri) => {
+          const thr = U.sanitizeThresholds(r.style);
+          const opts = { rangeTop: range.top, rangeBottom: range.bottom,
+            thresholdMin: thr.thresholdMin, thresholdMax: thr.thresholdMax,
+            multiplier: r.style.multiplier || 1, offset: r.style.offset || 0,
+            alignOffset: alignOffsetOf(r), limit: 100 };
+          const crossings = U.thresholdCrossings(r.indexData, r.curve.data, opts);
+          const extremes = U.extremesInRange(r.indexData, r.curve.data, opts);
+          const unit = r.style.customUnit || r.curve.unit || '';
+          const thrTxt = [thr.thresholdMin != null ? 'mín ' + U.fmtNum(thr.thresholdMin) : '',
+            thr.thresholdMax != null ? 'máx ' + U.fmtNum(thr.thresholdMax) : ''].filter(Boolean).join(' · ');
+          return '<div class="las-threshold-curve"><div class="las-threshold-head"><b>' + escapeHTML(r.label) +
+            (unit ? ' (' + escapeHTML(unit) + ')' : '') + '</b><span>Umbral ' + escapeHTML(thrTxt) +
+            (alignOffsetOf(r) ? ' · ' + escapeHTML(alignNote(r, state)) : '') + '</span></div>' +
+            '<div class="las-threshold-actions">' +
+            (crossings.length ? '<button type="button" class="las-demo-btn" data-thr-go="' + crossings[0].x + '">Ir al primer cruce (' + escapeHTML(at(crossings[0].x)) + ')</button>' : '') +
+            (extremes.n ? '<button type="button" class="las-demo-btn" data-thr-go="' + extremes.maxAt + '">Ir al máximo ' + U.fmtNum(extremes.max) + ' (' + escapeHTML(at(extremes.maxAt)) + ')</button>' +
+              '<button type="button" class="las-demo-btn" data-thr-go="' + extremes.minAt + '">Ir al mínimo ' + U.fmtNum(extremes.min) + ' (' + escapeHTML(at(extremes.minAt)) + ')</button>' : '') +
+            '</div>' +
+            (crossings.length
+              ? '<ul class="las-crossing-list">' + crossings.slice(0, 20).map((c) =>
+                  '<li><button type="button" class="las-crossing-btn" data-thr-go="' + c.x + '">' +
+                  escapeHTML(at(c.x)) + '</button> ' + escapeHTML(c.direction) + ' (' + U.fmtNum(c.level) +
+                  (unit ? ' ' + escapeHTML(unit) : '') + '): ' + U.fmtNum(c.from) + ' → ' + U.fmtNum(c.to) + '</li>').join('') + '</ul>' +
+                (crossings.length > 20 ? '<p class="pxv-help-note">… y ' + (crossings.length - 20) + ' cruce(s) más en el rango.</p>' : '')
+              : '<p class="pxv-help-note">Sin cruces en el rango elegido.</p>') +
+            '</div>';
+        }).join('');
+        list.querySelectorAll('[data-thr-go]').forEach((btn) => btn.addEventListener('click', () => {
+          closeModal('lasThresholdModal');
+          goToIndexValue(domain, Number(btn.dataset.thrGo));
+        }));
+      }
+      if (el('lasThresholdBtn')) el('lasThresholdBtn').addEventListener('click', () => {
+        if (!stateDepth && !stateTime) { showNotice('Carga datos primero para ver cruces de umbral.'); return; }
+        const sel = el('lasThresholdDomain');
+        sel.querySelector('option[value="depth"]').disabled = !stateDepth;
+        sel.querySelector('option[value="time"]').disabled = !stateTime;
+        sel.value = preferredDomain();
+        const st = exportDomainState(sel.value);
+        el('lasThresholdScope').value = st && st.selection && st.selection.start !== st.selection.end ? 'selection' : 'visible';
+        renderThresholdPanel();
+        openModal('lasThresholdModal');
+      });
+      ['lasThresholdDomain', 'lasThresholdScope'].forEach((id) => {
+        if (el(id)) el(id).addEventListener('change', renderThresholdPanel);
+      });
+      if (el('lasReviewMarkBtn')) el('lasReviewMarkBtn').addEventListener('click', () => {
+        const key = reviewKey();
+        if (!key) { showNotice('Espera a que cargue tu sesión para marcar la revisión.'); return; }
+        try {
+          localStorage.setItem(key, JSON.stringify(buildReviewSnapshot()));
+          showNotice('Revisión marcada: al volver, «Cruces de umbral y revisión» mostrará qué cambió.');
+          renderThresholdPanel();
+        } catch (_) {
+          showNotice('No se pudo guardar la marca de revisión en este navegador.');
+        }
+      });
+
+
       // Anotaciones de evento (personales, en autoguardado por usuario).
       function openAnnotation(domain, val, mnem, trackIndex, existing) {
         const state = exportDomainState(domain);
@@ -1262,6 +1749,7 @@
         if (!text) { el('lasAnnotationMsg').textContent = 'Escribe la nota del evento.'; return; }
         const well = lasWells[annotationDraft.wellIdx] || exportDomainState(annotationDraft.domain);
         if (!well) return;
+        pushUndo(annotationDraft.id ? 'editar anotación' : 'anotar evento');
         if (!Array.isArray(well.annotations)) well.annotations = [];
         const category = el('lasAnnotationCategory').value;
         if (annotationDraft.id) {
@@ -1322,6 +1810,7 @@
         if (!ann) return;
         if (delBtn) {
           if (!confirm('¿Borrar esta anotación?')) return;
+          pushUndo('borrar anotación');
           well.annotations = well.annotations.filter((a) => a.id !== id);
           // Borrar la anotación borra también su marca en la gráfica
           // (por id; en marcas viejas sin id, la que coincide en
@@ -1424,6 +1913,7 @@
       }
       if (el('lasMeasureBtn')) el('lasMeasureBtn').addEventListener('click', () => {
         measureMode = !measureMode;
+        document.body.classList.toggle('measure-mode', measureMode);
         el('lasMeasureBtn').setAttribute('aria-pressed', String(measureMode));
         el('lasMeasureBtn').classList.toggle('las-measure-active', measureMode);
         showNotice(measureMode ? 'Modo medir: arrastra sobre una pista para ver estadísticas del tramo.' : 'Modo medir desactivado.');
@@ -1803,6 +2293,8 @@
           markers: w.markers || [], annotations: U.sanitizeAnnotations(w.annotations || []), tracks: w.tracks || [],
           trackWidths: w.trackWidths || [], monitorCurves: w.monitorCurves || [],
           selection: w.selection || null,
+          loadedAt: w.loadedAt || null,
+          pendingCalculatedDefs: (w.pendingCalculatedDefs || []).map((d) => U.sanitizeCalculatedDef(d)).filter(Boolean),
           rangeTop: w.rangeTop, rangeBottom: w.rangeBottom,
           fullMin: w.fullMin, fullMax: w.fullMax, searchQuery: w.searchQuery || '',
         };
@@ -1958,6 +2450,8 @@
             trackNames: w.trackNames || [], markers: w.markers || [], annotations: U.sanitizeAnnotations(w.annotations || []),
             tracks: w.tracks || [], trackWidths: w.trackWidths || [],
             monitorCurves: w.monitorCurves || [], selection: w.selection || null,
+            loadedAt: w.loadedAt || null,
+            pendingCalculatedDefs: (w.pendingCalculatedDefs || []).map((d) => U.sanitizeCalculatedDef(d)).filter(Boolean),
             rangeTop: w.rangeTop, rangeBottom: w.rangeBottom,
             fullMin: w.fullMin, fullMax: w.fullMax,
             scrollBarEl: null, scrollContentEl: null, isSyncingScroll: false,
@@ -2017,6 +2511,7 @@
         pendingRestore = null;
         restoreOffered = false;
         pendingConfigTemplate = null;
+        undoStack.clear(); refreshUndoBtn();
         habitualAppliedDomains.clear();
         currentTemplateName = null; currentTemplateRef = null;
         if (templateSelect) templateSelect.value = '';
@@ -2512,6 +3007,7 @@
           if (templateSelect) templateSelect.value = templateValue(currentTemplateRef);
           return false;
         }
+        pushUndo('aplicar plantilla ' + ref.name);
         let skippedCalc = 0, skippedCompare = 0;
         const missingOwn = [];
         (tpl.calculatedDefs || []).forEach((def) => { try { upsertCalculatedCurve(st, def); } catch (_) { skippedCalc++; } });
@@ -2555,6 +3051,7 @@
         if (key === 'drilling') rest = [ ['TORQ', 'RPM'], ['ROP'], ['WOB'], [] ];
         else if (key === 'pressures') rest = [ ['SPP'], ['GPM'], [], [] ];
         else return false;
+        pushUndo('aplicar plantilla predefinida');
         currentTemplateName = null;
         currentTemplateRef = { kind: 'preset', id: null, name: key, domain: stateDepth ? 'depth' : 'time' };
         ['depth', 'time'].forEach((d) => {
@@ -2659,7 +3156,27 @@
             const sm = U.sanitizeSmoothing(s, state.indexIsTime);
             html += `<tr data-entry-idx="${ei}"><td class="pxv-j-7">${escapeHTML(r.label)}${c.calculated ? ' ƒx' : ''}</td><td class="pxv-j-8"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''} aria-label="Ver ${escapeHTML(r.label)}"></td><td><input type="color" class="las-native-color cfg-color pxv-j-9" value="${U.colorToHex(r.color)}"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Discontinua</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${r.scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${r.scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><select class="cfg-unit-preset" aria-label="Preset de unidades de ${escapeHTML(r.label)}">${presetOptions}</select></td><td><input type="number" class="cfg-factor pxv-j-10" value="${s.multiplier || 1}" step="any"></td><td><input type="number" class="cfg-offset pxv-j-10" value="${s.offset || 0}" step="any"></td><td><input type="number" class="cfg-thr-min" value="${s.thresholdMin == null ? '' : s.thresholdMin}" step="any" placeholder="—" aria-label="Umbral mínimo de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-thr-max" value="${s.thresholdMax == null ? '' : s.thresholdMax}" step="any" placeholder="—" aria-label="Umbral máximo de ${escapeHTML(r.label)}"></td><td class="pxv-j-8"><input type="checkbox" class="cfg-smoothing" ${sm.smoothing ? 'checked' : ''} aria-label="Suavizado visual de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-smoothing-window" value="${sm.smoothingWindow || winDefault}" step="any" min="${state.indexIsTime ? 1 : 0.1}" max="${state.indexIsTime ? 3600 : 500}" aria-label="Ventana de suavizado en ${winUnit}"></td><td><button type="button" class="las-demo-btn cfg-autoscale" data-entry-idx="${ei}" title="Escala P1–P99 del rango visible">P1–P99</button></td></tr>`;
          });
-         html += `</tbody></table><p class="pxv-help-note">Umbrales: referencia visual en pista y monitor, no alarma certificada. Déjalos vacíos para no vigilar. Autoescala P1–P99 usa el rango visible y rellena Min/Max; se aplica al guardar.</p><p class="pxv-help-note">Suavizado: promedio móvil centrado SOLO visual, apagado por defecto. La línea suavizada va sobre la original tenue; no cambia datos, estadísticas ni exportación. Ventana en ${state.indexIsTime ? 'segundos (1–3600, defecto 30)' : 'metros (0.1–500, defecto 10)'}.</p><p class="pxv-help-note">Preset de unidades: rellena factor, desfase y unidad destino con el factor exacto; puedes ajustarlos después. Se aplica al guardar y nunca se convierte solo al cargar.</p></div>`; body.innerHTML = html;
+         html += '</tbody></table>';
+         const compareEntries = entries.map((entry, ei) => ({ entry, ei, r: resolveEntry(entry, state, domain) }))
+           .filter((x) => x.r && x.r.isCompare);
+         if (compareEntries.length) {
+           const alignUnit = state.indexIsTime ? 'min' : 'm';
+           const steps = state.indexIsTime ? [-60, -10, 10, 60] : [-10, -1, 1, 10];
+           html += '<div class="las-align-box"><div class="pxv-j-4">Alineación de comparación</div>' +
+             '<p class="pxv-help-note">Desplazamiento en ' + (state.indexIsTime ? 'minutos' : 'metros') +
+             ' de la serie comparada para correlacionar formaciones o turnos. Se aplica en gráfica, tooltip, medición (con delta), CSV y PNG, y se guarda en autoguardado y plantilla. Positivo = la comparación se mueve hacia ' +
+             (state.indexIsTime ? 'adelante en el tiempo' : 'mayor profundidad') + '.</p>' +
+             compareEntries.map(({ ei, r }) => {
+               const shown = state.indexIsTime ? alignOffsetOf(r) / 60000 : alignOffsetOf(r);
+               return '<div class="las-align-row" data-align-idx="' + ei + '"><span>' + escapeHTML(r.label) + '</span>' +
+                 steps.slice(0, 2).map((st) => '<button type="button" class="las-demo-btn las-align-step" data-step="' + st + '">' + st + '</button>').join('') +
+                 '<input type="number" class="cfg-align pxv-input" step="any" value="' + U.fmtNum(shown, 2) +
+                 '" aria-label="Desplazamiento de ' + escapeHTML(r.label) + ' en ' + alignUnit + '"><span>' + alignUnit + '</span>' +
+                 steps.slice(2).map((st) => '<button type="button" class="las-demo-btn las-align-step" data-step="' + st + '">+' + st + '</button>').join('') +
+                 '<button type="button" class="las-demo-btn las-align-reset">Restablecer</button></div>';
+             }).join('') + '</div>';
+         }
+         html += `<p class="pxv-help-note">Umbrales: referencia visual en pista y monitor, no alarma certificada. Déjalos vacíos para no vigilar. Autoescala P1–P99 usa el rango visible y rellena Min/Max; se aplica al guardar.</p><p class="pxv-help-note">Suavizado: promedio móvil centrado SOLO visual, apagado por defecto. La línea suavizada va sobre la original tenue; no cambia datos, estadísticas ni exportación. Ventana en ${state.indexIsTime ? 'segundos (1–3600, defecto 30)' : 'metros (0.1–500, defecto 10)'}.</p><p class="pxv-help-note">Preset de unidades: rellena factor, desfase y unidad destino con el factor exacto; puedes ajustarlos después. Se aplica al guardar y nunca se convierte solo al cargar.</p></div>`; body.innerHTML = html;
          body.querySelectorAll('.cfg-unit-preset').forEach((sel) => sel.addEventListener('change', () => {
             const preset = U.unitPresetById(sel.value); if (!preset) return;
             const tr = sel.closest('tr');
@@ -2684,13 +3201,21 @@
             const tr = btn.closest('tr');
             const factor = parseFloat(tr.querySelector('.cfg-factor').value) || 1;
             const off = parseFloat(tr.querySelector('.cfg-offset').value) || 0;
-            const i1 = findNearestIndexIn(state.rangeTop, r.indexData); const i2 = findNearestIndexIn(state.rangeBottom, r.indexData);
+            const i1 = findNearestIndexIn(state.rangeTop - alignOffsetOf(r), r.indexData); const i2 = findNearestIndexIn(state.rangeBottom - alignOffsetOf(r), r.indexData);
             const sc = U.percentileScale(r.curve.data, Math.min(i1, i2), Math.max(i1, i2), factor, off, 1, 99);
             if (!sc) { showNotice('Sin datos en el rango visible para autoescalar ' + r.label + '.'); return; }
             tr.querySelector('.cfg-min').value = Number(sc.min.toFixed(4));
             tr.querySelector('.cfg-max').value = Number(sc.max.toFixed(4));
             showNotice('Autoescala P1–P99 para ' + r.label + ': ' + U.fmtNum(sc.min) + ' a ' + U.fmtNum(sc.max) + ' (se aplica al guardar).');
          }));
+         body.querySelectorAll('.las-align-row').forEach((row) => {
+            const input = row.querySelector('.cfg-align');
+            row.querySelectorAll('.las-align-step').forEach((btn) => btn.addEventListener('click', () => {
+              input.value = U.fmtNum((parseFloat(input.value) || 0) + Number(btn.dataset.step), 2);
+            }));
+            const reset = row.querySelector('.las-align-reset');
+            if (reset) reset.addEventListener('click', () => { input.value = '0'; });
+         });
          openModal('lasConfigModal'); el('lasModalSaveBtn').onclick = () => saveTrackConfig(ti, targetConfigDomain);
       }
       function saveTrackConfig(ti, domain) {
@@ -2711,6 +3236,7 @@
             if (err) validationError = r.label + ': ' + err;
          });
          if (validationError) { showNotice(validationError); return; }
+         pushUndo('configuración de pista');
          state.trackNames[ti] = el('lasConfigTrackName').value.trim();
          el('lasModalBody').querySelectorAll('tr[data-entry-idx]').forEach(tr => {
             const entry = (state.tracks[ti] || [])[Number(tr.dataset.entryIdx)];
@@ -2728,6 +3254,14 @@
             const sm = U.sanitizeSmoothing({ smoothing: tr.querySelector('.cfg-smoothing').checked,
               smoothingWindow: parseFloat(tr.querySelector('.cfg-smoothing-window').value) }, state.indexIsTime);
             s.smoothing = sm.smoothing; s.smoothingWindow = sm.smoothingWindow;
+         });
+         el('lasModalBody').querySelectorAll('.las-align-row').forEach((row) => {
+            const entry = (state.tracks[ti] || [])[Number(row.dataset.alignIdx)];
+            const r = resolveEntry(entry, state, domain); if (!r) return;
+            const shown = parseFloat(row.querySelector('.cfg-align').value);
+            const raw = isFinite(shown) ? (state.indexIsTime ? shown * 60000 : shown) : 0;
+            if (!state.curveStyles[r.key]) state.curveStyles[r.key] = {};
+            state.curveStyles[r.key].alignOffset = U.sanitizeAlignOffset(raw, state.indexIsTime);
          });
          closeModal('lasConfigModal'); renderCurveList(); renderTracks(domain); renderBoxCards(); scheduleWorkspaceSave();
       }
@@ -2749,6 +3283,7 @@
       });
 
       if(el('lasMonitorSaveBtn')) el('lasMonitorSaveBtn').addEventListener('click', () => {
+         pushUndo('curvas del monitor');
          if(stateDepth) stateDepth.monitorCurves = [];
          if(stateTime) stateTime.monitorCurves = [];
          const checks = el('lasMonitorModalBody').querySelectorAll('input[type="checkbox"]:checked');
@@ -2809,13 +3344,127 @@
           return renamed;
       }
 
+      // Actualizar un pozo con archivo nuevo: reemplaza datos sin
+      // fusionar, conserva pistas/anotaciones/umbrales/estilos por
+      // mnemotécnico, plantilla/vista, monitor y rango (si la vista
+      // seguía el fondo, sigue el fondo nuevo). Avisa filas nuevas,
+      // rango nuevo y curvas nuevas o desaparecidas.
+      function replaceWellData(idx, parsed, fileName, preConfirmed) {
+        const well = lasWells[idx];
+        const lines = [];
+        if (!well) return { applied: false, lines: ['No se encontró el pozo a actualizar; no se cargó.'] };
+        const oldMnems = well.curves.filter((c) => c !== well.depth && !c.calculated).map((c) => c.mnem);
+        const newMnems = parsed.curves.filter((c) => c !== parsed.depth).map((c) => c.mnem);
+        const diff = U.diffWellUpdate(
+          { indexData: well.depth.data, mnems: oldMnems },
+          { indexData: parsed.depth.data, mnems: newMnems });
+        const rangeTxt = (min, max) => parsed.indexIsTime
+          ? U.formatDateTime(min) + ' a ' + U.formatDateTime(max)
+          : U.fmtNum(min, 1) + ' a ' + U.fmtNum(max, 1) + ' m';
+        const diffLines = [
+          'Filas: ' + diff.oldRows.toLocaleString('es-MX') + ' → ' + diff.newRows.toLocaleString('es-MX') +
+            ' (' + (diff.rowsDelta >= 0 ? '+' : '') + diff.rowsDelta.toLocaleString('es-MX') + ')' +
+            (diff.rowsBeyondOldRange ? '; ' + diff.rowsBeyondOldRange.toLocaleString('es-MX') + ' filas fuera del rango anterior' : '') + '.',
+          'Rango: ' + rangeTxt(diff.oldMin, diff.oldMax) + ' → ' + rangeTxt(diff.newMin, diff.newMax) + '.',
+          diff.addedMnems.length ? 'Curvas nuevas: ' + diff.addedMnems.join(', ') + '.' : 'Sin curvas nuevas.',
+          diff.removedMnems.length
+            ? 'Curvas que ya no vienen (quedan fuera de pistas/monitor; su configuración se conserva por si vuelven): ' + diff.removedMnems.join(', ') + '.'
+            : 'Ninguna curva desapareció.',
+        ];
+        if (!preConfirmed && !confirm('Actualizar «' + wellDisplayName(well, idx) + '» con «' + fileName +
+          '» reemplazando sus datos (sin fusionar) y conservando pistas, anotaciones, umbrales y vista?\n\n' +
+          diffLines.join('\n') + '\n\nEsta actualización de datos no se puede deshacer.')) {
+          return { applied: false, lines: [fileName + ': actualización cancelada; el pozo quedó como estaba y el archivo no se cargó.'] };
+        }
+        const oldName = wellDisplayName(well, idx);
+        const oldFileName = well.fileName || '';
+        const calcDefs = well.curves.filter((c) => c.calculated).map((c) => c.calculated)
+          .concat(well.pendingCalculatedDefs || []);
+        const wasFollowingBottom = well.rangeBottom >= well.fullMax - Math.max(1e-9, Math.abs(well.fullMax) * 1e-9);
+        const span = well.rangeBottom - well.rangeTop;
+        well.curves = parsed.curves;
+        well.depth = parsed.depth;
+        well.indexIsTime = !!parsed.indexIsTime;
+        if (parsed.wellInfo && Object.keys(parsed.wellInfo).length) well.wellInfo = parsed.wellInfo;
+        well.fileName = fileName;
+        well.loadedAt = Date.now();
+        well.curves.forEach((c, i) => {
+          c.sourceFile = fileName || 'Archivo Principal';
+          if (!well.colors[c.mnem]) well.colors[c.mnem] = PALETTE[i % PALETTE.length];
+          if (!well.curveScales[c.mnem]) well.curveScales[c.mnem] = 'lin';
+          if (!well.curveStyles[c.mnem]) {
+            well.curveStyles[c.mnem] = { visible: true, lineType: 'solid', lineWidth: 1.5,
+              customMin: undefined, customMax: undefined, customUnit: c.unit, multiplier: 1, offset: 0,
+              thresholdMin: null, thresholdMax: null, alignOffset: 0 };
+          }
+        });
+        well.fullMin = diff.newMin; well.fullMax = diff.newMax;
+        if (wasFollowingBottom) {
+          well.rangeBottom = well.fullMax;
+          well.rangeTop = Math.max(well.fullMin, well.fullMax - span);
+        } else {
+          well.rangeTop = Math.max(well.fullMin, Math.min(well.rangeTop, well.fullMax));
+          well.rangeBottom = Math.max(well.rangeTop, Math.min(well.rangeBottom, well.fullMax));
+          if (well.rangeBottom <= well.rangeTop) { well.rangeTop = well.fullMin; well.rangeBottom = well.fullMax; }
+        }
+        if (well.selection && (Math.min(well.selection.start, well.selection.end) < well.fullMin
+            || Math.max(well.selection.start, well.selection.end) > well.fullMax)) {
+          well.selection = null;
+          lines.push('La selección medida quedó fuera del rango nuevo y se retiró.');
+        }
+        // Calculadas: se recalculan sobre los datos nuevos; si faltan
+        // variables, la definición se conserva y se avisa.
+        const skippedCalc = [];
+        well.pendingCalculatedDefs = [];
+        calcDefs.forEach((def) => {
+          try { upsertCalculatedCurve(well, def); }
+          catch (_) { skippedCalc.push(def.mnem); well.pendingCalculatedDefs.push(def); }
+        });
+        if (skippedCalc.length) {
+          lines.push('Curvas calculadas sin recalcular (faltan variables en el archivo nuevo; definición conservada): ' + skippedCalc.join(', ') + '.');
+        }
+        // Comparaciones de otros pozos contra este: identidad nueva
+        // (nombre/archivo) y claves de estilo migradas, sin perder
+        // desplazamiento ni umbrales de la comparación.
+        const newName = wellDisplayName(well, idx);
+        if (newName !== oldName || fileName !== oldFileName) {
+          lasWells.forEach((other, oi) => {
+            if (oi === idx || !Array.isArray(other.tracks)) return;
+            other.tracks.forEach((track) => (track || []).forEach((entry) => {
+              if (!U.isCompareEntry(entry)) return;
+              const pointsHere = entry.wellIdx === idx ||
+                (entry.wellIdx == null && entry.wellName === oldName && (entry.fileName || '') === oldFileName);
+              if (!pointsHere) return;
+              const oldKey = U.entryKey(entry);
+              entry.wellName = newName;
+              entry.fileName = fileName;
+              const newKey = U.entryKey(entry);
+              if (oldKey !== newKey) {
+                ['colors', 'curveScales', 'curveStyles'].forEach((bag) => {
+                  if (other[bag] && other[bag][oldKey] !== undefined && other[bag][newKey] === undefined) {
+                    other[bag][newKey] = other[bag][oldKey];
+                  }
+                  if (other[bag]) delete other[bag][oldKey];
+                });
+              }
+            }));
+          });
+        }
+        lines.unshift(fileName + ': pozo «' + newName + '» actualizado conservando pistas, anotaciones, umbrales y vista (sin fusionar).');
+        lines.push.apply(lines, diffLines);
+        switchWell(idx);
+        renderCurveList(); renderBoxCards(); updateEventsCount(); updateFooterStatus(); refreshDataAge();
+        scheduleWorkspaceSave();
+        return { applied: true, lines };
+      }
       function applyParsed(parsed, fileName) {
         const newWell = {
            curves: parsed.curves, depth: parsed.depth, indexIsTime: !!parsed.indexIsTime,
            wellInfo: parsed.wellInfo || {}, fileName: fileName, colors: {}, curveScales: {},
            curveStyles: {}, trackNames: [], markers: [], annotations: [], tracks: [], trackWidths: [], monitorCurves: [],
            selection: null, rangeTop: null, rangeBottom: null, fullMin: null, fullMax: null,
-           scrollBarEl: null, scrollContentEl: null, isSyncingScroll: false, searchQuery: ''
+           scrollBarEl: null, scrollContentEl: null, isSyncingScroll: false, searchQuery: '',
+           loadedAt: Date.now()
         };
         
         newWell.curves.forEach((c, i) => { 
@@ -2841,16 +3490,80 @@
         }
 
         const others = newWell.curves.filter(c => c !== newWell.depth);
-        newWell.monitorCurves = others.slice(0, 4).map(c => c.mnem);
-
-        const plan = U.planInitialTracks(others.length);
-        newWell.tracks = plan.tracks.map((idxs) => idxs.map((i) => others[i].mnem));
-        newWell.trackWidths = Array(newWell.tracks.length).fill(240);
-        newWell.trackNames = Array(newWell.tracks.length).fill('');
-        const overflowMnems = plan.overflow.map((i) => others[i].mnem);
+        const domain = newWell.indexIsTime ? 'time' : 'depth';
+        // Primer minuto: vista rápida por favoritas o plantilla de
+        // equipo si existen (la habitual, si está activada, se aplica
+        // después y manda). Sin favoritas ni plantilla de equipo,
+        // primeras curvas del archivo, explicado en el resumen.
+        const habitualWillApply = Boolean(templatePrefs.autoApplyTemplate && templatePrefs.habitualName
+          && !habitualAppliedDomains.has(domain));
+        let teamTpl = null;
+        let teamMnems = [];
+        if (!habitualWillApply && !favoriteCurves.some((m) => others.some((c) => c.mnem === m))
+            && !lasWells.some((w) => !!w.indexIsTime === newWell.indexIsTime)) {
+          const found = (serverTemplates.shared || []).find((t) => t.domain === domain && t.data);
+          if (found) {
+            teamTpl = sanitizeTemplate(found.data);
+            if (teamTpl) {
+              teamMnems = [];
+              (teamTpl.tracks || []).forEach((t) => (t || []).forEach((entry) => {
+                if (!U.isCompareEntry(entry)) teamMnems.push(U.entryMnem(entry));
+              }));
+              (teamTpl.monitorCurves || []).forEach((m) => teamMnems.push(m));
+              teamTpl = Object.assign({}, teamTpl, { _name: found.name });
+            }
+          }
+        }
+        const quickPlan = habitualWillApply
+          ? { source: 'habitual', mnems: others.map((c) => c.mnem) }
+          : U.quickViewPlan({
+              available: others.map((c) => c.mnem),
+              favorites: favoriteCurves,
+              templateMnems: teamMnems,
+            });
+        let quick = '';
+        let overflowMnems = [];
+        if (quickPlan.source === 'plantilla-equipo' && teamTpl) {
+          newWell.tracks = (teamTpl.tracks || []).map((t) => (t || [])
+            .filter((entry) => !U.isCompareEntry(entry) && others.some((c) => c.mnem === U.entryMnem(entry))));
+          if (!newWell.tracks.length || !newWell.tracks.some((t) => t.length)) {
+            newWell.tracks = [quickPlan.mnems.slice(0, 10)];
+          }
+          newWell.trackWidths = (teamTpl.trackWidths || []).slice(0, newWell.tracks.length);
+          while (newWell.trackWidths.length < newWell.tracks.length) newWell.trackWidths.push(240);
+          newWell.trackNames = (teamTpl.trackNames || []).slice(0, newWell.tracks.length);
+          while (newWell.trackNames.length < newWell.tracks.length) newWell.trackNames.push('');
+          newWell.colors = Object.assign(newWell.colors, teamTpl.colors || {});
+          newWell.curveScales = Object.assign(newWell.curveScales, teamTpl.curveScales || {});
+          newWell.curveStyles = Object.assign(newWell.curveStyles, teamTpl.curveStyles || {});
+          newWell.monitorCurves = (teamTpl.monitorCurves || []).filter((m) => others.some((c) => c.mnem === m)).slice(0, 8);
+          if (!newWell.monitorCurves.length) newWell.monitorCurves = quickPlan.mnems.slice(0, 4);
+          quick = 'Vista rápida: plantilla de equipo «' + teamTpl._name + '» aplicada al cargar (curvas presentes: ' +
+            quickPlan.mnems.join(', ') + '). Puedes cambiarla en Plantillas.';
+        } else {
+          const chosen = quickPlan.source === 'favoritas'
+            ? others.filter((c) => quickPlan.mnems.includes(c.mnem))
+            : others;
+          const plan = U.planInitialTracks(chosen.length);
+          newWell.tracks = plan.tracks.map((idxs) => idxs.map((i) => chosen[i].mnem));
+          newWell.trackWidths = Array(newWell.tracks.length).fill(240);
+          newWell.trackNames = Array(newWell.tracks.length).fill('');
+          overflowMnems = plan.overflow.map((i) => chosen[i].mnem);
+          newWell.monitorCurves = chosen.slice(0, 4).map((c) => c.mnem);
+          if (quickPlan.source === 'favoritas') {
+            quick = 'Vista rápida: tus favoritas presentes en el archivo (' + quickPlan.mnems.join(', ') +
+              ') en pistas y monitor. El resto de curvas está en el explorador.';
+          } else if (quickPlan.source === 'habitual') {
+            quick = 'Vista rápida: se aplica tu plantilla habitual al terminar la carga.';
+          } else {
+            quick = 'Vista inicial: primeras curvas del archivo en pistas y monitor' +
+              (favoriteCurves.length ? ' (tus favoritas no vienen en este archivo)' : ' (sin favoritas ni plantilla de equipo para este dominio)') +
+              '. Marca favoritas con la estrella o guarda una plantilla para la próxima carga.';
+          }
+        }
 
         lasWells.push(newWell); switchWell(lasWells.length - 1);
-        return { well: newWell, overflowMnems };
+        return { well: newWell, overflowMnems, quick };
       }
 
       // RENDERIZADO DEL EXPLORADOR JERÁRQUICO COMPLETO
@@ -2969,6 +3682,7 @@
               if (state.tracks.length >= 8) { showNotice('No hay pista con espacio (máximo 8 pistas).'); return; }
               state.tracks.push([]); state.trackWidths.push(240); state.trackNames.push(''); ti = state.tracks.length - 1;
             }
+            pushUndo('añadir ' + m + ' a una pista');
             state.tracks[ti].push(m);
             recordRecent(m);
             renderCurveList(); renderTracks(state.indexIsTime ? 'time' : 'depth');
@@ -3055,9 +3769,17 @@
                         const jobGroup = document.createElement('div');
                         const jobHeader = document.createElement('div'); jobHeader.tabIndex = 0; jobHeader.setAttribute('role','button');
                         jobHeader.className = 'las-tree-job-header';
-                        jobHeader.innerHTML = `<span aria-hidden="true">▸</span><span class="pxv-j-14" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span>(${curves.length})</span><button type="button" class="las-delete-well-btn" title="Borrar este pozo cargado" aria-label="Borrar pozo ${escapeHTML(wellDisplayName(well, idx))}">Borrar pozo</button><span class="las-file-toggle pxv-j-19">${isJobExpanded ? '▼' : '▶'}</span>`;
+                        jobHeader.innerHTML = `<span aria-hidden="true">▸</span><span class="pxv-j-14" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span>(${curves.length})</span><button type="button" class="las-update-well-btn" title="Actualizar este pozo con un archivo nuevo conservando pistas, anotaciones, umbrales y vista" aria-label="Actualizar pozo ${escapeHTML(wellDisplayName(well, idx))} con archivo nuevo">Actualizar…</button><button type="button" class="las-delete-well-btn" title="Borrar este pozo cargado" aria-label="Borrar pozo ${escapeHTML(wellDisplayName(well, idx))}">Borrar pozo</button><span class="las-file-toggle pxv-j-19">${isJobExpanded ? '▼' : '▶'}</span>`;
                         const deleteWellBtn = jobHeader.querySelector('.las-delete-well-btn');
                         if (deleteWellBtn) deleteWellBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteWell(idx); });
+                        const updateWellBtn = jobHeader.querySelector('.las-update-well-btn');
+                        if (updateWellBtn) updateWellBtn.addEventListener('click', (e) => {
+                          e.stopPropagation();
+                          pendingUpdateIdx = idx;
+                          showNotice('Elige el archivo nuevo para actualizar «' + wellDisplayName(well, idx) +
+                            '» conservando pistas, anotaciones, umbrales y vista.');
+                          el('lasUpdateFileInput').click();
+                        });
 
                         const jobContent = document.createElement('div');
                         jobContent.style.cssText = `margin-left:6px; padding-left:6px; border-left:1px dashed var(--line); display:${isJobExpanded ? 'block' : 'none'}; margin-top:2px;`;
@@ -3119,6 +3841,7 @@
                                 const addBtn = row.querySelector('.las-add-curve-btn');
                                 if (addBtn) addBtn.addEventListener('click', (e) => {
                                     e.stopPropagation();
+                                    pushUndo(currentTrack >= 0 ? 'quitar ' + c.mnem + ' de su pista' : 'añadir ' + c.mnem + ' a una pista');
                                     if (currentTrack >= 0) {
                                         removeEntryFromTracks(well, c.mnem);
                                     } else {
@@ -3135,12 +3858,14 @@
                                 if (cmpBtn) cmpBtn.addEventListener('click', (e) => {
                                     e.stopPropagation();
                                     if (isComparing) {
+                                        pushUndo('quitar comparación de ' + c.mnem);
                                         removeEntryFromTracks(activeState, compareEntry);
                                         showNotice('Comparación de ' + c.mnem + ' retirada.');
                                     } else {
                                         const ownTrack = activeState.tracks.findIndex((t) => t.some((en) => !U.isCompareEntry(en) && U.entryMnem(en) === c.mnem));
+                                        pushUndo('comparar ' + c.mnem);
                                         const ti = addEntryToTrack(activeState, compareEntry, ownTrack >= 0 ? ownTrack : null);
-                                        if (ti < 0) { showNotice('No hay pista con espacio para comparar (máximo 8 pistas, 10 series por pista).'); return; }
+                                        if (ti < 0) { undoStack.pop(); refreshUndoBtn(); showNotice('No hay pista con espacio para comparar (máximo 8 pistas, 10 series por pista).'); return; }
                                         recordRecent(c.mnem);
                                         showNotice('Comparando ' + wellDisplayName(well, idx) + ' — ' + c.mnem + ' en la pista ' + (ti + 1) + ' (discontinua, sin fusionar).');
                                     }
@@ -3175,6 +3900,7 @@
              let payload; try { payload = JSON.parse(data); } catch (_) { return; }
              const state = getState(payload.domain);
              if(!state) return;
+             pushUndo('quitar curva de la pista');
              removeEntryFromTracks(state, payload.entry != null ? payload.entry : payload.mnem);
              renderCurveList(); renderTracks(payload.domain); scheduleWorkspaceSave();
           });
@@ -3354,6 +4080,7 @@
           header.querySelector('.las-close-track-btn').addEventListener('click', (e) => { 
               e.stopPropagation(); 
               if(confirm(`¿Eliminar ${tName}?`)) {
+                  pushUndo('eliminar pista');
                   state.tracks.splice(ti, 1); state.trackWidths.splice(ti, 1); state.trackNames.splice(ti, 1);
                   renderCurveList(); renderTracks(domain); scheduleWorkspaceSave();
               }
@@ -3376,7 +4103,7 @@
           trackHeaders.push(header);
           track.appendChild(header); track.appendChild(resizer);
           header.querySelectorAll('.las-th-line').forEach(line => { line.addEventListener('dragstart', e => { const entry = state.tracks[ti][Number(line.dataset.entryIdx)]; e.dataTransfer.setData('text/plain', JSON.stringify({ entry: entry, mnem: U.entryMnem(entry), domain: domain })); line.classList.add('las-dragging'); }); line.addEventListener('dragend', () => line.classList.remove('las-dragging')); });
-          header.querySelectorAll('.las-th-remove').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); state.tracks[ti].splice(Number(btn.dataset.entryIdx), 1); renderCurveList(); renderTracks(domain); scheduleWorkspaceSave(); }); });
+          header.querySelectorAll('.las-th-remove').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); pushUndo('quitar curva de la pista'); state.tracks[ti].splice(Number(btn.dataset.entryIdx), 1); renderCurveList(); renderTracks(domain); scheduleWorkspaceSave(); }); });
 
           const grip = header.querySelector('.las-track-grip');
           grip.addEventListener('dragstart', e => { e.dataTransfer.setData('text/track-index', ti.toString()); e.dataTransfer.setData('text/track-domain', domain); track.classList.add('las-dragging'); });
@@ -3395,6 +4122,7 @@
                 const fromIdx = parseInt(sourceTiStr);
                 const toIdx = ti;
                 if(fromIdx !== toIdx) {
+                    pushUndo('mover pista');
                     const moveItem = (arr) => { const item = arr.splice(fromIdx, 1)[0]; arr.splice(toIdx, 0, item); };
                     moveItem(state.tracks); moveItem(state.trackWidths); moveItem(state.trackNames);
                     renderTracks(domain);
@@ -3411,7 +4139,7 @@
             const entry = payload.entry != null ? U.sanitizeTrackEntry(payload.entry) : payload.mnem;
             if (entry == null) return;
             if (state.tracks[ti].length >= 10 && !state.tracks[ti].some((e2) => U.entryKey(e2) === U.entryKey(entry))) { showNotice("Máximo 10 curvas por pista."); return; }
-            removeEntryFromTracks(state, entry); state.tracks[ti].push(entry); renderCurveList(); renderTracks(domain); scheduleWorkspaceSave();
+            pushUndo('mover curva de pista'); removeEntryFromTracks(state, entry); state.tracks[ti].push(entry); renderCurveList(); renderTracks(domain); scheduleWorkspaceSave();
           });
 
           const canvasWrap = document.createElement('div'); canvasWrap.className = 'las-track-canvas-wrap';
@@ -3495,7 +4223,7 @@
         tracksWrap.querySelectorAll('.las-th-live-val').forEach(span => {
           const r = byKey[span.dataset.key]; if (!r) return;
           const s = r.style;
-          const raw = r.isCompare ? U.interpolateAt(state.depth.data[idx], r.indexData, r.curve.data) : r.curve.data[idx];
+          const raw = r.isCompare ? compareValueAt(r, state.depth.data[idx]) : r.curve.data[idx];
           let v = isNaN(raw) ? NaN : raw * (s.multiplier || 1) + (s.offset || 0);
           let unit = s.customUnit || r.curve.unit;
           span.textContent = fmtValue(v);
@@ -3631,7 +4359,7 @@
             ctx.lineWidth = (s.lineWidth || 1.5) * widthScale;
             ctx.setLineDash(s.lineType === 'dashed' ? [5, 5] : []);
             ctx.beginPath(); let started = false;
-            U.decimateMinMax(depths, data, state.rangeTop, state.rangeBottom, pixels).forEach((pt) => {
+            U.decimateMinMax(depths, data, state.rangeTop, state.rangeBottom, pixels, alignOffsetOf(r)).forEach((pt) => {
               if (pt.break) { started = false; return; }
               let v = isNaN(pt.y) ? NaN : pt.y * (s.multiplier || 1) + (s.offset || 0);
               if (isNaN(v) || !isFinite(v) || (scale === 'log' && v <= 0)) { started = false; return; }
@@ -3740,9 +4468,27 @@
           lastStatsDomain = domain;
           lastStatsRows = entries.map((r) => {
             const st = r.style;
-            const j1 = findNearestIndexIn(v1, r.indexData); const j2 = findNearestIndexIn(v2, r.indexData);
-            return { mnem: r.label, unit: st.customUnit || r.curve.unit || '', color: r.color,
-              stats: U.selectionStats(r.indexData, r.curve.data, Math.min(j1, j2), Math.max(j1, j2), st.multiplier || 1, st.offset || 0) };
+            return { mnem: r.label + (alignOffsetOf(r) ? ' (' + alignNote(r, state) + ')' : ''),
+              unit: st.customUnit || r.curve.unit || '', color: r.color,
+              stats: entryStatsInRange(r, v1, v2) };
+          });
+          // Delta comparación − propio de la misma curva en la medición.
+          const deltaRows = [];
+          entries.forEach((r, i) => {
+            if (!r.isCompare) return;
+            const ownIdx = entries.findIndex((o) => !o.isCompare && o.mnem === r.mnem);
+            if (ownIdx < 0) return;
+            const own = lastStatsRows[ownIdx].stats;
+            const cmp = lastStatsRows[i].stats;
+            if (!isFinite(own.mean) || !isFinite(cmp.mean)) return;
+            deltaRows.push({ label: r.label, mnem: r.mnem, unit: lastStatsRows[i].unit,
+              mean: cmp.mean - own.mean, min: cmp.min - own.min, max: cmp.max - own.max,
+              note: alignNote(r, state) });
+          });
+          deltaRows.forEach((d) => {
+            lastStatsRows.push({ mnem: 'Δ ' + d.label + ' − ' + d.mnem, unit: d.unit, color: '#c9822c',
+              stats: { n: 0, nullPct: NaN, min: d.min, max: d.max, minAt: NaN, maxAt: NaN,
+                mean: d.mean, median: NaN, p10: NaN, p90: NaN, std: NaN, slope: NaN } });
           });
           if (lastStatsRows.length) {
             html += '<div class="sel-table-wrap"><table class="sel-table"><tr><th class="th-left">Curva</th><th>n</th><th>% nulos</th><th>Min</th><th>Max</th><th>Prom.</th><th>Mediana</th><th>P10</th><th>P90</th><th>Desv.</th><th>Pendiente</th></tr>';
@@ -3758,7 +4504,14 @@
                 '<td>' + U.fmtNum(st.p10) + '</td><td>' + U.fmtNum(st.p90) + '</td>' +
                 '<td>' + U.fmtNum(st.std) + '</td><td>' + (isFinite(slope) ? U.fmtNum(slope, 4) : '—') + '</td></tr>';
             });
-            html += '</table></div><div class="pxv-help-note">Min/Max: pasa el cursor para ver ' +
+            html += '</table></div>' + (deltaRows.length
+              ? '<div class="pxv-help-note">' + deltaRows.map((d) =>
+                  'Delta ' + escapeHTML(d.label) + ' − ' + escapeHTML(d.mnem) + ': promedio ' +
+                  (d.mean >= 0 ? '+' : '') + U.fmtNum(d.mean) + (d.unit ? ' ' + escapeHTML(d.unit) : '') +
+                  ' · mín ' + (d.min >= 0 ? '+' : '') + U.fmtNum(d.min) +
+                  ' · máx ' + (d.max >= 0 ? '+' : '') + U.fmtNum(d.max) +
+                  (d.note ? ' (' + escapeHTML(d.note) + ')' : '') + '.').join('<br>') + '</div>'
+              : '') + '<div class="pxv-help-note">Min/Max: pasa el cursor para ver ' +
               (state.indexIsTime ? 'la hora' : 'la profundidad') + '. Pendiente por ' + (state.indexIsTime ? 'hora' : 'metro') + '.</div>';
           } else {
             html += '<div class="pxv-j-40">No hay curvas visibles en esta pista para medir.</div>';
@@ -3799,7 +4552,11 @@
       // EVENTOS DE INTERACCIÓN EN CANVASES
       function handleContextMenu(e, domain) {
          activeDomain = domain;
-         e.preventDefault(); const state = getState(domain); if (!state || !state.depth || !hoverWrapRef[domain]) return;
+         e.preventDefault();
+         // La pulsación larga táctil ya anotó: el contextmenu que el
+         // navegador dispara después no debe abrir otra anotación.
+         if (Date.now() - longPressFiredAt < 900) return;
+         const state = getState(domain); if (!state || !state.depth || !hoverWrapRef[domain]) return;
          if (e.target.closest('.las-track-header') || e.target.closest('.las-track-resizer')) return;
 
          let clickedTrack = null, trackCanvasWrap = null;
@@ -3819,8 +4576,8 @@
          clickedTrack.mnems.forEach(entry => {
              const r = resolveEntry(entry, state, domain); if(!r) return;
              const c = r.curve; const s = r.style; if(s.visible === false) return;
-             const j = r.isCompare ? findNearestIndexIn(val, r.indexData) : idx;
-             let rawV = c.data[j]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); if(isNaN(v)) return;
+             let rawV = r.isCompare ? compareValueAt(r, val) : c.data[idx];
+             let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); if(isNaN(v)) return;
 
              const scale = r.scale || 'lin';
              let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
@@ -3853,9 +4610,28 @@
          isSelectingArea = true;
          state.selection = { trackIndex: targetIndex, start: val, end: val, domain: domain };
          selectionTooltipEl.style.display = 'none';
+         // Tablet/campo: pulsación larga (táctil/lápiz) para anotar,
+         // sin clic derecho; toque corto para ver valores sin hover.
+         if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+           const startX = e.clientX, startY = e.clientY, target = e.target;
+           touchGesture = { x: startX, y: startY, at: Date.now(), domain, timer: setTimeout(() => {
+             touchGesture = null;
+             isSelectingArea = false;
+             const st = getState(domain);
+             if (st) st.selection = null;
+             updateCanvases(domain);
+             handleContextMenu({ clientX: startX, clientY: startY, target, preventDefault() {} }, domain);
+             longPressFiredAt = Date.now();
+           }, 550) };
+         }
       }
+      let touchGesture = null;
 
       function handlePointerMove(e, domain) {
+         if (touchGesture && Math.hypot(e.clientX - touchGesture.x, e.clientY - touchGesture.y) > 12) {
+           clearTimeout(touchGesture.timer); touchGesture = null;
+         }
+         if (Date.now() - longPressFiredAt < 700 && e.pointerType && e.pointerType !== 'mouse') return;
          const state = getState(domain);
          if (!state || !state.depth || !hoverWrapRef[domain] || isDraggingTooltip) return; 
          
@@ -3907,10 +4683,10 @@
            const r = resolveEntry(entry, state, domain); if (!r) return;
            const c = r.curve; const s = r.style; if (s.visible === false) return;
            // Dato real completo (sin diezmado/suavizado), en su propio índice.
-           const rawV = r.isCompare ? U.interpolateAt(state.depth.data[idx], r.indexData, c.data) : c.data[idx];
+           const rawV = r.isCompare ? compareValueAt(r, state.depth.data[idx]) : c.data[idx];
            let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); let unit = s.customUnit || c.unit;
            const smNote = s.smoothing ? ' <span class="pxv-j-46">(suavizada en vista)</span>' : '';
-           html += `<div class="pxv-j-42"><span class="pxv-j-43"><span class="pxv-dot" data-px-bg="${validColor(r.color)}"></span><span class="pxv-j-44">${escapeHTML(r.label)}${r.style.lineType === 'dashed' ? ' (discontinua)' : ''}</span></span><span class="pxv-j-45">${fmtValue(v)}${unit ? ' <span class="pxv-j-46">' + escapeHTML(unit) + '</span>' : ''}${smNote}</span></div>`;
+           html += `<div class="pxv-j-42"><span class="pxv-j-43"><span class="pxv-dot" data-px-bg="${validColor(r.color)}"></span><span class="pxv-j-44">${escapeHTML(r.label)}${r.style.lineType === 'dashed' ? ' (discontinua)' : ''}${alignOffsetOf(r) ? ' (' + escapeHTML(alignNote(r, state)) + ')' : ''}</span></span><span class="pxv-j-45">${fmtValue(v)}${unit ? ' <span class="pxv-j-46">' + escapeHTML(unit) + '</span>' : ''}${smNote}</span></div>`;
          });
          
          tooltipEl.innerHTML = html; applyPxColors(tooltipEl);
@@ -3929,6 +4705,8 @@
       }
 
       function handlePointerUp(e, domain) {
+         const gesture = touchGesture;
+         if (touchGesture) { clearTimeout(touchGesture.timer); touchGesture = null; }
          if(!isSelectingArea) return;
          isSelectingArea = false; const state = getState(domain);
          if(!state) return;
@@ -3947,9 +4725,19 @@
              selectionTooltipEl.style.top = Math.max(10, top) + 'px';
          } else {
              state.selection = null;
+             // Toque corto sin hover: valores del punto en tooltip y
+             // monitor, igual que pasar el ratón en escritorio.
+             if (gesture && Date.now() - gesture.at < 450 &&
+                 Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) <= 12) {
+               handlePointerMove(e, domain);
+             }
          }
-         if (measureMode) { measureMode = false; const mb = el('lasMeasureBtn'); if (mb) { mb.setAttribute('aria-pressed', 'false'); mb.classList.remove('las-measure-active'); } }
+         if (measureMode) { measureMode = false; document.body.classList.remove('measure-mode'); const mb = el('lasMeasureBtn'); if (mb) { mb.setAttribute('aria-pressed', 'false'); mb.classList.remove('las-measure-active'); } }
          updateCanvases(domain);
+      }
+      function handlePointerCancel(domain) {
+         if (touchGesture) { clearTimeout(touchGesture.timer); touchGesture = null; }
+         isSelectingArea = false;
       }
 
       function handleMouseLeave(domain) {
@@ -4010,6 +4798,7 @@
       el('lasInnerDepth').addEventListener('pointerdown', e => handlePointerDown(e, 'depth'));
       el('lasInnerDepth').addEventListener('pointermove', e => handlePointerMove(e, 'depth'));
       el('lasInnerDepth').addEventListener('pointerup', e => handlePointerUp(e, 'depth'));
+      el('lasInnerDepth').addEventListener('pointercancel', () => handlePointerCancel('depth'));
       el('lasInnerDepth').addEventListener('mouseleave', () => handleMouseLeave('depth'));
       el('lasInnerDepth').addEventListener('wheel', e => handleWheel(e, 'depth'), { passive: false });
 
@@ -4017,6 +4806,7 @@
       el('lasInnerTime').addEventListener('pointerdown', e => handlePointerDown(e, 'time'));
       el('lasInnerTime').addEventListener('pointermove', e => handlePointerMove(e, 'time'));
       el('lasInnerTime').addEventListener('pointerup', e => handlePointerUp(e, 'time'));
+      el('lasInnerTime').addEventListener('pointercancel', () => handlePointerCancel('time'));
       el('lasInnerTime').addEventListener('mouseleave', () => handleMouseLeave('time'));
       el('lasInnerTime').addEventListener('wheel', e => handleWheel(e, 'time'), { passive: false });
 
@@ -4052,16 +4842,20 @@
       if(el('lasResetRangeTime')) el('lasResetRangeTime').addEventListener('click', () => resetRange('time'));
       if(el('lasScrollBottomTime')) el('lasScrollBottomTime').addEventListener('click', () => scrollBottom('time'));
 
-      if(el('lasClearMarkers')) el('lasClearMarkers').addEventListener('click', () => { 
-          if(stateDepth) { stateDepth.markers = []; stateDepth.selection = null; updateCanvases('depth'); } 
-          if(stateTime) { stateTime.markers = []; stateTime.selection = null; updateCanvases('time'); } 
-          selectionTooltipEl.style.display = 'none'; 
+      if(el('lasClearMarkers')) el('lasClearMarkers').addEventListener('click', () => {
+          pushUndo('borrar marcas');
+          if(stateDepth) { stateDepth.markers = []; stateDepth.selection = null; updateCanvases('depth'); }
+          if(stateTime) { stateTime.markers = []; stateTime.selection = null; updateCanvases('time'); }
+          selectionTooltipEl.style.display = 'none';
+          scheduleWorkspaceSave();
+          showNotice('Marcas borradas. Deshacer (Ctrl+Z) las recupera.');
       });
       if(el('lasAddTrack')) el('lasAddTrack').addEventListener('click', () => {
           const domain = preferredDomain();
           const state = getState(domain);
           if (!state || !state.depth) { showNotice('Carga datos primero para añadir una pista.'); return; }
           if (state.tracks.length >= 8) { showNotice('Ya hay 8 pistas en ' + (domain === 'time' ? 'Tiempo' : 'Profundidad') + ', el máximo.'); return; }
+          pushUndo('añadir pista');
           state.tracks.push([]); state.trackWidths.push(240);
           if (!state.trackNames) state.trackNames = [];
           state.trackNames.push('');

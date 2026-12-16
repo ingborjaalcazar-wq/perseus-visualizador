@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perseus - Análisis de Parámetros Operativos</title>
-  <script src="/assets/theme.js?v=1.4.5"></script>
-  <link rel="stylesheet" href="/assets/viewer.css?v=1.4.5">
+  <script src="/assets/theme.js?v=1.5.0"></script>
+  <link rel="stylesheet" href="/assets/viewer.css?v=1.5.0">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
@@ -57,6 +57,9 @@
             <label class="las-menu-check" title="Desmarcado (defecto): cada archivo carga como pozo separado, listo para Comparar. Márcalo solo si quieres interpolar las curvas nuevas dentro del pozo activo.">
               <input type="checkbox" id="lasMergeCheckbox"> Fusionar en el pozo activo al cargar
             </label>
+            <button type="button" class="las-menu-item" id="lasUpdateWellBtn" title="Reemplaza los datos del pozo activo con un archivo nuevo, conservando pistas, anotaciones, umbrales y plantilla/vista">Actualizar pozo activo…</button>
+            <input class="pxv-3" type="file" id="lasUpdateFileInput" accept=".las,.LAS,.txt,.xlsx,.xls" aria-label="Archivo nuevo para actualizar el pozo">
+            <button type="button" class="las-menu-item" id="lasUndoBtn" title="Deshacer el último cambio de vista/configuración (Ctrl+Z)" disabled>Deshacer</button>
             <button type="button" class="las-menu-item" id="lasRecentsBtn">Archivos recientes</button>
             <a class="las-menu-item" href="/ejemplo.las">Descargar LAS de ejemplo</a>
           </div>
@@ -70,6 +73,7 @@
             <button type="button" class="las-menu-item" id="lasCalcBtn" title="Crear una curva calculada a partir de otras">Curva calculada</button>
             <button type="button" class="las-menu-item" id="lasAddTrack" title="Añadir nueva pista (panel activo)">Añadir pista</button>
             <button type="button" class="las-menu-item" id="lasClearMarkers" title="Borrar marcas puntuales (no borra anotaciones)">Borrar marcas</button>
+            <button type="button" class="las-menu-item" id="lasThresholdBtn" title="Cruces de umbral, ir a extremos y qué cambió desde tu última revisión">Cruces de umbral y revisión</button>
           </div>
         </div>
         <div class="las-menu-wrap">
@@ -78,6 +82,7 @@
             <button type="button" class="las-menu-item" id="lasExportPngBtn" title="Exportar imagen PNG del tramo">Imagen PNG</button>
             <button type="button" class="las-menu-item" id="lasPrintBtn" title="Vista imprimible / PDF del tramo">Imprimir / PDF</button>
             <button type="button" class="las-menu-item" id="lasExportBtn" title="Exportar CSV de reporte">Exportar CSV</button>
+            <button type="button" class="las-menu-item" id="lasShiftBtn" title="PNG + texto copiable del turno, copiar imagen y compartir por WhatsApp">Paquete de turno…</button>
           </div>
         </div>
         <div class="las-menu-wrap">
@@ -106,6 +111,9 @@
     <div id="lasPresentationBar" class="las-presentation-bar" aria-live="polite">
       <span id="lasPresentationTitle">Presentación</span>
       <span id="lasPresentationRange"></span>
+      <span id="lasDataAge" title="Antigüedad del último dato"></span>
+      <label class="las-follow-label" title="Al actualizar el pozo, la vista sigue el último dato"><input type="checkbox" id="lasFollowLatest" checked> Seguir último dato</label>
+      <button type="button" class="las-demo-btn" id="lasGoLatestBtn">Ir al último dato</button>
       <button type="button" class="las-demo-btn" id="lasPresentationExit">Salir de presentación (Esc)</button>
     </div>
     
@@ -246,6 +254,7 @@
           <div class="las-box-live">
               <span id="lasBoxLiveDepth"></span>
               <span id="lasBoxLiveTime"></span>
+              <span id="lasBoxDataAge" title="Antigüedad del último dato"></span>
           </div>
         </div>
         <div class="las-box-body las-scrollbar" id="lasBoxBody">
@@ -257,7 +266,7 @@
     <div class="las-footer">
       <div id="lasFooterStatus" aria-live="polite">Sin datos cargados.</div>
       <div id="lasCurrentTime"></div>
-      <div id="lasVersion">Perseus v1.4.5</div>
+      <div id="lasVersion">Perseus v1.5.0</div>
     </div>
     
     <div id="lasConfigModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasModalTitle">
@@ -302,6 +311,7 @@
         <p><b>Encontrar y vigilar:</b> el buscador entiende sinónimos (torque, presión de bomba, ritmo…), la estrella marca favoritas y las recientes salen arriba del explorador. En la configuración de pista puedes poner umbrales mínimo/máximo por curva (referencia visual, no alarma certificada) y aplicar autoescala por percentiles.</p>
         <p><b>Comparar y calcular:</b> en el explorador, una curva de otro pozo del mismo dominio tiene botón «Comparar»: se superpone en la misma pista con línea discontinua y su identidad (pozo — curva), sin fusionar archivos. «Curva calculada» crea una curva con fórmula segura entre curvas del pozo. En la configuración de pista: <b>Suavizado</b> sí/no por curva (apagado por defecto, promedio móvil centrado solo visual, no cambia datos ni exportación) y conversión de unidades con presets de un clic.</p>
         <p><b>Equipo y campo:</b> tus plantillas pueden guardarse en tu cuenta en el servidor y el administrador puede publicar una plantilla de equipo para todos; las locales de este navegador se pueden subir a tu cuenta. Marca una plantilla como habitual y activa «Aplicar mi plantilla habitual al cargar» si quieres que se aplique sola al cargar. En «Vista» tienes el modo presentación para pantalla de sala (Esc para salir). Perseus se puede instalar como app (PWA) y abrir sin red con tu espacio autoguardado tras haber entrado en línea.</p>
+        <p><b>Turno (v1.5.0):</b> «Actualizar pozo activo…» en Archivo (o «Actualizar…» junto a cada pozo en el explorador) reemplaza los datos conservando pistas, anotaciones, umbrales y vista, y avisa filas/rango/curvas nuevas o desaparecidas; si cargas un archivo que coincide con un pozo ya cargado se te pregunta si actualizarlo o cargarlo separado para Comparar. El resumen de carga ya no bloquea la gráfica y la vista inicial usa tus favoritas o la plantilla de equipo si existen. En la configuración de pista, cada comparación tiene desplazamiento de alineación (m o min) que se aplica en gráfica, tooltip, medición, CSV y PNG, con delta en la medición. «Paquete de turno…» en Compartir genera PNG + texto copiable y enlace de WhatsApp (la imagen se adjunta a mano). En Análisis, «Cruces de umbral y revisión» lista cruces, salta a extremos y compara contra tu marca de revisión local. Deshacer (Ctrl+Z) revierte cambios de vista/configuración, no cargas ni borrados de pozo. En presentación la pantalla se mantiene despierta si el navegador lo permite, sigue el último dato y muestra su antigüedad. En tablet, mantén pulsada una curva para anotar, toca para ver valores y usa «Medir tramo» arrastrando.</p>
         <p>Atajos: scroll para mover, Ctrl+scroll o pinch para zoom, +/− zoom, F pantalla completa, arrastrar para medir, clic derecho para anotar. Cada curva tiene botón Añadir/Quitar como alternativa a arrastrar.</p>
         <p><a class="pxv-21" href="/ejemplo.las">Descargar LAS de ejemplo</a></p>
       </div><div class="las-modal-footer"><button class="las-demo-btn las-modal-close" data-close="lasHelpModal">Cerrar</button></div></div>
@@ -317,11 +327,10 @@
       </div><div class="las-modal-footer"><button type="button" class="las-demo-btn las-modal-close" data-close="lasRenewModal">Cancelar</button>
       <button type="submit" class="las-file-btn" id="lasRenewSubmit">Renovar</button></div></form></div>
     </div>
-    <div id="lasSummaryModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasSummaryTitle">
-      <div class="las-modal pxv-19"><div class="las-modal-header"><span id="lasSummaryTitle">Resumen de carga</span>
-      <button class="las-icon-btn las-modal-close" data-close="lasSummaryModal" aria-label="Cerrar resumen">×</button></div>
-      <div class="las-modal-body pxv-26" id="lasSummaryBody"></div>
-      <div class="las-modal-footer"><button class="las-file-btn las-modal-close" data-close="lasSummaryModal">Entendido</button></div></div>
+    <div id="lasSummaryPanel" class="las-summary-panel" role="status" aria-live="polite" aria-label="Resumen de carga">
+      <div class="las-summary-head"><span>Resumen de carga</span>
+      <button type="button" class="las-panel-close-btn" id="lasSummaryClose" aria-label="Cerrar resumen de carga">×</button></div>
+      <div class="las-summary-body las-scrollbar" id="lasSummaryBody"></div>
     </div>
     <div id="lasLoadingModal" class="las-modal-overlay pxv-27">
       <div class="las-modal pxv-28">
@@ -425,6 +434,40 @@
       </div><div class="las-modal-footer"><button type="button" class="las-demo-btn las-modal-close" data-close="lasCalcModal">Cancelar</button>
       <button type="submit" class="las-file-btn">Guardar curva calculada</button></div></form></div>
     </div>
+    <div id="lasShiftModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasShiftTitle">
+      <div class="las-modal pxv-dialog-wide"><div class="las-modal-header"><span id="lasShiftTitle">Paquete de turno</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasShiftModal" aria-label="Cerrar">×</button></div>
+      <div class="las-modal-body">
+        <label for="lasShiftDomain">Dominio</label>
+        <select id="lasShiftDomain" class="pxv-input"><option value="depth">Profundidad</option><option value="time">Tiempo</option></select>
+        <label for="lasShiftRange">Rango</label>
+        <select id="lasShiftRange" class="pxv-input"><option value="visible">Rango visible</option><option value="selection">Selección medida</option></select>
+        <label for="lasShiftText">Texto del paquete (copiable)</label>
+        <textarea id="lasShiftText" class="pxv-input las-shift-text" rows="12" readonly></textarea>
+        <p class="pxv-help-note">WhatsApp se abre con el texto listo; la imagen PNG no se adjunta sola: cópiala o descárgala y adjúntala al mensaje. Nada se envía automáticamente.</p>
+        <div id="lasShiftMsg" aria-live="polite"></div>
+      </div><div class="las-modal-footer">
+      <button type="button" class="las-demo-btn" id="lasShiftCopyTextBtn">Copiar texto</button>
+      <button type="button" class="las-demo-btn" id="lasShiftCopyImageBtn">Copiar imagen</button>
+      <button type="button" class="las-demo-btn" id="lasShiftDownloadBtn">Descargar PNG</button>
+      <a class="las-file-btn las-shift-wa" id="lasShiftWhatsApp" href="https://wa.me/" target="_blank" rel="noopener noreferrer">WhatsApp</a>
+      <button type="button" class="las-demo-btn las-modal-close" data-close="lasShiftModal">Cerrar</button></div></div>
+    </div>
+    <div id="lasThresholdModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasThresholdTitle">
+      <div class="las-modal pxv-dialog-wide"><div class="las-modal-header"><span id="lasThresholdTitle">Cruces de umbral y revisión</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasThresholdModal" aria-label="Cerrar">×</button></div>
+      <div class="las-modal-body">
+        <label for="lasThresholdDomain">Dominio</label>
+        <select id="lasThresholdDomain" class="pxv-input"><option value="depth">Profundidad</option><option value="time">Tiempo</option></select>
+        <label for="lasThresholdScope">Rango</label>
+        <select id="lasThresholdScope" class="pxv-input"><option value="visible">Rango visible</option><option value="selection">Selección medida</option></select>
+        <div id="lasReviewBox" class="las-review-box"></div>
+        <div id="lasThresholdList"></div>
+        <div id="lasThresholdMsg" aria-live="polite"></div>
+      </div><div class="las-modal-footer">
+      <button type="button" class="las-demo-btn" id="lasReviewMarkBtn" title="Guarda en este navegador, solo para tu usuario, el estado actual para compararlo al volver">Marcar revisión ahora</button>
+      <button type="button" class="las-file-btn las-modal-close" data-close="lasThresholdModal">Cerrar</button></div></div>
+    </div>
     <div id="lasRestoreModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasRestoreTitle">
       <div class="las-modal pxv-dialog"><div class="las-modal-header"><span id="lasRestoreTitle">Espacio de trabajo guardado</span>
       <button class="las-icon-btn las-modal-close" data-close="lasRestoreModal" aria-label="Cerrar">×</button></div>
@@ -435,10 +478,10 @@
       <button type="button" class="las-demo-btn las-modal-close" data-close="lasRestoreModal">Ahora no</button>
       <button type="button" class="las-file-btn" id="lasRestoreBtn">Restaurar</button></div></div>
     </div>
-  <script defer src="/assets/parse-core.js?v=1.4.5"></script>
-  <script defer src="/assets/client-errors.js?v=1.4.5"></script>
-  <script defer src="/assets/viewer-utils.js?v=1.4.5"></script>
-  <script defer src="/assets/viewer.js?v=1.4.5"></script>
-  <script defer src="/assets/pwa.js?v=1.4.5"></script>
+  <script defer src="/assets/parse-core.js?v=1.5.0"></script>
+  <script defer src="/assets/client-errors.js?v=1.5.0"></script>
+  <script defer src="/assets/viewer-utils.js?v=1.5.0"></script>
+  <script defer src="/assets/viewer.js?v=1.5.0"></script>
+  <script defer src="/assets/pwa.js?v=1.5.0"></script>
 </body>
 </html>
