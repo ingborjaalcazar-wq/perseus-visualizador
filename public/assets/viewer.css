@@ -344,3 +344,12 @@ body .pxv-j-46.pxv-j-46.pxv-j-46 { color:var(--text-dim); font-size:9px !importa
   #lasPrintArea { position:absolute; inset:0; }
   #lasPrintArea img { width:100%; }
 }
+
+/* Fase C: comparacion, calculadas, suavizado */
+.las-compare-curve-btn{min-height:36px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface-2);color:var(--text);cursor:pointer;font-size:12px;white-space:nowrap}
+.las-compare-curve-btn:hover{border-color:var(--accent);color:var(--accent)}
+.las-calc-vars{display:flex;flex-wrap:wrap;gap:6px 14px;margin:8px 0;max-height:180px;overflow:auto}
+.las-calc-var{display:inline-flex;align-items:center;gap:4px;min-height:36px;cursor:pointer}
+#lasCalcMsg{color:#e0555a;min-height:20px;margin-top:8px}
+.las-config-table .cfg-unit-preset{max-width:130px}
+.las-config-table .cfg-smoothing-window{max-width:76px}

@@ -1,5 +1,35 @@
 # Perseus — Historial de cambios
 
+## 1.3.0 — Utilidades Fase C: comparar y calcular (16 dic 2026)
+
+- **Comparación superpuesta mismo dominio:** botón «Comparar» (o arrastrar)
+  en una curva de otro pozo/archivo del mismo dominio la superpone en la
+  misma pista con identidad propia («Pozo — CURVA», línea discontinua por
+  defecto), sin fusionar archivos ni renombrar curvas. Funciona en
+  profundidad y tiempo; tooltip, medición/estadísticas, PNG y CSV
+  distinguen la serie (en CSV se interpola sobre el índice principal, con
+  nota). Plantillas y autoguardado la restauran por identidad; las
+  plantillas viejas siguen cargando.
+- **Curvas calculadas:** editor con parser propio seguro (sin `eval`),
+  variables = curvas elegidas, constantes y `+ − * / ^` con paréntesis,
+  error claro, unidad editable y presets prudentes (diferencia, suma,
+  producto, cociente con guarda de división por cero, promedio y MSE
+  aprox. editable marcado para validar fórmula/unidades). Se comporta
+  como curva (pista, color, escala, umbrales, estadísticas, CSV/PNG) y su
+  definición viaja en plantilla/autoguardado para recalcular al restaurar.
+- **Suavizado visual:** interruptor por curva en configuración de pista,
+  **apagado por defecto**, ventana ajustable (segundos en tiempo,
+  metros en profundidad), promedio móvil centrado O(n) con nulos sin
+  inventar; línea suavizada sobre la original tenue, sin alterar datos,
+  estadísticas ni exportación. Persiste en plantilla/autoguardado.
+- **Conversión de unidades con presets:** ft↔m, in↔mm/cm, ppg↔g/cm³,
+  psi↔kg/cm² y bar, bbl↔m³, gal/min↔L/min, klbf↔t y °F↔°C con factor
+  exacto documentado; rellena factor/desfase/unidad y el usuario ajusta.
+  Nunca se convierte automáticamente al cargar.
+- **Diezmado al dibujar:** min/max por píxel conserva picos visibles sin
+  trazar todos los puntos en archivos largos 1 Hz; crosshair/tooltip y
+  medición siguen sobre datos completos.
+
 ## 1.2.0 — Utilidades Fases A y B (15 dic 2026)
 
 - **Fase A, compartir y documentar:** imagen PNG del tramo (2x) y vista

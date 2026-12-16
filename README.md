@@ -22,6 +22,13 @@ de acceso; el visor no se sirve hasta entrar.
   acceso (login, configuración inicial y administración de usuarios).
 - Versión actual: ver `package.json` (visible en el pie del visor y en
   Mi cuenta; también en `GET /api/status`). Historial en `CHANGELOG.md`.
+- Utilidades Fase C (v1.3.0): comparación superpuesta de la misma curva
+  entre pozos/archivos del mismo dominio (botón «Comparar», identidad
+  propia, sin fusionar), curvas calculadas con parser seguro sin `eval`
+  y presets editables, suavizado visual por curva apagado por defecto
+  (promedio móvil centrado, solo vista), conversión de unidades con
+  presets de factor exacto y diezmado min/max por píxel al dibujar.
+  Comparación y definiciones calculadas viajan en plantilla/autoguardado.
 
 ## Seguridad
 

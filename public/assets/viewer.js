@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.2.0';
+      const PERSEUS_VERSION = '1.3.0';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -275,6 +275,19 @@
       }
       function parseIndexInputValue(str, state) { if (!str) return NaN; if (state && state.indexIsTime) return new Date(str).getTime(); return parseFloat(str); }
 
+      function findNearestIndexIn(target, indexData) {
+        if (!indexData || !indexData.length) return 0;
+        let lo = 0, hi = indexData.length - 1;
+        const asc = indexData[hi] >= indexData[0];
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (indexData[mid] === target) return mid;
+          if (asc ? indexData[mid] < target : indexData[mid] > target) lo = mid + 1;
+          else hi = mid - 1;
+        }
+        const cands = [lo, lo - 1].filter((i) => i >= 0 && i < indexData.length);
+        return cands.reduce((best, i) => Math.abs(indexData[i] - target) < Math.abs(indexData[best] - target) ? i : best, cands[0] || 0);
+      }
       function findNearestIndex(target, state) {
         if(!state || !state.depth) return 0; const arr = state.depth.data; let lo = 0, hi = arr.length - 1;
         if (target <= arr[0]) return 0; if (target >= arr[hi]) return hi;
@@ -283,6 +296,110 @@
       }
 
       function curveByMnem(m, state) { return (state && state.curves) ? state.curves.find(c => c.mnem === m) : null; }
+
+      /* Fase C: series por pista con origen. Entrada string = curva del
+         pozo activo (histórico); objeto {mnem, compare, wellIdx, wellName,
+         fileName} = misma curva en otro pozo/archivo del mismo dominio,
+         superpuesta sin fusionar ni renombrar. Estilo/color/escala de la
+         comparación viven en el pozo activo bajo su clave de identidad. */
+      function activeIdxFor(domain) { return domain === 'time' ? activeTimeIdx : activeDepthIdx; }
+      function resolveEntry(entry, state, domain) {
+        const e = U.sanitizeTrackEntry(entry);
+        if (e == null || !state) return null;
+        const mnem = U.entryMnem(e);
+        const key = U.entryKey(e);
+        let sourceWell = state;
+        let sourceIdx = activeIdxFor(domain || (state.indexIsTime ? 'time' : 'depth'));
+        if (U.isCompareEntry(e)) {
+          sourceIdx = -1;
+          if (Number.isInteger(e.wellIdx) && lasWells[e.wellIdx] && !!lasWells[e.wellIdx].indexIsTime === !!state.indexIsTime) {
+            sourceIdx = e.wellIdx;
+          } else {
+            sourceIdx = lasWells.findIndex((w, i) => i !== activeIdxFor(domain || (state.indexIsTime ? 'time' : 'depth'))
+              && !!w.indexIsTime === !!state.indexIsTime
+              && wellDisplayName(w, i) === e.wellName && (w.fileName || '') === (e.fileName || ''));
+          }
+          sourceWell = sourceIdx >= 0 ? lasWells[sourceIdx] : null;
+          if (!sourceWell) return null;
+        }
+        const curve = curveByMnem(mnem, sourceWell);
+        if (!curve) return null;
+        if (!state.curveStyles) state.curveStyles = {};
+        if (!state.colors) state.colors = {};
+        if (!state.curveScales) state.curveScales = {};
+        if (!state.curveStyles[key]) {
+          const base = U.isCompareEntry(e) ? (sourceWell.curveStyles[mnem] || {}) : {};
+          state.curveStyles[key] = {
+            visible: true,
+            lineType: U.isCompareEntry(e) ? 'dashed' : (base.lineType || 'solid'),
+            lineWidth: base.lineWidth || 1.5,
+            customMin: base.customMin, customMax: base.customMax,
+            customUnit: base.customUnit || curve.unit || '',
+            multiplier: base.multiplier || 1, offset: base.offset || 0,
+            thresholdMin: base.thresholdMin != null ? base.thresholdMin : null,
+            thresholdMax: base.thresholdMax != null ? base.thresholdMax : null,
+            smoothing: false, smoothingWindow: undefined,
+          };
+        }
+        if (!state.colors[key]) {
+          state.colors[key] = U.isCompareEntry(e)
+            ? PALETTE[(Math.abs(sourceIdx) + 3) % PALETTE.length]
+            : (sourceWell.colors[mnem] || PALETTE[0]);
+        }
+        if (!state.curveScales[key]) state.curveScales[key] = sourceWell.curveScales[mnem] || 'lin';
+        return {
+          entry: e, mnem, key,
+          label: U.isCompareEntry(e) ? U.entryLabel(e, wellDisplayName(sourceWell, sourceIdx)) : mnem,
+          isCompare: U.isCompareEntry(e),
+          curve, sourceWell, sourceIdx,
+          indexData: sourceWell.depth.data,
+          style: state.curveStyles[key],
+          color: state.colors[key],
+          scale: state.curveScales[key] || 'lin',
+        };
+      }
+      function trackEntries(state, domain) {
+        const out = [];
+        (state.tracks || []).forEach((t, ti) => (t || []).forEach((entry) => {
+          const r = resolveEntry(entry, state, domain);
+          if (r && r.style.visible !== false) out.push(Object.assign({}, r, { trackIndex: ti }));
+        }));
+        return out;
+      }
+      function entryInTracks(state, entry) {
+        const key = U.entryKey(entry);
+        return (state.tracks || []).some((t) => (t || []).some((e) => U.entryKey(e) === key));
+      }
+      function removeEntryFromTracks(state, entry) {
+        const key = U.entryKey(entry);
+        (state.tracks || []).forEach((t) => {
+          for (let i = t.length - 1; i >= 0; i--) if (U.entryKey(t[i]) === key) t.splice(i, 1);
+        });
+      }
+      function addEntryToTrack(state, entry, preferredTrack) {
+        if (entryInTracks(state, entry)) return -2;
+        let ti = -1;
+        if (preferredTrack != null && state.tracks[preferredTrack] && state.tracks[preferredTrack].length < 10) ti = preferredTrack;
+        if (ti < 0) ti = state.tracks.findIndex((t) => t.length < 10);
+        if (ti < 0) {
+          if (state.tracks.length >= 8) return -1;
+          state.tracks.push([]); state.trackWidths.push(240); state.trackNames.push('');
+          ti = state.tracks.length - 1;
+        }
+        state.tracks[ti].push(entry);
+        return ti;
+      }
+      // Suavizado visual cacheado por curva+ventana (datos inmutables tras cargar).
+      const smoothCache = new WeakMap();
+      function smoothedData(curve, indexData, style, indexIsTime) {
+        const sm = U.sanitizeSmoothing(style, indexIsTime);
+        if (!sm.smoothing) return null;
+        const winMs = indexIsTime ? sm.smoothingWindow * 1000 : sm.smoothingWindow;
+        let byWin = smoothCache.get(curve);
+        if (!byWin) { byWin = new Map(); smoothCache.set(curve, byWin); }
+        if (!byWin.has(winMs)) byWin.set(winMs, U.smoothSeries(indexData, curve.data, winMs));
+        return byWin.get(winMs);
+      }
       function themeColor(name) { return getComputedStyle(root).getPropertyValue(name).trim() || '#232c3d'; }
       function niceStep(rough) { const pow = Math.pow(10, Math.floor(Math.log10(rough || 1))); const n = rough / pow; let f; if (n < 1.5) f = 1; else if (n < 3.5) f = 2; else if (n < 7.5) f = 5; else f = 10; return f * pow; }
 
@@ -670,10 +787,20 @@
       }
       function visibleMnems(state) {
         const out = [];
-        (state.tracks || []).forEach((t) => t.forEach((m) => {
+        (state.tracks || []).forEach((t) => (t || []).forEach((entry) => {
+          if (U.isCompareEntry(entry)) return;
+          const m = U.entryMnem(entry);
           const st = state.curveStyles[m] || {};
           if (st.visible !== false && !out.includes(m) && curveByMnem(m, state)) out.push(m);
         }));
+        return out;
+      }
+      function visibleEntries(state, domain) {
+        const seen = new Set(); const out = [];
+        trackEntries(state, domain).forEach((r) => {
+          if (seen.has(r.key)) return;
+          seen.add(r.key); out.push(r);
+        });
         return out;
       }
       function rangeForExport(state, mode) {
@@ -706,15 +833,27 @@
           msg.textContent = 'No hay selección medida en ese dominio: arrastra sobre una pista o elige rango visible.';
           return;
         }
-        const mnems = scope === 'all'
-          ? state.curves.filter((c) => c !== state.depth).map((c) => c.mnem)
-          : visibleMnems(state);
-        if (!mnems.length) { msg.textContent = 'No hay curvas visibles en pistas para exportar.'; return; }
         const range = rangeForExport(state, rangeMode);
-        const curves = mnems.map((m) => {
-          const c = curveByMnem(m, state); const st = state.curveStyles[m] || {};
-          return { mnem: m, unit: st.customUnit || c.unit || '', data: c.data, multiplier: st.multiplier || 1, offset: st.offset || 0 };
-        });
+        let curves;
+        if (scope === 'all') {
+          curves = state.curves.filter((c) => c !== state.depth).map((c) => {
+            const st = state.curveStyles[c.mnem] || {};
+            return { mnem: c.mnem, label: c.mnem, unit: st.customUnit || c.unit || '', data: c.data, multiplier: st.multiplier || 1, offset: st.offset || 0 };
+          });
+          // La comparación visible viaja también en «todas», con identidad.
+          visibleEntries(state, domain).filter((r) => r.isCompare).forEach((r) => {
+            curves.push({ mnem: r.mnem, label: r.label, unit: r.style.customUnit || r.curve.unit || '',
+              data: r.curve.data, indexData: r.indexData, multiplier: r.style.multiplier || 1, offset: r.style.offset || 0 });
+          });
+        } else {
+          curves = visibleEntries(state, domain).map((r) => ({
+            mnem: r.mnem, label: r.label, unit: r.style.customUnit || r.curve.unit || '',
+            data: r.curve.data, indexData: r.isCompare ? r.indexData : undefined,
+            multiplier: r.style.multiplier || 1, offset: r.style.offset || 0,
+          }));
+        }
+        if (!curves.length) { msg.textContent = 'No hay curvas visibles en pistas para exportar.'; return; }
+        const mnems = curves.map((c) => c.label);
         const csv = U.buildReportCsv({
           wellName: wellDisplayName(state, domain === 'time' ? activeTimeIdx : activeDepthIdx),
           fileName: state.fileName, indexIsTime: state.indexIsTime, indexData: state.depth.data,
@@ -736,13 +875,13 @@
         const trackCanvases = (trackElsGlobal[domain] || []).map((t) => t.canvas).filter(Boolean);
         if (!trackCanvases.length) return null;
         const range = rangeForExport(state, state.selection ? 'selection' : 'visible');
-        const mnems = visibleMnems(state);
-        const legend = U.legendEntries(mnems.map((m) => {
-          const c = curveByMnem(m, state); const st = state.curveStyles[m] || {};
-          return { mnem: m, unit: st.customUnit || c.unit || '', color: validColor(state.colors[m]),
-            min: st.customMin !== undefined && !isNaN(st.customMin) ? st.customMin : c.min,
-            max: st.customMax !== undefined && !isNaN(st.customMax) ? st.customMax : c.max,
-            scale: state.curveScales[m] || 'lin' };
+        const legend = U.legendEntries(visibleEntries(state, domain).map((r) => {
+          const st = r.style;
+          return { mnem: r.label + (r.style.lineType === 'dashed' ? ' (discontinua)' : '') + (st.smoothing ? ' (suavizada)' : ''),
+            unit: st.customUnit || r.curve.unit || '', color: validColor(r.color),
+            min: st.customMin !== undefined && !isNaN(st.customMin) ? st.customMin : r.curve.min,
+            max: st.customMax !== undefined && !isNaN(st.customMax) ? st.customMax : r.curve.max,
+            scale: r.scale };
         }));
         const header = U.reportHeader({
           wellName: wellDisplayName(state, domain === 'time' ? activeTimeIdx : activeDepthIdx),
@@ -1201,6 +1340,7 @@
         const curve = (c) => ({
           mnem: c.mnem, unit: c.unit, desc: c.desc, min: c.min, max: c.max,
           sourceFile: c.sourceFile || null,
+          calculated: c.calculated ? U.sanitizeCalculatedDef(c.calculated) : null,
           data: withData ? (c.data instanceof Float64Array ? c.data : Float64Array.from(c.data || [])) : null,
         });
         const depthIdx = w.curves.indexOf(w.depth);
@@ -1337,6 +1477,7 @@
         const toCurve = (c) => ({
           mnem: c.mnem, unit: c.unit, desc: c.desc, min: c.min, max: c.max,
           sourceFile: c.sourceFile || undefined,
+          calculated: c.calculated ? U.sanitizeCalculatedDef(c.calculated) : null,
           data: c.data instanceof Float64Array ? c.data : Float64Array.from(c.data || []),
         });
         lasWells = rec.wells.map((w) => {
@@ -1356,6 +1497,20 @@
             searchQuery: w.searchQuery || '',
           };
         });
+        // Fase C: recalcular calculadas desde su definición y re-resolver
+        // la comparación por identidad; lo que ya no exista se retira.
+        let droppedCompare = 0;
+        lasWells.forEach((w) => { recalcCalculatedCurves(w); });
+        lasWells.forEach((w) => {
+          const domain = w.indexIsTime ? 'time' : 'depth';
+          w.tracks = (w.tracks || []).map((t) => (t || []).filter((entry) => {
+            if (!U.isCompareEntry(entry)) return Boolean(U.entryMnem(entry));
+            const ok = Boolean(resolveEntry(entry, w, domain));
+            if (!ok) droppedCompare++;
+            return ok;
+          }));
+        });
+        if (droppedCompare) showNotice('Se retiraron ' + droppedCompare + ' series de comparación cuyo pozo ya no está cargado.');
         navState = rec.navState && typeof rec.navState === 'object' ? rec.navState : { wells: {}, domains: {}, jobs: {} };
         isHorizontal = !!rec.isHorizontal;
         root.classList.toggle('is-horizontal', isHorizontal);
@@ -1475,9 +1630,192 @@
           });
       })();
 
+
+      /* Fase C: curvas calculadas. La definición viaja en autoguardado y
+         plantillas; los datos se recalculan al restaurar. Parser propio
+         sin eval (viewer-utils): variables = curvas elegidas. */
+      function buildCalculatedData(well, def) {
+        const clean = U.sanitizeCalculatedDef(def);
+        if (!clean) throw new Error('Definición de curva calculada no válida: revisa nombre, fórmula y curvas elegidas.');
+        const compiled = U.compileFormula(clean.formula, clean.vars);
+        const seriesByVar = {};
+        compiled.vars.forEach((v) => {
+          const c = curveByMnem(v, well);
+          if (!c) throw new Error('La curva «' + v + '» no existe en este pozo.');
+          seriesByVar[v] = { index: well.depth.data, data: c.data };
+        });
+        return { clean, result: U.computeCalculated(well.depth.data, seriesByVar, compiled) };
+      }
+      function upsertCalculatedCurve(well, def) {
+        const { clean, result } = buildCalculatedData(well, def);
+        const existing = curveByMnem(clean.mnem, well);
+        if (existing && !existing.calculated) {
+          throw new Error('Ya existe una curva real llamada «' + clean.mnem + '». Elige otro nombre para la calculada.');
+        }
+        if (existing) {
+          existing.data = result.data; existing.min = result.min; existing.max = result.max;
+          existing.unit = clean.unit; existing.desc = 'Calculada: ' + clean.formula;
+          existing.calculated = clean;
+          smoothCache.delete(existing);
+          return existing;
+        }
+        const curve = {
+          mnem: clean.mnem, unit: clean.unit, desc: 'Calculada: ' + clean.formula,
+          min: result.min, max: result.max, data: result.data,
+          sourceFile: 'Curva calculada', calculated: clean,
+        };
+        well.curves.push(curve);
+        well.colors[clean.mnem] = PALETTE[well.curves.length % PALETTE.length];
+        well.curveScales[clean.mnem] = 'lin';
+        well.curveStyles[clean.mnem] = { visible: true, lineType: 'solid', lineWidth: 1.5,
+          customMin: undefined, customMax: undefined, customUnit: clean.unit,
+          multiplier: 1, offset: 0, thresholdMin: null, thresholdMax: null,
+          smoothing: false, smoothingWindow: undefined };
+        return curve;
+      }
+      function recalcCalculatedCurves(well) {
+        if (!well || !well.curves) return;
+        // Varias pasadas: una calculada puede usar otra calculada.
+        for (let pass = 0; pass < well.curves.length + 1; pass++) {
+          let changed = false;
+          well.curves.forEach((c) => {
+            if (!c.calculated) return;
+            try {
+              const { result } = buildCalculatedData(well, c.calculated);
+              c.data = result.data; c.min = result.min; c.max = result.max;
+              smoothCache.delete(c);
+              changed = true;
+            } catch (_) {
+              if (!c.data || c.data.length !== well.depth.data.length) {
+                c.data = new Float64Array(well.depth.data.length).fill(NaN);
+              }
+            }
+          });
+          if (!changed) break;
+        }
+      }
+      function deleteCalculatedCurve(well, mnem) {
+        const idx = well.curves.findIndex((c) => c.mnem === mnem && c.calculated);
+        if (idx < 0) return false;
+        well.curves.splice(idx, 1);
+        removeEntryFromTracks(well, mnem);
+        delete well.colors[mnem]; delete well.curveScales[mnem]; delete well.curveStyles[mnem];
+        well.monitorCurves = (well.monitorCurves || []).filter((m) => m !== mnem);
+        return true;
+      }
+      function renderCalcVars(domain, checkedVars) {
+        const wrap = el('lasCalcVars');
+        const state = getState(domain);
+        wrap.innerHTML = '';
+        if (!state) { wrap.innerHTML = '<span class="pxv-help-note">No hay pozo activo en ese dominio.</span>'; return; }
+        state.curves.filter((c) => c !== state.depth).forEach((c) => {
+          const label = document.createElement('label');
+          label.className = 'las-calc-var';
+          const cb = document.createElement('input');
+          cb.type = 'checkbox'; cb.value = c.mnem;
+          cb.checked = (checkedVars || []).includes(c.mnem);
+          label.appendChild(cb);
+          label.appendChild(document.createTextNode(' ' + c.mnem + (c.calculated ? ' (calculada)' : '')));
+          wrap.appendChild(label);
+        });
+        renderCalcExisting(domain);
+      }
+      function renderCalcExisting(domain) {
+        const wrap = el('lasCalcExisting');
+        const state = getState(domain);
+        if (!wrap) return;
+        const calcs = state ? state.curves.filter((c) => c.calculated) : [];
+        if (!calcs.length) { wrap.innerHTML = ''; return; }
+        wrap.innerHTML = '<div class="pxv-help-note">Calculadas en este pozo:</div>' + calcs.map((c) =>
+          '<div class="las-event-row"><div class="las-event-main"><div class="las-event-meta">' +
+          escapeHTML(c.mnem) + (c.unit ? ' (' + escapeHTML(c.unit) + ')' : '') + '</div>' +
+          '<div class="las-event-text">' + escapeHTML(c.calculated.formula) + '</div></div>' +
+          '<div class="las-event-actions">' +
+          '<button type="button" class="las-demo-btn" data-calc-edit="' + escapeHTML(c.mnem) + '">Editar</button>' +
+          '<button type="button" class="las-demo-btn" data-calc-del="' + escapeHTML(c.mnem) + '">Borrar</button>' +
+          '</div></div>').join('');
+      }
+      function openCalcModal(domain, existingDef) {
+        if (!stateDepth && !stateTime) { showNotice('Carga datos primero para crear una curva calculada.'); return; }
+        const d = domain || preferredDomain();
+        const sel = el('lasCalcDomain');
+        sel.querySelector('option[value="depth"]').disabled = !stateDepth;
+        sel.querySelector('option[value="time"]').disabled = !stateTime;
+        sel.value = getState(d) ? d : (stateDepth ? 'depth' : 'time');
+        const presetSel = el('lasCalcPreset');
+        if (presetSel.options.length <= 1) {
+          U.FORMULA_PRESETS.forEach((preset) => {
+            const opt = document.createElement('option');
+            opt.value = preset.id; opt.textContent = preset.label;
+            presetSel.appendChild(opt);
+          });
+        }
+        presetSel.value = '';
+        el('lasCalcPresetNote').textContent = '';
+        el('lasCalcName').value = existingDef ? existingDef.mnem : '';
+        el('lasCalcUnit').value = existingDef ? (existingDef.unit || '') : '';
+        el('lasCalcFormula').value = existingDef ? existingDef.formula : '';
+        el('lasCalcMsg').textContent = '';
+        renderCalcVars(sel.value, existingDef ? existingDef.vars : []);
+        openModal('lasCalcModal');
+      }
+      if (el('lasCalcBtn')) el('lasCalcBtn').addEventListener('click', () => openCalcModal());
+      if (el('lasCalcDomain')) el('lasCalcDomain').addEventListener('change', (e) => renderCalcVars(e.target.value, []));
+      if (el('lasCalcPreset')) el('lasCalcPreset').addEventListener('change', (e) => {
+        const preset = U.FORMULA_PRESETS.find((x) => x.id === e.target.value);
+        if (!preset) { el('lasCalcPresetNote').textContent = ''; return; }
+        el('lasCalcFormula').value = preset.formula;
+        el('lasCalcPresetNote').textContent = preset.note;
+        if (preset.id === 'mse' && !el('lasCalcName').value) el('lasCalcName').value = 'MSE_CALC';
+        if (preset.id === 'mse' && !el('lasCalcUnit').value) el('lasCalcUnit').value = 'psi';
+      });
+      if (el('lasCalcExisting')) el('lasCalcExisting').addEventListener('click', (e) => {
+        const editBtn = e.target.closest('[data-calc-edit]');
+        const delBtn = e.target.closest('[data-calc-del]');
+        const domain = el('lasCalcDomain').value;
+        const state = getState(domain);
+        if (!state) return;
+        if (editBtn) {
+          const c = curveByMnem(editBtn.dataset.calcEdit, state);
+          if (c && c.calculated) openCalcModal(domain, c.calculated);
+          return;
+        }
+        if (delBtn) {
+          if (!confirm('¿Borrar la curva calculada «' + delBtn.dataset.calcDel + '»?')) return;
+          if (deleteCalculatedCurve(state, delBtn.dataset.calcDel)) {
+            renderCalcVars(domain, []);
+            renderCurveList(); renderTracks(domain); renderBoxCards(); scheduleWorkspaceSave();
+            showNotice('Curva calculada borrada.');
+          }
+        }
+      });
+      if (el('lasCalcForm')) el('lasCalcForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const domain = el('lasCalcDomain').value;
+        const state = getState(domain);
+        const msg = el('lasCalcMsg');
+        if (!state) { msg.textContent = 'Ese dominio no está activo.'; return; }
+        const vars = Array.from(el('lasCalcVars').querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
+        const def = {
+          mnem: el('lasCalcName').value.trim(),
+          unit: el('lasCalcUnit').value.trim(),
+          formula: el('lasCalcFormula').value.trim(),
+          vars,
+        };
+        try {
+          const curve = upsertCalculatedCurve(state, def);
+          const ti = addEntryToTrack(state, curve.mnem);
+          closeModal('lasCalcModal');
+          renderCurveList(); renderTracks(domain); renderBoxCards(); scheduleWorkspaceSave();
+          showNotice('Curva calculada «' + curve.mnem + '» guardada' + (ti >= 0 ? ' en la pista ' + (ti + 1) : ' (ya estaba en una pista)') + '.');
+        } catch (err) {
+          msg.textContent = err.message;
+        }
+      });
+
       function doSaveTemplate(name, state, domain) {
          if(!state) return;
-         const clean = sanitizeTemplate({ domain: domain, tracks: state.tracks, trackWidths: state.trackWidths, colors: state.colors, curveScales: state.curveScales, trackNames: state.trackNames, curveStyles: state.curveStyles, monitorCurves: state.monitorCurves });
+         const clean = sanitizeTemplate({ domain: domain, tracks: state.tracks, trackWidths: state.trackWidths, colors: state.colors, curveScales: state.curveScales, trackNames: state.trackNames, curveStyles: state.curveStyles, monitorCurves: state.monitorCurves, calculatedDefs: state.curves.filter((c) => c.calculated).map((c) => c.calculated) });
          if (!clean) { showNotice('No se pudo guardar la plantilla.'); return; }
          customTemplates[String(name).trim().slice(0, 80)] = clean;
          name = String(name).trim().slice(0, 80);
@@ -1554,7 +1892,14 @@
             const d = tpl.domain || 'depth';
             const st = getState(d);
             if(st && tpl) {
-                st.tracks = JSON.parse(JSON.stringify(tpl.tracks || [])); 
+                let skippedCalc = 0, skippedCompare = 0;
+                (tpl.calculatedDefs || []).forEach((def) => { try { upsertCalculatedCurve(st, def); } catch (_) { skippedCalc++; } });
+                st.tracks = (tpl.tracks || []).map((t) => (t || []).filter((entry) => {
+                  if (!U.isCompareEntry(entry)) return Boolean(U.entryMnem(entry));
+                  const ok = Boolean(resolveEntry(entry, st, d));
+                  if (!ok) skippedCompare++;
+                  return ok;
+                }));
                 st.trackWidths = JSON.parse(JSON.stringify(tpl.trackWidths || [])); 
                 st.trackNames = JSON.parse(JSON.stringify(tpl.trackNames || Array(st.tracks.length).fill(''))); 
                 st.colors = Object.assign(st.colors, tpl.colors || {}); 
@@ -1564,6 +1909,8 @@
                 renderTracks(d);
                 renderCurveList(); 
                 renderBoxCards();
+                scheduleWorkspaceSave();
+                if (skippedCalc || skippedCompare) showNotice('Plantilla aplicada. Se omitieron ' + skippedCalc + ' calculadas (faltan variables) y ' + skippedCompare + ' series de comparación (pozo no cargado).');
             } else {
                 showNotice("No hay datos cargados en el dominio de " + (d==='depth'?'Profundidad':'Tiempo') + " para aplicar esta plantilla.");
                 templateSelect.value = '';
@@ -1593,44 +1940,63 @@
       function openTrackConfig(ti, domain) {
          const state = getState(domain); if(!state) return;
          targetConfigDomain = domain;
-         const mnems = state.tracks[ti]; const modal = el('lasConfigModal'); const body = el('lasModalBody'); const trackName = state.trackNames[ti] || '';
-         let html = `<div class="pxv-j-1"><label class="pxv-j-2">Identificador del Carril:</label><input class="pxv-j-3" type="text" id="lasConfigTrackName" value="${escapeHTML(trackName)}" placeholder="Ej: Parámetros Superficiales"></div><div class="pxv-j-4">Curvas en este carril</div><div class="pxv-j-5"><table class="las-config-table"><thead><tr><th>Mnem.</th><th>Ver</th><th>Color</th><th>Línea</th><th>Grosor</th><th>Escala</th><th>Min</th><th>Max</th><th>Unidad</th><th>A (Factor)</th><th>B (Desfase)</th><th>Umbral mín</th><th>Umbral máx</th><th>Autoescala</th></tr></thead><tbody>`;
-         if(mnems.length === 0) { html += `<tr><td class="pxv-j-6" colspan="14">No hay curvas.</td></tr>`; }
-         mnems.forEach(m => {
-            const c = curveByMnem(m, state); if(!c) return;
-            const s = state.curveStyles[m] || { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: c.min, customMax: c.max, customUnit: c.unit, multiplier: 1, offset: 0, thresholdMin: null, thresholdMax: null };
-            const color = state.colors[m]; const scale = state.curveScales[m];
+         const entries = state.tracks[ti] || []; const body = el('lasModalBody'); const trackName = state.trackNames[ti] || '';
+         const winUnit = state.indexIsTime ? 's' : 'm';
+         const winDefault = state.indexIsTime ? 30 : 10;
+         const presetOptions = '<option value="">Conversión…</option>' + U.UNIT_PRESETS.map((preset) =>
+           '<option value="' + preset.id + '">' + escapeHTML(preset.label) + '</option>').join('');
+         let html = `<div class="pxv-j-1"><label class="pxv-j-2">Identificador del Carril:</label><input class="pxv-j-3" type="text" id="lasConfigTrackName" value="${escapeHTML(trackName)}" placeholder="Ej: Parámetros Superficiales"></div><div class="pxv-j-4">Series en este carril</div><div class="pxv-j-5"><table class="las-config-table"><thead><tr><th>Serie</th><th>Ver</th><th>Color</th><th>Línea</th><th>Grosor</th><th>Escala</th><th>Min</th><th>Max</th><th>Unidad</th><th>Preset unidades</th><th>A (Factor)</th><th>B (Desfase)</th><th>Umbral mín</th><th>Umbral máx</th><th>Suavizado</th><th>Ventana (${winUnit})</th><th>Autoescala</th></tr></thead><tbody>`;
+         if(entries.length === 0) { html += `<tr><td class="pxv-j-6" colspan="17">No hay curvas.</td></tr>`; }
+         entries.forEach((entry, ei) => {
+            const r = resolveEntry(entry, state, domain); if(!r) return;
+            const s = r.style; const c = r.curve;
             let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
-            html += `<tr data-mnem="${escapeHTML(m)}"><td class="pxv-j-7">${escapeHTML(m)}</td><td class="pxv-j-8"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''}></td><td><input type="color" class="las-native-color cfg-color pxv-j-9" value="${validColor(color)}"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Punteada</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><input type="number" class="cfg-factor pxv-j-10" value="${s.multiplier || 1}" step="any"></td><td><input type="number" class="cfg-offset pxv-j-10" value="${s.offset || 0}" step="any"></td><td><input type="number" class="cfg-thr-min" value="${s.thresholdMin == null ? '' : s.thresholdMin}" step="any" placeholder="—" aria-label="Umbral mínimo de ${escapeHTML(m)}"></td><td><input type="number" class="cfg-thr-max" value="${s.thresholdMax == null ? '' : s.thresholdMax}" step="any" placeholder="—" aria-label="Umbral máximo de ${escapeHTML(m)}"></td><td><button type="button" class="las-demo-btn cfg-autoscale" data-mnem="${escapeHTML(m)}" title="Escala P1–P99 del rango visible">P1–P99</button></td></tr>`;
+            const sm = U.sanitizeSmoothing(s, state.indexIsTime);
+            html += `<tr data-entry-idx="${ei}"><td class="pxv-j-7">${escapeHTML(r.label)}${c.calculated ? ' ƒx' : ''}</td><td class="pxv-j-8"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''} aria-label="Ver ${escapeHTML(r.label)}"></td><td><input type="color" class="las-native-color cfg-color pxv-j-9" value="${validColor(r.color)}"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Discontinua</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${r.scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${r.scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><select class="cfg-unit-preset" aria-label="Preset de unidades de ${escapeHTML(r.label)}">${presetOptions}</select></td><td><input type="number" class="cfg-factor pxv-j-10" value="${s.multiplier || 1}" step="any"></td><td><input type="number" class="cfg-offset pxv-j-10" value="${s.offset || 0}" step="any"></td><td><input type="number" class="cfg-thr-min" value="${s.thresholdMin == null ? '' : s.thresholdMin}" step="any" placeholder="—" aria-label="Umbral mínimo de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-thr-max" value="${s.thresholdMax == null ? '' : s.thresholdMax}" step="any" placeholder="—" aria-label="Umbral máximo de ${escapeHTML(r.label)}"></td><td class="pxv-j-8"><input type="checkbox" class="cfg-smoothing" ${sm.smoothing ? 'checked' : ''} aria-label="Suavizado visual de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-smoothing-window" value="${sm.smoothingWindow || winDefault}" step="any" min="${state.indexIsTime ? 1 : 0.1}" max="${state.indexIsTime ? 3600 : 500}" aria-label="Ventana de suavizado en ${winUnit}"></td><td><button type="button" class="las-demo-btn cfg-autoscale" data-entry-idx="${ei}" title="Escala P1–P99 del rango visible">P1–P99</button></td></tr>`;
          });
-         html += `</tbody></table><p class="pxv-help-note">Umbrales: referencia visual en pista y monitor, no alarma certificada. Déjalos vacíos para no vigilar. Autoescala P1–P99 usa el rango visible y rellena Min/Max; se aplica al guardar.</p></div>`; body.innerHTML = html;
+         html += `</tbody></table><p class="pxv-help-note">Umbrales: referencia visual en pista y monitor, no alarma certificada. Déjalos vacíos para no vigilar. Autoescala P1–P99 usa el rango visible y rellena Min/Max; se aplica al guardar.</p><p class="pxv-help-note">Suavizado: promedio móvil centrado SOLO visual, apagado por defecto. La línea suavizada va sobre la original tenue; no cambia datos, estadísticas ni exportación. Ventana en ${state.indexIsTime ? 'segundos (1–3600, defecto 30)' : 'metros (0.1–500, defecto 10)'}.</p><p class="pxv-help-note">Preset de unidades: rellena factor, desfase y unidad destino con el factor exacto; puedes ajustarlos después. Se aplica al guardar y nunca se convierte solo al cargar.</p></div>`; body.innerHTML = html;
+         body.querySelectorAll('.cfg-unit-preset').forEach((sel) => sel.addEventListener('change', () => {
+            const preset = U.unitPresetById(sel.value); if (!preset) return;
+            const tr = sel.closest('tr');
+            tr.querySelector('.cfg-factor').value = preset.factor;
+            tr.querySelector('.cfg-offset').value = preset.offset;
+            tr.querySelector('.cfg-unit').value = preset.to;
+            showNotice('Conversión ' + preset.label + ': ' + preset.note + '. Se aplica al guardar; ajusta factor/desfase si lo necesitas.');
+         }));
          body.querySelectorAll('.cfg-autoscale').forEach((btn) => btn.addEventListener('click', () => {
-            const m = btn.dataset.mnem; const c = curveByMnem(m, state); if (!c) return;
+            const entry = (state.tracks[ti] || [])[Number(btn.dataset.entryIdx)];
+            const r = resolveEntry(entry, state, domain); if (!r) return;
             const tr = btn.closest('tr');
             const factor = parseFloat(tr.querySelector('.cfg-factor').value) || 1;
             const off = parseFloat(tr.querySelector('.cfg-offset').value) || 0;
-            const i1 = findNearestIndex(state.rangeTop, state); const i2 = findNearestIndex(state.rangeBottom, state);
-            const sc = U.percentileScale(c.data, Math.min(i1, i2), Math.max(i1, i2), factor, off, 1, 99);
-            if (!sc) { showNotice('Sin datos en el rango visible para autoescalar ' + m + '.'); return; }
+            const i1 = findNearestIndexIn(state.rangeTop, r.indexData); const i2 = findNearestIndexIn(state.rangeBottom, r.indexData);
+            const sc = U.percentileScale(r.curve.data, Math.min(i1, i2), Math.max(i1, i2), factor, off, 1, 99);
+            if (!sc) { showNotice('Sin datos en el rango visible para autoescalar ' + r.label + '.'); return; }
             tr.querySelector('.cfg-min').value = Number(sc.min.toFixed(4));
             tr.querySelector('.cfg-max').value = Number(sc.max.toFixed(4));
-            showNotice('Autoescala P1–P99 para ' + m + ': ' + U.fmtNum(sc.min) + ' a ' + U.fmtNum(sc.max) + ' (se aplica al guardar).');
+            showNotice('Autoescala P1–P99 para ' + r.label + ': ' + U.fmtNum(sc.min) + ' a ' + U.fmtNum(sc.max) + ' (se aplica al guardar).');
          }));
          openModal('lasConfigModal'); el('lasModalSaveBtn').onclick = () => saveTrackConfig(ti, targetConfigDomain);
       }
       function saveTrackConfig(ti, domain) {
          const state = getState(domain); if(!state) return;
          state.trackNames[ti] = el('lasConfigTrackName').value.trim();
-         el('lasModalBody').querySelectorAll('tr[data-mnem]').forEach(tr => {
-            const m = tr.dataset.mnem; if(!state.curveStyles[m]) state.curveStyles[m] = {}; const s = state.curveStyles[m];
-            state.colors[m] = tr.querySelector('.cfg-color').value; state.curveScales[m] = tr.querySelector('.cfg-scale').value;
+         el('lasModalBody').querySelectorAll('tr[data-entry-idx]').forEach(tr => {
+            const entry = (state.tracks[ti] || [])[Number(tr.dataset.entryIdx)];
+            const r = resolveEntry(entry, state, domain); if (!r) return;
+            const key = r.key;
+            if(!state.curveStyles[key]) state.curveStyles[key] = {}; const s = state.curveStyles[key];
+            state.colors[key] = tr.querySelector('.cfg-color').value; state.curveScales[key] = tr.querySelector('.cfg-scale').value;
             s.visible = tr.querySelector('.cfg-visible').checked; s.lineType = tr.querySelector('.cfg-linetype').value; s.lineWidth = parseFloat(tr.querySelector('.cfg-width').value) || 1.5;
             let pMin = parseFloat(tr.querySelector('.cfg-min').value), pMax = parseFloat(tr.querySelector('.cfg-max').value); s.customMin = isNaN(pMin) ? undefined : pMin; s.customMax = isNaN(pMax) ? undefined : pMax;
-            s.customUnit = tr.querySelector('.cfg-unit').value.trim(); 
+            s.customUnit = tr.querySelector('.cfg-unit').value.trim();
             let pFact = parseFloat(tr.querySelector('.cfg-factor').value); s.multiplier = isNaN(pFact) ? 1 : pFact;
             let pOff = parseFloat(tr.querySelector('.cfg-offset').value); s.offset = isNaN(pOff) ? 0 : pOff;
             const thr = U.sanitizeThresholds({ thresholdMin: tr.querySelector('.cfg-thr-min').value, thresholdMax: tr.querySelector('.cfg-thr-max').value });
             s.thresholdMin = thr.thresholdMin; s.thresholdMax = thr.thresholdMax;
+            const sm = U.sanitizeSmoothing({ smoothing: tr.querySelector('.cfg-smoothing').checked,
+              smoothingWindow: parseFloat(tr.querySelector('.cfg-smoothing-window').value) }, state.indexIsTime);
+            s.smoothing = sm.smoothing; s.smoothingWindow = sm.smoothingWindow;
          });
          closeModal('lasConfigModal'); renderCurveList(); renderTracks(domain); renderBoxCards(); scheduleWorkspaceSave();
       }
@@ -1806,7 +2172,7 @@
             const m = btn.dataset.quickMnem;
             const state = [stateDepth, stateTime].find((w) => w && curveByMnem(m, w));
             if (!state) { showNotice(m + ' no está en los pozos activos.'); return; }
-            if (state.tracks.some((t) => t.includes(m))) { showNotice(m + ' ya está en una pista.'); return; }
+            if (state.tracks.some((t) => t.some((e) => !U.isCompareEntry(e) && U.entryMnem(e) === m))) { showNotice(m + ' ya está en una pista.'); return; }
             let ti = state.tracks.findIndex((t) => t.length < 10);
             if (ti < 0) {
               if (state.tracks.length >= 8) { showNotice('No hay pista con espacio (máximo 8 pistas).'); return; }
@@ -1913,17 +2279,23 @@
 
                         curves.forEach(c => {
                             const row = document.createElement('div'); row.className = 'las-curve-row'; 
-                            if (isTargetActive) { 
-                                row.draggable = true; row.style.cursor = 'grab'; 
-                            } else { 
-                                row.draggable = false; row.style.cursor = 'pointer'; row.title = 'Clic para activar este pozo y dominio'; row.style.opacity = '0.5'; 
+                            const activeState = getState(domainType);
+                            const canCompare = !isTargetActive && activeState && !!activeState.indexIsTime === !!well.indexIsTime;
+                            const compareEntry = canCompare ? { mnem: c.mnem, compare: true, wellIdx: idx,
+                              wellName: wellDisplayName(well, idx), fileName: well.fileName || '' } : null;
+                            const isComparing = compareEntry ? entryInTracks(activeState, compareEntry) : false;
+                            if (isTargetActive || canCompare) {
+                                row.draggable = true; row.style.cursor = 'grab';
+                            } else {
+                                row.draggable = false; row.style.cursor = 'pointer'; row.title = 'Clic para activar este pozo y dominio'; row.style.opacity = '0.5';
                             }
-                            
-                            const currentTrack = isTargetActive ? well.tracks.findIndex(t => t.includes(c.mnem)) : -1; 
+                            if (canCompare) row.title = 'Arrastra a una pista o pulsa Comparar para superponerla sin fusionar';
+                            const currentTrack = isTargetActive
+                              ? well.tracks.findIndex(t => t.some((e) => !U.isCompareEntry(e) && U.entryMnem(e) === c.mnem)) : -1;
                             const scaleType = well.curveScales[c.mnem] || 'lin';
                             
                             const isFav = favoriteCurves.includes(c.mnem);
-                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${isTargetActive ? '⠿' : '·'}</div><button type="button" class="las-fav-btn" aria-pressed="${isFav}" aria-label="${isFav ? 'Quitar ' : 'Marcar '} ${escapeHTML(c.mnem)} ${isFav ? 'de favoritas' : 'como favorita'}" title="Favorita">${isFav ? '★' : '☆'}</button><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)} <button type="button" class="las-scale-btn" aria-label="Cambiar escala de ${escapeHTML(c.mnem)}">${validScale(scaleType).toUpperCase()}</button><span class="pxv-j-20"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : '—'}</div>${isTargetActive ? '<button type="button" class="las-add-curve-btn" aria-label="' + (currentTrack >= 0 ? 'Quitar ' : 'Añadir ') + escapeHTML(c.mnem) + (currentTrack >= 0 ? ' de su pista' : ' a una pista') + '">' + (currentTrack >= 0 ? 'Quitar' : 'Añadir') + '</button>' : ''}`;
+                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${(isTargetActive || canCompare) ? '⠿' : '·'}</div><button type="button" class="las-fav-btn" aria-pressed="${isFav}" aria-label="${isFav ? 'Quitar ' : 'Marcar '} ${escapeHTML(c.mnem)} ${isFav ? 'de favoritas' : 'como favorita'}" title="Favorita">${isFav ? '★' : '☆'}</button><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)}${c.calculated ? ' <span class="pxv-j-20" title="Curva calculada: ' + escapeHTML(c.calculated.formula) + '">ƒx</span>' : ''} <button type="button" class="las-scale-btn" aria-label="Cambiar escala de ${escapeHTML(c.mnem)}">${validScale(scaleType).toUpperCase()}</button><span class="pxv-j-20"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 && !isComparing ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : (isComparing ? '⇄' : '—')}</div>${isTargetActive ? '<button type="button" class="las-add-curve-btn" aria-label="' + (currentTrack >= 0 ? 'Quitar ' : 'Añadir ') + escapeHTML(c.mnem) + (currentTrack >= 0 ? ' de su pista' : ' a una pista') + '">' + (currentTrack >= 0 ? 'Quitar' : 'Añadir') + '</button>' : ''}${canCompare ? '<button type="button" class="las-compare-curve-btn" aria-label="' + (isComparing ? 'Quitar comparación de ' : 'Comparar ') + escapeHTML(c.mnem) + ' de ' + escapeHTML(wellDisplayName(well, idx)) + '">' + (isComparing ? 'Quitar ⇄' : 'Comparar') + '</button>' : ''}`;
                             
                             if (isTargetActive) {
                                 row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: c.mnem, domain: domainType })); row.classList.add('las-dragging'); });
@@ -1941,19 +2313,33 @@
                                 if (addBtn) addBtn.addEventListener('click', (e) => {
                                     e.stopPropagation();
                                     if (currentTrack >= 0) {
-                                        well.tracks.forEach(t => { const i = t.indexOf(c.mnem); if (i > -1) t.splice(i, 1); });
+                                        removeEntryFromTracks(well, c.mnem);
                                     } else {
-                                        let ti = well.tracks.findIndex(t => t.length < 10);
-                                        if (ti < 0) {
-                                            if (well.tracks.length >= 8) { showNotice('No hay pista con espacio (máximo 8 pistas, 10 curvas por pista).'); return; }
-                                            well.tracks.push([]); well.trackWidths.push(240); well.trackNames.push('');
-                                            ti = well.tracks.length - 1;
-                                        }
-                                        well.tracks[ti].push(c.mnem);
+                                        const ti = addEntryToTrack(well, c.mnem);
+                                        if (ti < 0) { showNotice('No hay pista con espacio (máximo 8 pistas, 10 curvas por pista).'); return; }
                                         recordRecent(c.mnem); showNotice(c.mnem + ' añadida a la pista ' + (ti + 1) + '.');
                                     }
-                                    renderCurveList(); renderTracks(domainType);
+                                    renderCurveList(); renderTracks(domainType); scheduleWorkspaceSave();
                                 });
+                            } else if (canCompare) {
+                                row.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ entry: compareEntry, mnem: c.mnem, domain: domainType })); row.classList.add('las-dragging'); });
+                                row.addEventListener('dragend', () => row.classList.remove('las-dragging'));
+                                const cmpBtn = row.querySelector('.las-compare-curve-btn');
+                                if (cmpBtn) cmpBtn.addEventListener('click', (e) => {
+                                    e.stopPropagation();
+                                    if (isComparing) {
+                                        removeEntryFromTracks(activeState, compareEntry);
+                                        showNotice('Comparación de ' + c.mnem + ' retirada.');
+                                    } else {
+                                        const ownTrack = activeState.tracks.findIndex((t) => t.some((en) => !U.isCompareEntry(en) && U.entryMnem(en) === c.mnem));
+                                        const ti = addEntryToTrack(activeState, compareEntry, ownTrack >= 0 ? ownTrack : null);
+                                        if (ti < 0) { showNotice('No hay pista con espacio para comparar (máximo 8 pistas, 10 series por pista).'); return; }
+                                        recordRecent(c.mnem);
+                                        showNotice('Comparando ' + wellDisplayName(well, idx) + ' — ' + c.mnem + ' en la pista ' + (ti + 1) + ' (discontinua, sin fusionar).');
+                                    }
+                                    renderCurveList(); renderTracks(domainType); scheduleWorkspaceSave();
+                                });
+                                row.addEventListener('click', (e) => { if (!e.target.closest('button,input')) switchWell(idx); });
                             } else {
                                 row.addEventListener('click', () => switchWell(idx));
                             }
@@ -1979,11 +2365,11 @@
           curveList.addEventListener('drop', e => { 
              e.preventDefault(); curveList.classList.remove('las-drop-hover'); 
              const data = e.dataTransfer.getData('text/plain'); if (!data) return; 
-             const { mnem, domain } = JSON.parse(data); 
-             const state = getState(domain);
+             const payload = JSON.parse(data);
+             const state = getState(payload.domain);
              if(!state) return;
-             state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); 
-             renderCurveList(); renderTracks(domain); 
+             removeEntryFromTracks(state, payload.entry != null ? payload.entry : payload.mnem);
+             renderCurveList(); renderTracks(payload.domain); scheduleWorkspaceSave();
           });
       }
 
@@ -2120,10 +2506,12 @@
                     <button class="las-icon-btn las-close-track-btn pxv-j-27" title="Eliminar Pista">✖</button>
                 </div>
               </div>`;
-            html += mnems.map(m => {
-              const c = curveByMnem(m, state); if (!c) return ''; const s = state.curveStyles[m] || {}; if(s.visible === false) return '';
+            html += mnems.map((entry, ei) => {
+              const r = resolveEntry(entry, state, domain); if (!r) return ''; const s = r.style; if(s.visible === false) return '';
+              const c = r.curve;
               let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
-              return `<div class="las-th-line" draggable="true" data-mnem="${escapeHTML(m)}"><span class="las-th-scale">${fmt(cMin)}</span><span class="las-th-name pxv-th-name" data-mnem="${escapeHTML(m)}" data-px-color="${validColor(state.colors[m])}">${escapeHTML(m)}<span class="las-th-live-val pxv-j-29" data-mnem="${escapeHTML(m)}"></span></span><span class="las-th-scale">${fmt(cMax)}</span><button class="las-th-remove" data-mnem="${escapeHTML(m)}">×</button></div>`;
+              const badge = (r.isCompare ? ' ⇄' : '') + (c.calculated ? ' ƒx' : '') + (s.smoothing ? ' ~' : '');
+              return `<div class="las-th-line" draggable="true" data-entry-idx="${ei}" title="${escapeHTML(r.label)}${r.isCompare ? ' — comparación, ' + escapeHTML(r.sourceWell.fileName || '') : ''}"><span class="las-th-scale">${fmt(cMin)}</span><span class="las-th-name pxv-th-name" data-key="${escapeHTML(r.key)}" data-px-color="${validColor(r.color)}">${escapeHTML(r.label)}${badge}<span class="las-th-live-val pxv-j-29" data-key="${escapeHTML(r.key)}"></span></span><span class="las-th-scale">${fmt(cMax)}</span><button class="las-th-remove" data-entry-idx="${ei}" aria-label="Quitar ${escapeHTML(r.label)} de la pista">×</button></div>`;
             }).join(''); header.innerHTML = html; applyPxColors(header);
           }
           
@@ -2151,8 +2539,8 @@
           resizer.addEventListener('pointerup', e => { if (isTrackResizing) { isTrackResizing = false; resizer.releasePointerCapture(e.pointerId); document.body.style.cursor = ''; } });
 
           track.appendChild(header); track.appendChild(resizer);
-          header.querySelectorAll('.las-th-line').forEach(line => { line.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', JSON.stringify({ mnem: line.dataset.mnem, domain: domain })); line.classList.add('las-dragging'); }); line.addEventListener('dragend', () => line.classList.remove('las-dragging')); });
-          header.querySelectorAll('.las-th-remove').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); const mnem = btn.dataset.mnem; state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); renderCurveList(); renderTracks(domain); }); });
+          header.querySelectorAll('.las-th-line').forEach(line => { line.addEventListener('dragstart', e => { const entry = state.tracks[ti][Number(line.dataset.entryIdx)]; e.dataTransfer.setData('text/plain', JSON.stringify({ entry: entry, mnem: U.entryMnem(entry), domain: domain })); line.classList.add('las-dragging'); }); line.addEventListener('dragend', () => line.classList.remove('las-dragging')); });
+          header.querySelectorAll('.las-th-remove').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); state.tracks[ti].splice(Number(btn.dataset.entryIdx), 1); renderCurveList(); renderTracks(domain); scheduleWorkspaceSave(); }); });
 
           const grip = header.querySelector('.las-track-grip');
           grip.addEventListener('dragstart', e => { e.dataTransfer.setData('text/track-index', ti.toString()); e.dataTransfer.setData('text/track-domain', domain); track.classList.add('las-dragging'); });
@@ -2184,9 +2572,10 @@
                 showNotice("No puedes mezclar variables de tiempo y profundidad en la misma pista.");
                 return;
             }
-            const { mnem } = payload; 
-            if (state.tracks[ti].length >= 10 && !state.tracks[ti].includes(mnem)) { showNotice("Máximo 10 curvas por pista."); return; }
-            state.tracks.forEach(t => { const idx = t.indexOf(mnem); if (idx > -1) t.splice(idx, 1); }); state.tracks[ti].push(mnem); renderCurveList(); renderTracks(domain);
+            const entry = payload.entry != null ? U.sanitizeTrackEntry(payload.entry) : payload.mnem;
+            if (entry == null) return;
+            if (state.tracks[ti].length >= 10 && !state.tracks[ti].some((e2) => U.entryKey(e2) === U.entryKey(entry))) { showNotice("Máximo 10 curvas por pista."); return; }
+            removeEntryFromTracks(state, entry); state.tracks[ti].push(entry); renderCurveList(); renderTracks(domain); scheduleWorkspaceSave();
           });
 
           const canvasWrap = document.createElement('div'); canvasWrap.className = 'las-track-canvas-wrap';
@@ -2250,9 +2639,15 @@
 
         const tracksWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
         if(!tracksWrap) return;
+        const byKey = {};
+        visibleEntries(state, domain).forEach((r) => { byKey[r.key] = r; });
         tracksWrap.querySelectorAll('.las-th-live-val').forEach(span => {
-          const m = span.dataset.mnem; const c = curveByMnem(m, state);
-          if (c) { const s = state.curveStyles[m] || {}; let v = isNaN(c.data[idx]) ? NaN : c.data[idx] * (s.multiplier || 1) + (s.offset || 0); let unit = s.customUnit || c.unit; span.textContent = `[ ${fmtValue(v)}${unit ? ' ' + escapeHTML(unit) : ''} ]`; }
+          const r = byKey[span.dataset.key]; if (!r) return;
+          const s = r.style;
+          const raw = r.isCompare ? U.interpolateAt(state.depth.data[idx], r.indexData, r.curve.data) : r.curve.data[idx];
+          let v = isNaN(raw) ? NaN : raw * (s.multiplier || 1) + (s.offset || 0);
+          let unit = s.customUnit || r.curve.unit;
+          span.textContent = `[ ${fmtValue(v)}${unit ? ' ' + unit : ''} ]`;
         });
       }
 
@@ -2314,10 +2709,10 @@
         ctx.strokeStyle = themeColor('--grid-minor');
         for (let i = 1; i < 4; i++) { const vPos = ((isHorizontal ? h : w) / 4) * i; ctx.beginPath(); if(isHorizontal){ ctx.moveTo(0, vPos); ctx.lineTo(w, vPos); } else { ctx.moveTo(vPos, 0); ctx.lineTo(vPos, h); } ctx.stroke(); }
 
-        mnems.forEach(m => {
-          const c = curveByMnem(m, state); if (!c) return;
-          const s = state.curveStyles[m] || {}; if(s.visible === false) return;
-          const scale = state.curveScales[m] || 'lin'; const depths = state.depth.data; const vals = c.data;
+        mnems.forEach(entry => {
+          const r = resolveEntry(entry, state, domain); if (!r) return;
+          const c = r.curve; const s = r.style; if(s.visible === false) return;
+          const scale = r.scale || 'lin'; const depths = r.indexData; const vals = c.data;
           let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
           if (scale === 'log') { if (cMin <= 0) cMin = 0.1; if (cMax <= cMin) cMax = cMin * 10; }
           const range = (cMax - cMin) || 1;
@@ -2353,26 +2748,36 @@
             }
           }
           ctx.restore(); ctx.setLineDash([]);
-          ctx.strokeStyle = state.colors[m] || '#ffffff'; ctx.lineWidth = s.lineWidth || 1.5; ctx.setLineDash(s.lineType === 'dashed' ? [5, 5] : []);
-
-          ctx.beginPath(); let started = false;
-          for (let i = 0; i < depths.length; i++) {
-            const dv = depths[i]; if (dv < state.rangeTop || dv > state.rangeBottom) continue;
-            let rawV = vals[i]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); 
-            if (isNaN(dv) || isNaN(v) || !isFinite(v) || (scale === 'log' && v <= 0)) { started = false; continue; }
-            const dPos = depthToPos(dv, isHorizontal ? w : h, state); let vPos;
-            if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 4) + 2; } 
-            else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 4) + 2; }
-            
-            let x, y; if(isHorizontal) { x = dPos; y = h - vPos; } else { x = vPos; y = dPos; }
-            if (Number.isFinite(x) && Number.isFinite(y)) { if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); } } else { started = false; }
-          }
-          ctx.stroke(); ctx.setLineDash([]); 
+          // Diezmado min/max por píxel: conserva picos sin recorrer ni
+          // trazar todos los puntos. Medición/tooltip usan datos completos.
+          const pixels = Math.max(1, Math.round(isHorizontal ? w : h));
+          const drawSeries = (data, alpha, widthScale) => {
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.strokeStyle = r.color || '#ffffff';
+            ctx.lineWidth = (s.lineWidth || 1.5) * widthScale;
+            ctx.setLineDash(s.lineType === 'dashed' ? [5, 5] : []);
+            ctx.beginPath(); let started = false;
+            U.decimateMinMax(depths, data, state.rangeTop, state.rangeBottom, pixels).forEach((pt) => {
+              if (pt.break) { started = false; return; }
+              let v = isNaN(pt.y) ? NaN : pt.y * (s.multiplier || 1) + (s.offset || 0);
+              if (isNaN(v) || !isFinite(v) || (scale === 'log' && v <= 0)) { started = false; return; }
+              const dPos = depthToPos(pt.x, isHorizontal ? w : h, state); let vPos;
+              if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 4) + 2; }
+              else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 4) + 2; }
+              let x, y; if(isHorizontal) { x = dPos; y = h - vPos; } else { x = vPos; y = dPos; }
+              if (Number.isFinite(x) && Number.isFinite(y)) { if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); } } else { started = false; }
+            });
+            ctx.stroke(); ctx.restore(); ctx.setLineDash([]);
+          };
+          const smoothed = smoothedData(c, depths, s, state.indexIsTime);
+          if (smoothed) { drawSeries(vals, 0.28, 1); drawSeries(smoothed, 1, 1.15); }
+          else drawSeries(vals, 1, 1);
         });
 
         if(state.markers) {
             state.markers.forEach(m => {
-              if (m.trackIndex !== undefined && mnems.includes(m.mnem) && m.val >= state.rangeTop && m.val <= state.rangeBottom) {
+              if (m.trackIndex !== undefined && mnems.some((e) => !U.isCompareEntry(e) && U.entryMnem(e) === m.mnem) && m.val >= state.rangeTop && m.val <= state.rangeBottom) {
                  const s = state.curveStyles[m.mnem] || {}; if (s.visible === false) return;
                  const dPos = depthToPos(m.val, isHorizontal ? w : h, state); const c = curveByMnem(m.mnem, state);
                  if (c) {
@@ -2412,7 +2817,7 @@
         // Anotaciones de evento: línea + categoría/texto corto.
         U.sanitizeAnnotations(state.annotations || []).forEach((a) => {
           if (a.val < state.rangeTop || a.val > state.rangeBottom) return;
-          if (a.mnem && !mnems.includes(a.mnem)) return;
+          if (a.mnem && !mnems.some((e) => U.entryMnem(e) === a.mnem)) return;
           const pos = depthToPos(a.val, isHorizontal ? w : h, state);
           ctx.save();
           ctx.strokeStyle = 'rgba(201,130,44,0.95)'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]);
@@ -2448,20 +2853,24 @@
             '<div><span class="pxv-j-35">Inicia:</span><br><b>' + fullIndexLabel(val1, state) + '</b></div>' +
             '<div><span class="pxv-j-35">Finaliza:</span><br><b>' + fullIndexLabel(val2, state) + '</b></div>' +
             '<div><span class="pxv-j-35">Delta (Δ):</span><br><b class="pxv-j-36">' + deltaStr + '</b></div></div>';
-          let mnems = ti >= 0 ? (state.tracks[ti] || []) : visibleMnems(state);
-          mnems = mnems.filter((m) => { const st = state.curveStyles[m] || {}; return st.visible !== false && curveByMnem(m, state); });
+          // Estadísticas sobre datos completos (sin diezmado ni suavizado);
+          // la comparación se mide sobre su propio índice en el mismo tramo.
+          const entries = ti >= 0
+            ? (state.tracks[ti] || []).map((e) => resolveEntry(e, state, domain)).filter((r) => r && r.style.visible !== false)
+            : visibleEntries(state, domain);
           lastStatsDomain = domain;
-          lastStatsRows = mnems.map((m) => {
-            const c = curveByMnem(m, state); const st = state.curveStyles[m] || {};
-            return { mnem: m, unit: st.customUnit || c.unit || '',
-              stats: U.selectionStats(state.depth.data, c.data, i1, i2, st.multiplier || 1, st.offset || 0) };
+          lastStatsRows = entries.map((r) => {
+            const st = r.style;
+            const j1 = findNearestIndexIn(v1, r.indexData); const j2 = findNearestIndexIn(v2, r.indexData);
+            return { mnem: r.label, unit: st.customUnit || r.curve.unit || '', color: r.color,
+              stats: U.selectionStats(r.indexData, r.curve.data, Math.min(j1, j2), Math.max(j1, j2), st.multiplier || 1, st.offset || 0) };
           });
           if (lastStatsRows.length) {
             html += '<table class="sel-table"><tr><th class="th-left">Curva</th><th>n</th><th>% nulos</th><th>Min</th><th>Max</th><th>Prom.</th><th>Mediana</th><th>P10</th><th>P90</th><th>Desv.</th><th>Pendiente</th></tr>';
             lastStatsRows.forEach((r) => {
               const st = r.stats;
               const slope = state.indexIsTime && isFinite(st.slope) ? st.slope * 3600000 : st.slope;
-              html += '<tr><td class="td-left pxv-td-bold" data-px-color="' + validColor(state.colors[r.mnem]) + '">' +
+              html += '<tr><td class="td-left pxv-td-bold" data-px-color="' + validColor(r.color) + '">' +
                 escapeHTML(r.mnem) + ' <span class="pxv-j-37">' + escapeHTML(r.unit) + '</span></td>' +
                 '<td>' + st.n + '</td><td>' + U.fmtNum(st.nullPct, 1) + '</td>' +
                 '<td title="' + escapeHTML(at(st.minAt)) + '">' + U.fmtNum(st.min) + '</td>' +
@@ -2527,17 +2936,19 @@
          const idx = findNearestIndex(val, state);
          let closestMnem = null, minDist = Infinity, valSize = isHorizontal ? rect.height : rect.width;
 
-         clickedTrack.mnems.forEach(mnem => {
-             const c = curveByMnem(mnem, state); if(!c) return; const s = state.curveStyles[mnem] || {}; if(s.visible === false) return;
-             let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); if(isNaN(v)) return;
+         clickedTrack.mnems.forEach(entry => {
+             const r = resolveEntry(entry, state, domain); if(!r) return;
+             const c = r.curve; const s = r.style; if(s.visible === false) return;
+             const j = r.isCompare ? findNearestIndexIn(val, r.indexData) : idx;
+             let rawV = c.data[j]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); if(isNaN(v)) return;
 
-             const scale = state.curveScales[mnem] || 'lin';
+             const scale = r.scale || 'lin';
              let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
              if(scale === 'log') { if(cMin<=0) cMin=0.1; if(cMax<=cMin) cMax=cMin*10; }
              const range = (cMax - cMin) || 1; let x;
              if(scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); x = t * (valSize - 4) + 2; } 
              else { x = ((v - cMin) / range) * (valSize - 4) + 2; }
-             const dist = Math.abs(x - relValPos); if(dist < minDist) { minDist = dist; closestMnem = mnem; }
+             const dist = Math.abs(x - relValPos); if(dist < minDist) { minDist = dist; closestMnem = r.mnem; }
          });
 
          if (closestMnem) openAnnotation(domain, val, closestMnem, clickedTrack.ti, null);
@@ -2611,11 +3022,14 @@
          if (!hovered || !hovered.mnems.length || state.selection) { tooltipEl.style.display = 'none'; return; }
 
          let html = `<div class="pxv-j-41">${fullIndexLabel(state.depth.data[idx], state)}</div>`;
-         hovered.mnems.forEach(m => {
-           const c = curveByMnem(m, state); if (!c) return;
-           const s = state.curveStyles[m] || {}; if (s.visible === false) return;
-           let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); let unit = s.customUnit || c.unit;
-           html += `<div class="pxv-j-42"><span class="pxv-j-43"><span class="pxv-dot" data-px-bg="${validColor(state.colors[m])}"></span><span class="pxv-j-44">${escapeHTML(m)}</span></span><span class="pxv-j-45">${fmtValue(v)}${unit ? ' <span class="pxv-j-46">' + escapeHTML(unit) + '</span>' : ''}</span></div>`;
+         hovered.mnems.forEach(entry => {
+           const r = resolveEntry(entry, state, domain); if (!r) return;
+           const c = r.curve; const s = r.style; if (s.visible === false) return;
+           // Dato real completo (sin diezmado/suavizado), en su propio índice.
+           const rawV = r.isCompare ? U.interpolateAt(state.depth.data[idx], r.indexData, c.data) : c.data[idx];
+           let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); let unit = s.customUnit || c.unit;
+           const smNote = s.smoothing ? ' <span class="pxv-j-46">(suavizada en vista)</span>' : '';
+           html += `<div class="pxv-j-42"><span class="pxv-j-43"><span class="pxv-dot" data-px-bg="${validColor(r.color)}"></span><span class="pxv-j-44">${escapeHTML(r.label)}${r.style.lineType === 'dashed' ? ' (discontinua)' : ''}</span></span><span class="pxv-j-45">${fmtValue(v)}${unit ? ' <span class="pxv-j-46">' + escapeHTML(unit) + '</span>' : ''}${smNote}</span></div>`;
          });
          
          tooltipEl.innerHTML = html; applyPxColors(tooltipEl);

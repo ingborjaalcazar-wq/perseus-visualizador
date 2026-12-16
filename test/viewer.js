@@ -270,6 +270,128 @@ check('anotaciones en autoguardado', viewerJs.includes('annotations: U.sanitizeA
 check('favoritos/recientes por usuario', viewerJs.includes('perseus_prefs:') && viewerJs.includes('las-fav-btn'));
 
 
+/* ---------- Fase C: comparar y calcular ---------- */
+// Series por pista con origen: compatibilidad y claves
+{
+  check('entrada propia histórica = string', U.sanitizeTrackEntry('ROP') === 'ROP' && U.entryKey('ROP') === 'ROP');
+  const cmp = U.sanitizeTrackEntry({ mnem: 'ROP', compare: true, wellIdx: 2, wellName: 'POZO-B', fileName: 'b.las', evil: 'x' });
+  check('entrada comparación sanitizada', cmp.mnem === 'ROP' && cmp.wellName === 'POZO-B' && !('evil' in cmp));
+  check('clave comparación distinta de la propia', U.entryKey(cmp) !== 'ROP' && U.entryKey(cmp).includes('POZO-B'));
+  check('etiqueta comparación con identidad', U.entryLabel(cmp) === 'POZO-B — ROP');
+  const tpl = core.sanitizeTemplate({ domain: 'depth',
+    tracks: [['ROP', { mnem: 'ROP', compare: true, wellName: 'POZO-B', fileName: 'b.las', wellIdx: 9 }]],
+    curveStyles: { '@cmp:POZO-B|b.las|ROP': { lineType: 'dashed', smoothing: true, smoothingWindow: 45 } },
+    calculatedDefs: [{ mnem: 'MSE_CALC', formula: 'ROP / WOB', vars: ['ROP', 'WOB'], unit: 'psi' },
+      { mnem: 'MAL', formula: 'ROP; drop()', vars: ['ROP'] }] });
+  check('plantilla vieja y nueva cargan', tpl.tracks[0][0] === 'ROP' && tpl.tracks[0][1].compare === true
+    && !('wellIdx' in tpl.tracks[0][1]));
+  check('plantilla guarda suavizado y calculada válida', tpl.curveStyles['@cmp:POZO-B|b.las|ROP'].smoothing === true
+    && tpl.calculatedDefs.length === 1 && tpl.calculatedDefs[0].mnem === 'MSE_CALC');
+  const old = core.sanitizeTemplate({ domain: 'time', tracks: [['TORQ']], curveStyles: { TORQ: { multiplier: 2 } } });
+  check('plantilla antigua sin Fase C sigue válida', old.tracks[0][0] === 'TORQ' && old.calculatedDefs.length === 0
+    && old.curveStyles.TORQ.smoothing === false);
+}
+// CSV comparación interpolada sobre índice principal con identidad
+{
+  const csv = U.buildReportCsv({ wellName: 'A', fileName: 'a.las', indexIsTime: false,
+    indexData: Float64Array.from([1000, 1001, 1002]), rangeTop: 1000, rangeBottom: 1002,
+    exportedAt: '16/12/2026', username: 'test',
+    curves: [
+      { mnem: 'ROP', label: 'ROP', unit: 'm/h', data: Float64Array.from([10, 20, 30]), multiplier: 1, offset: 0 },
+      { mnem: 'ROP', label: 'POZO-B — ROP', unit: 'm/h', indexData: Float64Array.from([1000, 1002]),
+        data: Float64Array.from([0, 40]), multiplier: 1, offset: 0 },
+    ] });
+  check('CSV comparación identidad + interpolación + nota', csv.includes('POZO-B — ROP (m/h)')
+    && csv.includes('interpolan sobre el índice principal') && csv.includes('"1001.000","20.0000","20.0000"'));
+}
+// Parser de fórmulas y guardas
+{
+  const c1 = U.compileFormula('ROP / WOB + 2*(TORQ - 1)', ['ROP', 'WOB', 'TORQ']);
+  const vals = { ROP: 20, WOB: 10, TORQ: 6 };
+  check('fórmula evalúa con precedencia', U.evaluateFormula(c1.ast, (v) => vals[v]) === 12);
+  check('división por cero = NaN', Number.isNaN(U.evaluateFormula(
+    U.compileFormula('ROP / WOB', ['ROP', 'WOB']).ast, (v) => ({ ROP: 1, WOB: 0 })[v])));
+  check('potencia y menos unario', U.evaluateFormula(U.compileFormula('-2^2 + A', ['A']).ast, () => 10) === 6);
+  const throwsMsg = (expr, vars, frag) => { try { U.compileFormula(expr, vars); return false; }
+    catch (e) { return e.message.includes(frag); } };
+  check('fórmula rechaza código arbitrario', throwsMsg('ROP; process.exit()', ['ROP'], 'no permitido'));
+  check('fórmula rechaza variable no elegida', throwsMsg('ROP / XYZ', ['ROP'], 'no es una curva elegida'));
+  check('fórmula rechaza paréntesis abierto', throwsMsg('(ROP + 1', ['ROP'], 'paréntesis'));
+  check('fórmula sin curvas rechazada', throwsMsg('2 + 3', [], 'al menos una curva'));
+  check('sin eval en el visor', !viewerJs.includes('eval(') && !viewerJs.includes('new Function'));
+  const calc = U.computeCalculated(Float64Array.from([0, 1, 2]),
+    { A: { index: Float64Array.from([0, 2]), data: Float64Array.from([0, 4]) },
+      B: { index: Float64Array.from([0, 1, 2]), data: Float64Array.from([1, 0, 2]) } },
+    U.compileFormula('A / B', ['A', 'B']));
+  check('calculada interpola y hueco en cero', calc.data[0] === 0 && Number.isNaN(calc.data[1]) && calc.data[2] === 2);
+  check('def calculada sanitizada', U.sanitizeCalculatedDef({ mnem: 'X1', formula: 'A+B', vars: ['A', 'B'] }).mnem === 'X1'
+    && U.sanitizeCalculatedDef({ mnem: '1MAL', formula: 'A', vars: ['A'] }) === null
+    && U.sanitizeCalculatedDef({ mnem: 'A', formula: 'A+1', vars: ['A'] }) === null);
+  const mse = U.FORMULA_PRESETS.find((x) => x.id === 'mse');
+  check('preset MSE editable y marcado validar', mse && mse.note.includes('EDITABLE') && mse.note.includes('8.5'));
+}
+// Suavizado: centrado, nulos, ventana y apagado por defecto
+{
+  const idx = Float64Array.from([0, 1, 2, 3, 4]);
+  const sm = U.smoothSeries(idx, Float64Array.from([0, 10, 20, 30, 40]), 2);
+  check('suavizado centrado', sm[2] === 20 && sm[0] === 5 && sm[4] === 35);
+  const smNull = U.smoothSeries(idx, Float64Array.from([10, NaN, NaN, NaN, 50]), 2);
+  check('suavizado nulos sin inventar', smNull[0] === 10 && Number.isNaN(smNull[2]) && smNull[4] === 50);
+  const desc = U.smoothSeries(Float64Array.from([4, 3, 2, 1, 0]), Float64Array.from([40, 30, 20, 10, 0]), 2);
+  check('suavizado índice decreciente', desc[2] === 20);
+  check('suavizado apagado por defecto y límites', U.sanitizeSmoothing({}, true).smoothing === false
+    && U.sanitizeSmoothing({ smoothing: true, smoothingWindow: 99999 }, true).smoothingWindow === 3600
+    && U.sanitizeSmoothing({ smoothing: true }, false).smoothingWindow === 10);
+  // Rendimiento O(n): 86400 puntos 1 Hz, ventana 30 s
+  const N = 86400; const tIdx = new Float64Array(N); const tVal = new Float64Array(N);
+  for (let i = 0; i < N; i++) { tIdx[i] = i * 1000; tVal[i] = 100 + Math.sin(i / 60) * 20; }
+  const t0 = Date.now(); const big = U.smoothSeries(tIdx, tVal, 30000); const ms = Date.now() - t0;
+  console.log('  suavizado 86400 puntos: ' + ms + ' ms');
+  check('suavizado grande rápido y finito', ms < 2000 && isFinite(big[40000]));
+}
+// Presets de unidades con factores exactos
+{
+  const byId = (id) => U.unitPresetById(id);
+  check('preset ft→m exacto', byId('ft-m').factor === 0.3048 && byId('ft-m').to === 'm');
+  check('preset in→mm exacto', byId('in-mm').factor === 25.4);
+  check('preset ppg→g/cm³', Math.abs(byId('ppg-gcm3').factor - 0.119826427) < 1e-9
+    && Math.abs(10 * byId('ppg-gcm3').factor - 1.19826427) < 1e-8);
+  check('preset psi→bar/kgcm²', Math.abs(byId('psi-bar').factor - 0.06894757293168) < 1e-15
+    && Math.abs(byId('psi-kgcm2').factor - 0.07030695796391224) < 1e-15);
+  check('preset bbl→m³ y gal/min→L/min', byId('bbl-m3').factor === 0.158987294928
+    && byId('gpm-lpm').factor === 3.785411784);
+  check('preset klbf→t', byId('klbf-t').factor === 0.45359237);
+  const fc = byId('f-c');
+  check('preset °F→°C con desfase', Math.abs(212 * fc.factor + fc.offset - 100) < 1e-9
+    && Math.abs(32 * fc.factor + fc.offset) < 1e-9);
+  check('presets ida y vuelta coherentes', U.UNIT_PRESETS.every((preset) => preset.factor > 0 && preset.note.length > 3));
+}
+// Diezmado min/max por píxel conserva picos
+{
+  const N = 86400; const idx = new Float64Array(N); const val = new Float64Array(N).fill(10);
+  for (let i = 0; i < N; i++) idx[i] = i;
+  val[40000] = 999; val[70000] = -999;
+  const t0 = Date.now();
+  const pts = U.decimateMinMax(idx, val, 0, N - 1, 800);
+  const ms = Date.now() - t0;
+  console.log('  diezmado 86400 puntos a 800 px: ' + pts.length + ' puntos en ' + ms + ' ms');
+  check('diezmado conserva pico máximo y mínimo', pts.some((pt) => pt.y === 999) && pts.some((pt) => pt.y === -999));
+  check('diezmado reduce a ~4 por píxel', pts.length <= 800 * 4 && pts.length < N / 10);
+  const withGap = U.decimateMinMax(Float64Array.from([0, 1, 2, 3, 4, 5]),
+    Float64Array.from([1, 2, NaN, NaN, 5, 6]), 0, 5, 6);
+  check('diezmado hueco todo nulo corta línea', withGap.some((pt) => pt.break));
+}
+// Integración Fase C en código servido
+check('comparar en explorador y pistas', viewerJs.includes('las-compare-curve-btn') && viewerJs.includes('resolveEntry')
+  && viewerJs.includes('sin fusionar'));
+check('calculada modal/presets/recalculo', viewerHtml.includes('lasCalcModal') && viewerJs.includes('FORMULA_PRESETS')
+  && viewerJs.includes('recalcCalculatedCurves') && viewerJs.includes('calculatedDefs'));
+check('suavizado interruptor por curva apagado por defecto', viewerJs.includes('cfg-smoothing')
+  && viewerJs.includes('apagado por defecto') && viewerJs.includes('smoothedData'));
+check('presets unidades en configuración', viewerJs.includes('cfg-unit-preset') && viewerJs.includes('UNIT_PRESETS'));
+check('diezmado en dibujo', viewerJs.includes('decimateMinMax(depths, data'));
+
+
 console.log('\n-- PostgreSQL (migración/auditoría) --');
 if (process.env.PERSEUS_TEST_DATABASE_URL) {
   const out = spawnSync('node', [path.join(__dirname, 'pg-smoke.js')], {

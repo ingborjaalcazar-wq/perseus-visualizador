@@ -36,25 +36,55 @@
     return Math.min(max, Math.max(min, n));
   }
   function safeStr(v, maxLen) { return typeof v === 'string' ? v.slice(0, maxLen || 120) : ''; }
+  // Entrada de pista: string (curva propia, formato histórico) u objeto de
+  // comparación {mnem, compare:true, wellName, fileName} (Fase C). En
+  // plantilla no viaja wellIdx: se resuelve por identidad al aplicar.
+  function sanitizeTrackEntry(entry) {
+    if (typeof entry === 'string') {
+      const m = entry.slice(0, 64).trim();
+      return m || null;
+    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const mnem = safeStr(entry.mnem, 64).trim();
+    if (!mnem) return null;
+    if (!entry.compare) return mnem;
+    return { mnem, compare: true, wellName: safeStr(entry.wellName, 120), fileName: safeStr(entry.fileName, 160) };
+  }
+  function sanitizeCalculatedDefs(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    list.slice(0, 50).forEach((d) => {
+      if (!d || typeof d !== 'object' || Array.isArray(d)) return;
+      const mnem = safeStr(d.mnem, 64).trim();
+      const formula = safeStr(d.formula, 500).trim();
+      const vars = Array.isArray(d.vars)
+        ? d.vars.filter((v) => typeof v === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)).slice(0, 20)
+        : [];
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(mnem) || !formula || !vars.length || vars.includes(mnem)) return;
+      if (/[^A-Za-z0-9_+\-*/^().\s]/.test(formula)) return;
+      out.push({ mnem, formula, vars, unit: safeStr(d.unit, 32) });
+    });
+    return out;
+  }
   function sanitizeTemplate(tpl) {
     if (!tpl || typeof tpl !== 'object' || Array.isArray(tpl)) return null;
     const tracks = Array.isArray(tpl.tracks)
-      ? tpl.tracks.slice(0, 24).map((tr) => (Array.isArray(tr) ? tr.filter((x) => typeof x === 'string').map((x) => x.slice(0, 64)).slice(0, 40) : []))
+      ? tpl.tracks.slice(0, 24).map((tr) => (Array.isArray(tr) ? tr.map(sanitizeTrackEntry).filter(Boolean).slice(0, 40) : []))
       : [];
     const colors = {};
     if (tpl.colors && typeof tpl.colors === 'object' && !Array.isArray(tpl.colors)) {
-      Object.keys(tpl.colors).slice(0, 200).forEach((k) => { colors[String(k).slice(0, 64)] = validColor(tpl.colors[k]); });
+      Object.keys(tpl.colors).slice(0, 200).forEach((k) => { colors[String(k).slice(0, 200)] = validColor(tpl.colors[k]); });
     }
     const curveScales = {};
     if (tpl.curveScales && typeof tpl.curveScales === 'object' && !Array.isArray(tpl.curveScales)) {
-      Object.keys(tpl.curveScales).slice(0, 200).forEach((k) => { curveScales[String(k).slice(0, 64)] = validScale(tpl.curveScales[k]); });
+      Object.keys(tpl.curveScales).slice(0, 200).forEach((k) => { curveScales[String(k).slice(0, 200)] = validScale(tpl.curveScales[k]); });
     }
     const curveStyles = {};
     if (tpl.curveStyles && typeof tpl.curveStyles === 'object' && !Array.isArray(tpl.curveStyles)) {
       Object.keys(tpl.curveStyles).slice(0, 200).forEach((k) => {
         const s = tpl.curveStyles[k];
         if (!s || typeof s !== 'object' || Array.isArray(s)) return;
-        curveStyles[String(k).slice(0, 64)] = {
+        curveStyles[String(k).slice(0, 200)] = {
           visible: s.visible !== false,
           lineType: s.lineType === 'dashed' ? 'dashed' : 'solid',
           lineWidth: safeNum(s.lineWidth, 1.5, 0.5, 5),
@@ -65,6 +95,9 @@
           offset: isFinite(Number(s.offset)) ? Number(s.offset) : 0,
           thresholdMin: s.thresholdMin !== null && s.thresholdMin !== '' && isFinite(Number(s.thresholdMin)) ? Number(s.thresholdMin) : null,
           thresholdMax: s.thresholdMax !== null && s.thresholdMax !== '' && isFinite(Number(s.thresholdMax)) ? Number(s.thresholdMax) : null,
+          smoothing: s.smoothing === true,
+          smoothingWindow: isFinite(Number(s.smoothingWindow)) && Number(s.smoothingWindow) > 0
+            ? Math.min(3600, Math.max(0.1, Number(s.smoothingWindow))) : undefined,
         };
       });
     }
@@ -77,6 +110,7 @@
       curveScales,
       curveStyles,
       monitorCurves: Array.isArray(tpl.monitorCurves) ? tpl.monitorCurves.filter((x) => typeof x === 'string').map((x) => x.slice(0, 64)).slice(0, 100) : [],
+      calculatedDefs: sanitizeCalculatedDefs(tpl.calculatedDefs),
     };
   }
   function sanitizeTemplates(obj) {
@@ -222,7 +256,7 @@
     };
   }
 
-  const api = { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell, parseLAS, parseDMYDateTime, parseTimeReportXLSX };
+  const api = { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, sanitizeTrackEntry, sanitizeCalculatedDefs, csvCell, parseLAS, parseDMYDateTime, parseTimeReportXLSX };
   global.PerseusParse = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : globalThis);

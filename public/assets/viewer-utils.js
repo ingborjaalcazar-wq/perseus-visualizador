@@ -264,12 +264,15 @@
       ? formatDateTime(input.rangeTop) + ' a ' + formatDateTime(input.rangeBottom)
       : fmtNum(input.rangeTop) + ' m a ' + fmtNum(input.rangeBottom) + ' m'));
     lines.push('# Valores convertidos con factor/desfase de pantalla (no crudos).');
+    if (curves.some((c) => c.indexData && c.indexData !== input.indexData)) {
+      lines.push('# Las series de comparación se interpolan sobre el índice principal; su identidad va en el encabezado.');
+    }
     if (input.exportedAt) lines.push('# Exportado: ' + input.exportedAt);
     if (input.username) lines.push('# Usuario: ' + safeStr(input.username, 80));
     const head = input.indexIsTime
       ? ['Fecha y hora', 'Epoch (ms)']
       : ['Profundidad (m)'];
-    curves.forEach((c) => head.push(c.mnem + (c.unit ? ' (' + c.unit + ')' : '')));
+    curves.forEach((c) => head.push((c.label || c.mnem) + (c.unit ? ' (' + c.unit + ')' : '')));
     lines.push(head.map(csvCell).join(','));
     const idx = input.indexData || [];
     for (let i = 0; i < idx.length; i++) {
@@ -277,7 +280,7 @@
       if (d == null || isNaN(d) || d < input.rangeTop || d > input.rangeBottom) continue;
       const row = input.indexIsTime ? [formatDateTime(d), Math.round(d)] : [fmtNum(d, 3)];
       curves.forEach((c) => {
-        const raw = c.data[i];
+        const raw = c.indexData && c.indexData !== idx ? interpolateAt(d, c.indexData, c.data) : c.data[i];
         if (raw == null || isNaN(raw) || !isFinite(raw)) { row.push(''); return; }
         const mult = isFinite(Number(c.multiplier)) ? Number(c.multiplier) : 1;
         const off = isFinite(Number(c.offset)) ? Number(c.offset) : 0;
@@ -394,12 +397,357 @@
     }));
   }
 
+  /* ---------- Fase C: series por pista con origen (comparación) ----------
+     Una entrada de pista es un string (curva del pozo activo, formato
+     histórico de plantillas/autoguardados) o un objeto de comparación
+     { mnem, compare:true, wellIdx, wellName, fileName } que apunta a la
+     misma curva en otro pozo/archivo del mismo dominio, sin fusionar. */
+  function sanitizeTrackEntry(entry) {
+    if (typeof entry === 'string') {
+      const m = entry.slice(0, 64).trim();
+      return m || null;
+    }
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+    const mnem = safeStr(entry.mnem, 64).trim();
+    if (!mnem) return null;
+    if (!entry.compare) return mnem;
+    const out = {
+      mnem, compare: true,
+      wellName: safeStr(entry.wellName, 120),
+      fileName: safeStr(entry.fileName, 160),
+    };
+    const wi = Number(entry.wellIdx);
+    if (Number.isInteger(wi) && wi >= 0 && wi < 1000) out.wellIdx = wi;
+    return out;
+  }
+  function entryMnem(entry) {
+    const e = sanitizeTrackEntry(entry);
+    return e == null ? '' : (typeof e === 'string' ? e : e.mnem);
+  }
+  function isCompareEntry(entry) {
+    return Boolean(entry && typeof entry === 'object' && entry.compare && entryMnem(entry));
+  }
+  // Clave de estilo/color/escala: la propia es el mnem (compatibilidad);
+  // la de comparación lleva identidad pozo|archivo para no chocar.
+  function entryKey(entry) {
+    const e = sanitizeTrackEntry(entry);
+    if (e == null) return '';
+    if (typeof e === 'string') return e;
+    return '@cmp:' + (e.wellName || '') + '|' + (e.fileName || '') + '|' + e.mnem;
+  }
+  function entryLabel(entry, fallbackWellName) {
+    const e = sanitizeTrackEntry(entry);
+    if (e == null) return '';
+    if (typeof e === 'string') return e;
+    const who = e.wellName || fallbackWellName || e.fileName || 'Comparación';
+    return who + ' — ' + e.mnem;
+  }
+
+  /* ---------- Fase C: conversión de unidades con presets ----------
+     Factores exactos documentados; al aplicar se rellenan factor/desfase
+     y unidad destino, y el usuario puede ajustarlos. Nunca se convierte
+     automáticamente al cargar. */
+  const UNIT_PRESETS = [
+    { id: 'ft-m', label: 'ft → m', from: 'ft', to: 'm', factor: 0.3048, offset: 0, note: '1 ft = 0.3048 m exacto' },
+    { id: 'm-ft', label: 'm → ft', from: 'm', to: 'ft', factor: 1 / 0.3048, offset: 0, note: '1 m = 3.280839895 ft' },
+    { id: 'in-mm', label: 'in → mm', from: 'in', to: 'mm', factor: 25.4, offset: 0, note: '1 in = 25.4 mm exacto' },
+    { id: 'in-cm', label: 'in → cm', from: 'in', to: 'cm', factor: 2.54, offset: 0, note: '1 in = 2.54 cm exacto' },
+    { id: 'mm-in', label: 'mm → in', from: 'mm', to: 'in', factor: 1 / 25.4, offset: 0, note: '1 mm = 0.03937008 in' },
+    { id: 'ppg-gcm3', label: 'ppg → g/cm³', from: 'ppg', to: 'g/cm³', factor: 0.45359237 / 3.785411784, offset: 0, note: '1 ppg = 0.1198264 g/cm³' },
+    { id: 'gcm3-ppg', label: 'g/cm³ → ppg', from: 'g/cm³', to: 'ppg', factor: 3.785411784 / 0.45359237, offset: 0, note: '1 g/cm³ = 8.345404 ppg' },
+    { id: 'psi-kgcm2', label: 'psi → kg/cm²', from: 'psi', to: 'kg/cm²', factor: 6894.757293168 / 98066.5, offset: 0, note: '1 psi = 0.0703070 kg/cm²' },
+    { id: 'kgcm2-psi', label: 'kg/cm² → psi', from: 'kg/cm²', to: 'psi', factor: 98066.5 / 6894.757293168, offset: 0, note: '1 kg/cm² = 14.223343 psi' },
+    { id: 'psi-bar', label: 'psi → bar', from: 'psi', to: 'bar', factor: 0.06894757293168, offset: 0, note: '1 psi = 0.0689476 bar' },
+    { id: 'bar-psi', label: 'bar → psi', from: 'bar', to: 'psi', factor: 1 / 0.06894757293168, offset: 0, note: '1 bar = 14.503774 psi' },
+    { id: 'bbl-m3', label: 'bbl → m³', from: 'bbl', to: 'm³', factor: 0.158987294928, offset: 0, note: '1 bbl = 0.1589873 m³' },
+    { id: 'm3-bbl', label: 'm³ → bbl', from: 'm³', to: 'bbl', factor: 1 / 0.158987294928, offset: 0, note: '1 m³ = 6.289811 bbl' },
+    { id: 'gpm-lpm', label: 'gal/min → L/min', from: 'gal/min', to: 'L/min', factor: 3.785411784, offset: 0, note: '1 gal/min = 3.785412 L/min' },
+    { id: 'lpm-gpm', label: 'L/min → gal/min', from: 'L/min', to: 'gal/min', factor: 1 / 3.785411784, offset: 0, note: '1 L/min = 0.264172 gal/min' },
+    { id: 'klbf-t', label: 'klbf → t', from: 'klbf', to: 't', factor: 0.45359237, offset: 0, note: '1 klbf = 0.453592 t (tonelada-fuerza)' },
+    { id: 't-klbf', label: 't → klbf', from: 't', to: 'klbf', factor: 1 / 0.45359237, offset: 0, note: '1 t = 2.204623 klbf' },
+    { id: 'f-c', label: '°F → °C', from: '°F', to: '°C', factor: 5 / 9, offset: -160 / 9, note: '°C = (°F − 32) × 5/9' },
+    { id: 'c-f', label: '°C → °F', from: '°C', to: '°F', factor: 9 / 5, offset: 32, note: '°F = °C × 9/5 + 32' },
+  ];
+  function unitPresetById(id) { return UNIT_PRESETS.find((p) => p.id === id) || null; }
+
+  /* ---------- Fase C: suavizado visual (promedio móvil centrado) ----------
+     Solo vista: no altera datos, estadísticas ni exportación. Ventana en
+     unidades del índice (m en profundidad, ms en tiempo; la UI convierte
+     segundos a ms). Promedio centrado: [x−ventana/2, x+ventana/2].
+     O(n) con dos punteros y sumas prefijas; los nulos no cuentan ni se
+     inventan: si la ventana no tiene datos válidos, el resultado es NaN. */
+  function smoothSeries(indexData, values, windowSize) {
+    const n = values ? values.length : 0;
+    const out = new Float64Array(n);
+    const win = Number(windowSize);
+    if (!n || !isFinite(win) || win <= 0) {
+      for (let i = 0; i < n; i++) out[i] = values[i];
+      return out;
+    }
+    const half = win / 2;
+    // Sumas prefijas de válidos y conteos (índice monótono creciente o
+    // decreciente: se trabaja con la posición ordenada por valor).
+    const asc = n < 2 || indexData[n - 1] >= indexData[0];
+    const order = [];
+    for (let i = 0; i < n; i++) order.push(asc ? i : n - 1 - i);
+    const prefixSum = new Float64Array(n + 1);
+    const prefixCnt = new Float64Array(n + 1);
+    for (let k = 0; k < n; k++) {
+      const v = values[order[k]];
+      const ok = v != null && isFinite(v);
+      prefixSum[k + 1] = prefixSum[k] + (ok ? v : 0);
+      prefixCnt[k + 1] = prefixCnt[k] + (ok ? 1 : 0);
+    }
+    let lo = 0, hi = 0;
+    for (let k = 0; k < n; k++) {
+      const x = indexData[order[k]];
+      if (!isFinite(x)) { out[order[k]] = NaN; continue; }
+      while (lo < n && indexData[order[lo]] < x - half) lo++;
+      if (hi < lo) hi = lo;
+      while (hi < n && indexData[order[hi]] <= x + half) hi++;
+      const cnt = prefixCnt[hi] - prefixCnt[lo];
+      out[order[k]] = cnt > 0 ? (prefixSum[hi] - prefixSum[lo]) / cnt : NaN;
+    }
+    return out;
+  }
+  function sanitizeSmoothing(style, indexIsTime) {
+    const s = style && typeof style === 'object' ? style : {};
+    const enabled = s.smoothing === true;
+    let win = Number(s.smoothingWindow);
+    if (!isFinite(win) || win <= 0) win = indexIsTime ? 30 : 10;
+    // Ventana guardada en segundos (tiempo) o metros (profundidad).
+    win = indexIsTime ? Math.min(3600, Math.max(1, win)) : Math.min(500, Math.max(0.1, win));
+    return { smoothing: enabled, smoothingWindow: win };
+  }
+
+  /* ---------- Fase C: diezmado min/max por píxel ----------
+     Reduce los puntos a dibujar conservando picos: por cada píxel del
+     eje del índice emite primero/último/mínimo/máximo en orden de
+     aparición. Un píxel todo nulo emite {break:true} para cortar la
+     línea. Estadísticas/medición siguen sobre datos completos. */
+  function decimateMinMax(indexData, values, rangeTop, rangeBottom, pixelCount) {
+    const n = values ? values.length : 0;
+    const pixels = Math.max(1, Math.floor(Number(pixelCount) || 1));
+    const span = rangeBottom - rangeTop;
+    if (!n || !(span > 0)) return [];
+    const buckets = new Array(pixels);
+    for (let i = 0; i < n; i++) {
+      const x = indexData[i];
+      if (!isFinite(x) || x < rangeTop || x > rangeBottom) continue;
+      let b = Math.floor(((x - rangeTop) / span) * pixels);
+      if (b >= pixels) b = pixels - 1;
+      if (b < 0) b = 0;
+      let bucket = buckets[b];
+      if (!bucket) bucket = buckets[b] = { first: null, last: null, min: null, max: null, any: false };
+      bucket.any = true;
+      const y = values[i];
+      if (y == null || !isFinite(y)) continue;
+      const pt = { x, y, idx: i };
+      if (!bucket.first) bucket.first = pt;
+      bucket.last = pt;
+      if (!bucket.min || y < bucket.min.y) bucket.min = pt;
+      if (!bucket.max || y > bucket.max.y) bucket.max = pt;
+    }
+    const out = [];
+    for (let b = 0; b < pixels; b++) {
+      const bucket = buckets[b];
+      if (!bucket) continue;
+      if (!bucket.first) { out.push({ break: true }); continue; }
+      const pts = [bucket.first, bucket.min, bucket.max, bucket.last]
+        .filter(Boolean)
+        .sort((a, c) => a.idx - c.idx);
+      let prevIdx = -1;
+      pts.forEach((p) => { if (p.idx !== prevIdx) { out.push(p); prevIdx = p.idx; } });
+    }
+    return out;
+  }
+
+  /* ---------- Fase C: curvas calculadas (parser seguro, sin eval) ----------
+     Gramática: números, variables (mnemotécnicos), + − * / ^ y paréntesis,
+     menos unario. Nada más: cualquier otro carácter o identificador no
+     declarado es error claro. División por cero y potencias inválidas
+     dan NaN (hueco), no Infinity. */
+  const FORMULA_PRESETS = [
+    { id: 'diff', label: 'Diferencia (A − B)', formula: 'A - B', note: 'Sustituye A y B por tus curvas.' },
+    { id: 'sum', label: 'Suma (A + B)', formula: 'A + B', note: 'Sustituye A y B por tus curvas.' },
+    { id: 'prod', label: 'Producto (A × B)', formula: 'A * B', note: 'Sustituye A y B por tus curvas.' },
+    { id: 'ratio', label: 'Cociente (A / B)', formula: 'A / B', note: 'División por cero = hueco. Sustituye A y B.' },
+    { id: 'avg', label: 'Promedio de dos ((A + B) / 2)', formula: '(A + B) / 2', note: 'Sustituye A y B por tus curvas.' },
+    { id: 'mse', label: 'MSE aprox. (validar fórmula y unidades)',
+      formula: '(WOB*1000)/(3.14159*8.5*8.5/4) + (120*3.14159*RPM*TORQ)/((3.14159*8.5*8.5/4)*ROP)',
+      note: 'Preset EDITABLE para validar por ti: supone WOB en klb, TORQ en ft·lbf, RPM en rev/min, ROP en ft/h y barrena de 8.5 in; resultado en psi aprox. Cambia el diámetro y las curvas a los tuyos antes de usarlo.' },
+  ];
+  function tokenizeFormula(expr) {
+    const s = String(expr || '');
+    if (s.length > 500) throw new Error('La fórmula es demasiado larga (máximo 500 caracteres).');
+    const tokens = [];
+    let i = 0;
+    while (i < s.length) {
+      const ch = s[i];
+      if (/\s/.test(ch)) { i++; continue; }
+      if ('+-*/^()'.includes(ch)) { tokens.push({ type: ch }); i++; continue; }
+      if (/[0-9.]/.test(ch)) {
+        const m = s.slice(i).match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/);
+        if (!m) throw new Error('Número no válido en la fórmula, cerca de «' + s.slice(i, i + 12) + '».');
+        tokens.push({ type: 'num', value: Number(m[0]) });
+        i += m[0].length;
+        continue;
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        const m = s.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+        tokens.push({ type: 'var', value: m[0] });
+        i += m[0].length;
+        continue;
+      }
+      throw new Error('Carácter no permitido en la fórmula: «' + ch + '». Solo curvas, números, + − * / ^ y paréntesis.');
+    }
+    return tokens;
+  }
+  function compileFormula(expr, allowedVars) {
+    const allowed = new Set(allowedVars || []);
+    const tokens = tokenizeFormula(expr);
+    if (!tokens.length) throw new Error('Escribe una fórmula, por ejemplo ROP / WOB.');
+    let pos = 0;
+    const vars = new Set();
+    const peek = () => tokens[pos];
+    function parseExpr() {
+      let node = parseTerm();
+      while (peek() && (peek().type === '+' || peek().type === '-')) {
+        const op = tokens[pos++].type;
+        node = { type: 'bin', op, left: node, right: parseTerm() };
+      }
+      return node;
+    }
+    function parseTerm() {
+      let node = parseUnary();
+      while (peek() && (peek().type === '*' || peek().type === '/')) {
+        const op = tokens[pos++].type;
+        node = { type: 'bin', op, left: node, right: parseUnary() };
+      }
+      return node;
+    }
+    // La potencia liga más que el menos unario: -2^2 = -(2^2) = -4.
+    function parsePower() {
+      const base = parseAtom();
+      if (peek() && peek().type === '^') {
+        pos++;
+        return { type: 'bin', op: '^', left: base, right: parseUnary() };
+      }
+      return base;
+    }
+    function parseUnary() {
+      if (peek() && peek().type === '-') { pos++; return { type: 'neg', arg: parseUnary() }; }
+      if (peek() && peek().type === '+') { pos++; return parseUnary(); }
+      return parsePower();
+    }
+    function parseAtom() {
+      const t = peek();
+      if (!t) throw new Error('La fórmula termina incompleta: falta un número o una curva.');
+      if (t.type === 'num') { pos++; return { type: 'num', value: t.value }; }
+      if (t.type === 'var') {
+        pos++;
+        if (!allowed.has(t.value)) {
+          throw new Error('«' + t.value + '» no es una curva elegida. Elige las curvas de la fórmula o corrige el nombre.');
+        }
+        vars.add(t.value);
+        return { type: 'var', value: t.value };
+      }
+      if (t.type === '(') {
+        pos++;
+        const node = parseExpr();
+        if (!peek() || peek().type !== ')') throw new Error('Falta cerrar un paréntesis en la fórmula.');
+        pos++;
+        return node;
+      }
+      throw new Error('Se esperaba un número, una curva o «(» y llegó «' + t.type + '».');
+    }
+    const ast = parseExpr();
+    if (pos < tokens.length) throw new Error('Sobran símbolos al final de la fórmula: «' + tokens.slice(pos).map((t) => t.value || t.type).join(' ') + '».');
+    if (!vars.size) throw new Error('La fórmula debe usar al menos una curva.');
+    return { ast, vars: Array.from(vars) };
+  }
+  function evaluateFormula(ast, getVar) {
+    if (!ast) return NaN;
+    if (ast.type === 'num') return ast.value;
+    if (ast.type === 'var') {
+      const v = getVar(ast.value);
+      return v == null || !isFinite(v) ? NaN : v;
+    }
+    if (ast.type === 'neg') {
+      const v = evaluateFormula(ast.arg, getVar);
+      return isFinite(v) ? -v : NaN;
+    }
+    const a = evaluateFormula(ast.left, getVar);
+    const b = evaluateFormula(ast.right, getVar);
+    if (!isFinite(a) || !isFinite(b)) return NaN;
+    let r;
+    if (ast.op === '+') r = a + b;
+    else if (ast.op === '-') r = a - b;
+    else if (ast.op === '*') r = a * b;
+    else if (ast.op === '/') r = b === 0 ? NaN : a / b;
+    else if (ast.op === '^') r = Math.pow(a, b);
+    else return NaN;
+    return isFinite(r) ? r : NaN;
+  }
+  function interpolateAt(targetX, srcX, srcY) {
+    const n = srcX ? srcX.length : 0;
+    if (!n || !isFinite(targetX)) return NaN;
+    const asc = srcX[n - 1] >= srcX[0];
+    if (asc ? (targetX < srcX[0] || targetX > srcX[n - 1]) : (targetX > srcX[0] || targetX < srcX[n - 1])) return NaN;
+    let lo = 0, hi = n - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (srcX[mid] === targetX) return srcY[mid];
+      if (asc ? srcX[mid] < targetX : srcX[mid] > targetX) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    const i1 = lo, i0 = lo - 1;
+    if (i0 < 0 || i1 >= n) return NaN;
+    const x0 = srcX[i0], x1 = srcX[i1], y0 = srcY[i0], y1 = srcY[i1];
+    if (!isFinite(y0) || !isFinite(y1) || x1 === x0) return NaN;
+    return y0 + ((targetX - x0) * (y1 - y0)) / (x1 - x0);
+  }
+  // seriesByVar: { MNEM: {index, data} }. Alinea sobre targetIndex por
+  // interpolación; donde una variable no tiene dato, el resultado es NaN.
+  function computeCalculated(targetIndex, seriesByVar, compiled) {
+    const n = targetIndex ? targetIndex.length : 0;
+    const out = new Float64Array(n);
+    let min = Infinity, max = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const x = targetIndex[i];
+      const v = evaluateFormula(compiled.ast, (name) => {
+        const s = seriesByVar[name];
+        return s ? interpolateAt(x, s.index, s.data) : NaN;
+      });
+      out[i] = v;
+      if (isFinite(v)) { if (v < min) min = v; if (v > max) max = v; }
+    }
+    if (!isFinite(min)) { min = 0; max = 1; }
+    return { data: out, min, max };
+  }
+  function sanitizeCalculatedDef(def) {
+    if (!def || typeof def !== 'object' || Array.isArray(def)) return null;
+    const mnem = safeStr(def.mnem, 64).trim();
+    const formula = safeStr(def.formula, 500).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(mnem) || !formula) return null;
+    const vars = Array.isArray(def.vars)
+      ? def.vars.filter((v) => typeof v === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)).slice(0, 20)
+      : [];
+    if (!vars.length || vars.includes(mnem)) return null;
+    try { compileFormula(formula, vars); } catch (_) { return null; }
+    return { mnem, formula, vars, unit: safeStr(def.unit, 32) };
+  }
+
   const api = {
     normalizeText, formatDateTime, safeFilename, SYNONYMS, expandQuery, curveMatches,
     sanitizeMnemList, pushRecent, percentile, selectionStats, statsTableTSV, fmtNum,
     sanitizeThresholds, thresholdState, percentileScale, ANNOTATION_CATEGORIES,
     sanitizeAnnotations, annotationsCsv, buildReportCsv, qualityReport,
     reportHeader, legendEntries, csvCell,
+    sanitizeTrackEntry, entryMnem, isCompareEntry, entryKey, entryLabel,
+    UNIT_PRESETS, unitPresetById, smoothSeries, sanitizeSmoothing,
+    decimateMinMax, FORMULA_PRESETS, compileFormula, evaluateFormula,
+    interpolateAt, computeCalculated, sanitizeCalculatedDef,
   };
   global.PerseusUtils = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
