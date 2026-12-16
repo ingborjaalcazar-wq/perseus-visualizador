@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perseus - Análisis de Parámetros Operativos</title>
-  <script src="/assets/theme.js?v=1.4.0"></script>
-  <link rel="stylesheet" href="/assets/viewer.css?v=1.4.0">
+  <script src="/assets/theme.js?v=1.4.1"></script>
+  <link rel="stylesheet" href="/assets/viewer.css?v=1.4.1">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
@@ -90,7 +90,8 @@
             <button type="button" class="las-menu-item" id="lasZoomOutBtn" title="Alejar zoom (-)">Zoom −</button>
             <button type="button" class="las-menu-item" id="lasZoomSelectionBtn" title="Zoom a la selección">Zoom a selección</button>
             <button type="button" class="las-menu-item" id="lasZoomResetBtn" title="Restablecer vista completa">Vista completa</button>
-            <button type="button" class="las-menu-item" id="lasToggleBoxBtn" title="Ocultar/mostrar monitor">Mostrar / ocultar monitor</button>
+            <button type="button" class="las-menu-item" id="lasToggleSidebarMenuBtn" title="Ocultar o mostrar el explorador de pozos" aria-pressed="false">Ocultar explorador</button>
+            <button type="button" class="las-menu-item" id="lasToggleBoxBtn" title="Ocultar o mostrar el monitor" aria-pressed="false">Ocultar monitor</button>
           </div>
         </div>
         <button class="las-demo-btn" id="lasHelpBtn" type="button" aria-label="Ayuda y formatos de archivo">Ayuda</button>
@@ -118,6 +119,7 @@
       <div class="las-sidebar" id="lasSidebar">
         <div class="las-sidebar-head">
           <span>Explorador de Pozos</span>
+          <button type="button" class="las-panel-close-btn" id="lasSidebarCloseBtn" title="Ocultar explorador" aria-label="Ocultar explorador de pozos">×</button>
         </div>
         <div class="las-search-box"><input type="text" class="las-search-input" id="lasSearchInput" placeholder="Buscar curva (ej. torque, presión de bomba, ROP)..." aria-label="Buscar curva por mnemotécnico, descripción o sinónimo"></div>
         <section class="las-templates" aria-label="Plantillas de pistas">
@@ -161,26 +163,26 @@
           <div class="pxv-10" id="lasRangeDepth">
              <div class="pxv-11">Profundidad</div>
              <div class="las-range-row">
-               <span>Desde</span><input type="text" id="lasTopInputDepth">
-               <span>Hasta</span><input type="text" id="lasBottomInputDepth">
+               <label for="lasTopInputDepth">Desde</label><input type="text" id="lasTopInputDepth" inputmode="decimal">
+               <label for="lasBottomInputDepth">Hasta</label><input type="text" id="lasBottomInputDepth" inputmode="decimal">
              </div>
-             <div class="las-range-row">
-               <button id="lasApplyRangeDepth">Aplicar</button>
-               <button id="lasResetRangeDepth">Completo</button>
-               <button id="lasScrollBottomDepth" title="Ir al fondo" aria-label="Ir al fondo">Fondo</button>
+             <div class="las-range-actions">
+               <button type="button" id="lasApplyRangeDepth">Aplicar</button>
+               <button type="button" id="lasResetRangeDepth">Completo</button>
+               <button type="button" id="lasScrollBottomDepth" title="Ir al fondo" aria-label="Ir al fondo">Fondo</button>
              </div>
           </div>
           
           <div class="pxv-10" id="lasRangeTime">
              <div class="pxv-11">Tiempo</div>
              <div class="las-range-row">
-               <span>Inicio</span><input type="datetime-local" id="lasTopInputTime">
-               <span>Fin</span><input type="datetime-local" id="lasBottomInputTime">
+               <label for="lasTopInputTime">Inicio</label><input type="datetime-local" id="lasTopInputTime">
+               <label for="lasBottomInputTime">Fin</label><input type="datetime-local" id="lasBottomInputTime">
              </div>
-             <div class="las-range-row">
-               <button id="lasApplyRangeTime">Aplicar</button>
-               <button id="lasResetRangeTime">Completo</button>
-               <button id="lasScrollBottomTime" title="Ir al final" aria-label="Ir al final">Final</button>
+             <div class="las-range-actions">
+               <button type="button" id="lasApplyRangeTime">Aplicar</button>
+               <button type="button" id="lasResetRangeTime">Completo</button>
+               <button type="button" id="lasScrollBottomTime" title="Ir al final" aria-label="Ir al final">Final</button>
              </div>
           </div>
           
@@ -201,7 +203,7 @@
           <div class="las-main-pane pxv-3" id="lasMainDepth">
               <div class="las-pane-header">
                   Explorador de Profundidad
-                  <button id="lasCloseDepthBtn" class="las-pane-close-btn" title="Cerrar Panel">✖</button>
+                  <button type="button" id="lasCloseDepthBtn" class="las-pane-close-btn" title="Cerrar explorador de profundidad" aria-label="Cerrar explorador de profundidad">×</button>
               </div>
               <div class="las-main las-scrollbar pxv-15" id="lasInnerDepth">
                   <div id="lasTracksWrapDepth" class="las-tracks-wrapper"></div>
@@ -213,7 +215,7 @@
           <div class="las-main-pane pxv-3" id="lasMainTime">
               <div class="las-pane-header">
                   Explorador de Tiempo
-                  <button id="lasCloseTimeBtn" class="las-pane-close-btn" title="Cerrar Panel">✖</button>
+                  <button type="button" id="lasCloseTimeBtn" class="las-pane-close-btn" title="Cerrar explorador de tiempo" aria-label="Cerrar explorador de tiempo">×</button>
               </div>
               <div class="las-main las-scrollbar pxv-15" id="lasInnerTime">
                   <div id="lasTracksWrapTime" class="las-tracks-wrapper"></div>
@@ -228,13 +230,14 @@
 
       <div class="las-box" id="lasBox">
         <div class="las-box-head">
-          <span>Monitor</span>
+          <span class="las-box-title">Monitor</span>
+          <div class="las-box-head-icons">
+             <button type="button" id="lasBoxConfigBtn" class="las-demo-btn" title="Configurar las curvas a monitorear">Curvas</button>
+             <button type="button" class="las-panel-close-btn" id="lasBoxCloseBtn" title="Ocultar monitor" aria-label="Ocultar monitor">×</button>
+          </div>
           <div class="las-box-live">
               <span id="lasBoxLiveDepth"></span>
               <span id="lasBoxLiveTime"></span>
-          </div>
-          <div class="las-box-head-icons">
-             <button id="lasBoxConfigBtn" class="las-demo-btn pxv-16" title="Configurar las curvas a monitorear">Curvas</button>
           </div>
         </div>
         <div class="las-box-body las-scrollbar" id="lasBoxBody">
@@ -246,7 +249,7 @@
     <div class="las-footer">
       <div id="lasFooterStatus" aria-live="polite">Sin datos cargados.</div>
       <div id="lasCurrentTime"></div>
-      <div id="lasVersion">Perseus v1.4.0</div>
+      <div id="lasVersion">Perseus v1.4.1</div>
     </div>
     
     <div id="lasConfigModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasModalTitle">
@@ -424,10 +427,10 @@
       <button type="button" class="las-demo-btn las-modal-close" data-close="lasRestoreModal">Ahora no</button>
       <button type="button" class="las-file-btn" id="lasRestoreBtn">Restaurar</button></div></div>
     </div>
-  <script defer src="/assets/parse-core.js?v=1.4.0"></script>
-  <script defer src="/assets/client-errors.js?v=1.4.0"></script>
-  <script defer src="/assets/viewer-utils.js?v=1.4.0"></script>
-  <script defer src="/assets/viewer.js?v=1.4.0"></script>
-  <script defer src="/assets/pwa.js?v=1.4.0"></script>
+  <script defer src="/assets/parse-core.js?v=1.4.1"></script>
+  <script defer src="/assets/client-errors.js?v=1.4.1"></script>
+  <script defer src="/assets/viewer-utils.js?v=1.4.1"></script>
+  <script defer src="/assets/viewer.js?v=1.4.1"></script>
+  <script defer src="/assets/pwa.js?v=1.4.1"></script>
 </body>
 </html>

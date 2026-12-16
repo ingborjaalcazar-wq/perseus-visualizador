@@ -1,5 +1,25 @@
 # Cambios
 
+## 1.4.1 — Monitor cerrable y cabeceras de pista sin encimar (16 dic 2026)
+
+- **Cerrar el Monitor**: botón × visible en la cabecera del Monitor (y
+  simétrico en el Explorador de pozos). Se reabre desde el menú Vista
+  («Mostrar monitor» / «Mostrar explorador») o la hamburguesa; la
+  preferencia se guarda en el navegador y al cambiar el ancho se
+  redibujan las pistas.
+- **Cabeceras de pista**: la altura reservada se mide del contenido real
+  (título de pista + una fila por curva) y se iguala en todas las pistas
+  y la columna de fecha/profundidad. Con 4-5 curvas por pista la última
+  etiqueta ya no se encima con la gráfica ni la fila de título queda
+  cortada. Filas en rejilla sin envoltura: escala mínima, nombre con
+  ellipsis, valor en vivo, escala máxima y × siempre en su sitio.
+- **Auditoría visual de la captura**: hora en vivo del Monitor a ancho
+  completo sin cortarse, dominio del árbol sin duplicar («Tiempo
+  Tiempo»), descripción del gauge sin repetir el nombre, fechas de
+  rango Inicio/Fin sin cortar, «Importar» a ancho completo, ayuda de
+  atajos legible y botones de cerrar explorador con área y etiqueta
+  claras.
+
 ## 1.4.0 — Diseño sin solapes y utilidades Fase D: equipo y campo (16 dic 2026)
 
 - **Diseño corregido**: la barra superior ya no se enciman botones ni título.

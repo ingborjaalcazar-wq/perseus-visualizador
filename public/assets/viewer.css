@@ -450,3 +450,59 @@ body.presentation .las-central-title { font-size:20px; }
   .las-actions .las-demo-btn, .las-load-btn { padding:8px 9px; font-size:12px; }
   .las-user-link { padding:6px 8px; }
 }
+
+/* ===== v1.4.1: monitor/explorador cerrables y cabeceras sin encimar =====
+   Captura del usuario 16 dic 2026: sin boton para cerrar el Monitor y la
+   ultima fila de curvas de cada pista encimada con la grafica. */
+/* Boton de cerrar claro en la cabecera de cada panel lateral */
+.las-panel-close-btn { flex-shrink:0; width:32px; height:32px; min-height:32px; display:inline-flex; align-items:center; justify-content:center;
+  background:transparent; border:1px solid var(--line); border-radius:7px; color:var(--text-dim); font-size:18px; line-height:1; cursor:pointer; padding:0; }
+.las-panel-close-btn:hover { color:var(--bad,#e0555a); border-color:var(--bad,#e0555a); background:var(--panel-2); }
+/* Panel oculto: fuera de foco y de lectores, no solo ancho cero */
+.las-sidebar.collapsed, .las-box.collapsed { visibility:hidden; }
+.las-sidebar, .las-box { visibility:visible; }
+/* Cabecera del monitor: titulo + Curvas + cerrar en una fila; la hora en
+   vivo debajo a ancho completo, sin cortarse contra el borde derecho */
+.las-box-head { display:grid; grid-template-columns:1fr auto; align-items:center; gap:6px 8px; flex-wrap:nowrap; }
+.las-box-title { font-weight:800; letter-spacing:.1em; }
+.las-box-head-icons { display:flex; align-items:center; gap:6px; }
+.las-box-head-icons .las-demo-btn { min-height:32px; padding:5px 10px; font-size:12px; }
+.las-box-live { grid-column:1 / -1; flex-direction:row; flex-wrap:wrap; gap:2px 12px; align-items:baseline; justify-content:flex-start; min-height:15px; }
+.las-box-live span:empty { display:none; }
+.las-sidebar-head { gap:8px; }
+.las-sidebar-head span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* Cabeceras de pista: contenido desde arriba, sin envoltura de lineas,
+   altura reservada por JS segun el contenido medido. Nada invade el canvas. */
+.las-track-header { justify-content:flex-start; overflow:hidden; padding:6px 8px 7px; gap:2px; }
+.las-track-header.empty { justify-content:flex-start; }
+.las-track-header .pxv-j-21 { min-height:28px; margin-bottom:2px; padding-bottom:3px; flex-shrink:0; }
+.las-track-header .las-icon-btn { min-width:28px; min-height:28px; width:28px; height:28px; }
+.las-th-line { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto 24px; align-items:center; gap:5px;
+  flex-wrap:nowrap; min-height:28px; padding:1px 2px; flex-shrink:0; }
+.las-th-name, .pxv-th-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center; }
+.las-th-scale { white-space:nowrap; }
+.las-th-live-val { white-space:nowrap; margin-left:0; }
+html[data-theme="light"] #las-app .pxv-j-29 { background:rgba(0,0,0,.07); }
+.las-th-remove { width:24px; height:24px; min-height:24px; display:inline-flex; align-items:center; justify-content:center; border-radius:5px; padding:0; }
+.las-th-remove:hover { background:var(--panel-2); }
+/* Modo horizontal: la cabecera lateral puede desplazar su contenido */
+.is-horizontal .las-track-header { overflow-y:auto; justify-content:flex-start; }
+/* Explorador: Importar a ancho completo (era el 7o boton, solo en su fila) */
+.las-template-grid > button:nth-of-type(7) { grid-column:1 / -1; }
+/* Rango: Inicio/Fin cada uno en su fila para que la fecha no se corte */
+.las-range-row { grid-template-columns:auto minmax(0,1fr); }
+.las-range-actions { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px; }
+.las-range-actions button { flex:1; background:transparent; border:1px solid var(--line); color:var(--text-dim);
+  border-radius:6px; padding:6px 8px; font-size:12px; cursor:pointer; min-height:36px; }
+.las-range-actions button:hover { color:var(--text); border-color:var(--accent); }
+.las-range-panel .pxv-13 { font-size:11px; text-align:left; line-height:1.5; }
+/* Cerrar explorador de profundidad/tiempo: area de toque clara, sin encimar el titulo */
+.las-pane-header { padding-right:48px; padding-left:48px; }
+.las-pane-close-btn { width:32px; height:32px; min-height:32px; display:inline-flex; align-items:center; justify-content:center;
+  border-radius:7px; font-size:18px; line-height:1; }
+.las-pane-close-btn:hover { background:var(--panel-2); }
+/* Arbol: nombres largos con ellipsis en vez de empujar el triangulo */
+.las-tree-well-header span, .las-tree-job-header span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@media (max-width: 1020px) {
+  .las-sidebar.collapsed, .las-box.collapsed { max-height:0; padding:0; border:none; }
+}

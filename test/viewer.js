@@ -407,6 +407,29 @@ check('manifest y registro PWA en visor y acceso', viewerHtml.includes('rel="man
   const idsIndex = [...indexHtml.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
   check('sin IDs duplicados en index.html', new Set(idsIndex).size === idsIndex.length, idsIndex.length + ' ids');
 }
+// v1.4.1: monitor/explorador cerrables y cabeceras sin encimar
+check('boton cerrar Monitor y Explorador en sus cabeceras',
+  viewerHtml.includes('id="lasBoxCloseBtn"') && viewerHtml.includes('aria-label="Ocultar monitor"')
+  && viewerHtml.includes('id="lasSidebarCloseBtn"') && viewerHtml.includes('aria-label="Ocultar explorador de pozos"'));
+check('reabrir paneles desde menu Vista con etiqueta dinamica',
+  viewerHtml.includes('id="lasToggleBoxBtn"') && viewerHtml.includes('id="lasToggleSidebarMenuBtn"')
+  && viewerJs.includes("'Mostrar monitor'") && viewerJs.includes("'Mostrar explorador'")
+  && viewerJs.includes('syncPanelToggles'));
+check('preferencia de paneles persistida y redibujo al cambiar ancho',
+  viewerJs.includes("perseus_hide_monitor") && viewerJs.includes("perseus_hide_sidebar")
+  && viewerJs.includes('redrawAfterPanelChange'));
+check('panel oculto fuera de foco (visibility) y aria-hidden',
+  viewerCss.includes('.las-sidebar.collapsed, .las-box.collapsed { visibility:hidden; }')
+  && viewerJs.includes("setAttribute('aria-hidden'"));
+check('altura de cabecera medida del contenido, no formula corta',
+  viewerJs.includes('h.offsetHeight') && viewerJs.includes('trackHeaders')
+  && !viewerJs.includes('35 + maxCurves * 24'));
+check('filas de cabecera en rejilla sin envoltura',
+  viewerCss.includes('.las-th-line { display:grid;') && viewerCss.includes('flex-wrap:nowrap; min-height:28px'));
+check('dominio del arbol sin duplicar etiqueta',
+  !viewerJs.includes("domainType === 'time' ? 'Tiempo' : 'Prof.'"));
+check('hora en vivo del monitor a ancho completo',
+  viewerCss.includes('.las-box-live { grid-column:1 / -1;'));
 // Integración Fase C en código servido
 check('comparar en explorador y pistas', viewerJs.includes('las-compare-curve-btn') && viewerJs.includes('resolveEntry')
   && viewerJs.includes('sin fusionar'));

@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.4.0';
+      const PERSEUS_VERSION = '1.4.1';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -557,8 +557,53 @@
           if(stateTime) renderTracks('time');
       });
 
-      if(sidebarToggleBtn) sidebarToggleBtn.addEventListener('click', () => sidebar.classList.toggle('collapsed'));
-      if(toggleBoxBtn) toggleBoxBtn.addEventListener('click', () => lasBox.classList.toggle('collapsed'));
+      // Paneles laterales (v1.4.1): cerrar desde la cabecera de cada
+      // panel, reabrir desde el menu Vista o la hamburguesa, con la
+      // preferencia guardada en este navegador. Al cambiar el ancho
+      // disponible se redibuja para que el canvas no quede estirado.
+      function redrawAfterPanelChange() {
+        const draw = () => { if (stateDepth) updateCanvases('depth'); if (stateTime) updateCanvases('time'); };
+        requestAnimationFrame(draw);
+        setTimeout(draw, 340); // tras la transicion de ancho (0.3s)
+      }
+      function setPanelHidden(panel, hidden, storageKey) {
+        if (!panel) return;
+        panel.classList.toggle('collapsed', hidden);
+        panel.setAttribute('aria-hidden', hidden ? 'true' : 'false');
+        try { localStorage.setItem(storageKey, hidden ? '1' : '0'); } catch (_) { /* sin almacenamiento */ }
+        syncPanelToggles();
+        redrawAfterPanelChange();
+      }
+      function syncPanelToggles() {
+        const sideHidden = !!(sidebar && sidebar.classList.contains('collapsed'));
+        const boxHidden = !!(lasBox && lasBox.classList.contains('collapsed'));
+        if (sidebarToggleBtn) {
+          sidebarToggleBtn.setAttribute('aria-expanded', sideHidden ? 'false' : 'true');
+          sidebarToggleBtn.title = sideHidden ? 'Mostrar explorador de pozos' : 'Ocultar explorador de pozos';
+          sidebarToggleBtn.setAttribute('aria-label', sidebarToggleBtn.title);
+        }
+        const sideMenu = el('lasToggleSidebarMenuBtn');
+        if (sideMenu) { sideMenu.textContent = sideHidden ? 'Mostrar explorador' : 'Ocultar explorador'; sideMenu.setAttribute('aria-pressed', sideHidden ? 'true' : 'false'); }
+        if (toggleBoxBtn) { toggleBoxBtn.textContent = boxHidden ? 'Mostrar monitor' : 'Ocultar monitor'; toggleBoxBtn.setAttribute('aria-pressed', boxHidden ? 'true' : 'false'); }
+      }
+      function togglePanel(panel, storageKey) {
+        if (panel) setPanelHidden(panel, !panel.classList.contains('collapsed'), storageKey);
+      }
+      if (sidebarToggleBtn) sidebarToggleBtn.addEventListener('click', () => togglePanel(sidebar, 'perseus_hide_sidebar'));
+      const sidebarCloseBtn = el('lasSidebarCloseBtn');
+      if (sidebarCloseBtn) sidebarCloseBtn.addEventListener('click', () => setPanelHidden(sidebar, true, 'perseus_hide_sidebar'));
+      const sidebarMenuBtn = el('lasToggleSidebarMenuBtn');
+      if (sidebarMenuBtn) sidebarMenuBtn.addEventListener('click', () => togglePanel(sidebar, 'perseus_hide_sidebar'));
+      if (toggleBoxBtn) toggleBoxBtn.addEventListener('click', () => togglePanel(lasBox, 'perseus_hide_monitor'));
+      const boxCloseBtn = el('lasBoxCloseBtn');
+      if (boxCloseBtn) boxCloseBtn.addEventListener('click', () => setPanelHidden(lasBox, true, 'perseus_hide_monitor'));
+      try {
+        if (localStorage.getItem('perseus_hide_sidebar') === '1' && sidebar) sidebar.classList.add('collapsed');
+        if (localStorage.getItem('perseus_hide_monitor') === '1' && lasBox) lasBox.classList.add('collapsed');
+      } catch (_) { /* sin almacenamiento: paneles visibles */ }
+      if (sidebar) sidebar.setAttribute('aria-hidden', sidebar.classList.contains('collapsed') ? 'true' : 'false');
+      if (lasBox) lasBox.setAttribute('aria-hidden', lasBox.classList.contains('collapsed') ? 'true' : 'false');
+      syncPanelToggles();
       // Menús por tarea (Fase D): un solo menú abierto, cierre con clic
       // fuera o Esc, aria-expanded correcto. En móvil el panel se coloca
       // bajo su botón sin salirse de la ventana.
@@ -1347,7 +1392,7 @@
         recents.slice(0, 8).forEach((r) => {
           const btn = document.createElement('button');
           btn.type = 'button'; btn.className = 'las-recent-item';
-          btn.title = 'Volver a cargar este archivo';
+          btn.title = 'Volver a cargar ' + (r.file_name || 'este archivo');
           const when = r.last_opened_at ? new Date(r.last_opened_at).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }) : '';
           btn.innerHTML = '<span>' + escapeHTML(r.well_name || r.file_name) + '</span><small>' +
             escapeHTML(r.file_name) + ' · ' + (r.domain === 'time' ? 'Tiempo' : 'Profundidad') +
@@ -1469,7 +1514,7 @@
       });
       if (el('lasRecentsBtn')) el('lasRecentsBtn').addEventListener('click', () => {
           const section = el('lasRecentsSection');
-          if (sidebar) sidebar.classList.remove('collapsed');
+          if (sidebar) { sidebar.classList.remove('collapsed'); sidebar.setAttribute('aria-hidden', 'false'); try { localStorage.setItem('perseus_hide_sidebar', '0'); } catch (_) {} if (typeof syncPanelToggles === 'function') syncPanelToggles(); }
           if (section) section.scrollIntoView({ block: 'nearest' });
       });
 
@@ -2514,7 +2559,7 @@
                 const domGroup = document.createElement('div');
                 const domHeader = document.createElement('div'); domHeader.tabIndex = 0; domHeader.setAttribute('role','button');
                 domHeader.className = 'las-tree-domain-header';
-                domHeader.innerHTML = `<span class="pxv-j-16">${domainType === 'time' ? 'Tiempo' : 'Prof.'}</span><span class="pxv-j-17">${domainType === 'time' ? 'Tiempo' : 'Profundidad'}</span><span class="las-file-toggle pxv-j-18">${isDomainExpanded ? '▼' : '▶'}</span>`;
+                domHeader.innerHTML = `<span class="pxv-j-17">${domainType === 'time' ? 'Tiempo' : 'Profundidad'}</span><span class="las-file-toggle pxv-j-18">${isDomainExpanded ? '▼' : '▶'}</span>`;
 
                 const domContent = document.createElement('div');
                 domContent.style.cssText = `display:${isDomainExpanded ? 'block' : 'none'};`;
@@ -2715,14 +2760,20 @@
         tracksWrap.innerHTML = ''; trackWraps[domain] = []; trackElsGlobal[domain] = []; 
 
         let maxCurves = 0; state.tracks.forEach(t => { if(t.length > maxCurves) maxCurves = t.length; });
-        HEADER_H = Math.max(72, 35 + maxCurves * 24); 
+        // Altura de cabecera (v1.4.1): la formula anterior (35 + 24/curva)
+        // no reservaba la fila de titulo ni la altura real de cada linea,
+        // y con 4-5 curvas la ultima etiqueta se encimaba con la grafica.
+        // Ahora se estima con la geometria CSS real y despues se mide el
+        // contenido ya pintado para igualar todas las cabeceras.
+        HEADER_H = Math.max(88, 54 + maxCurves * 30);
+        const trackHeaders = [];
 
         const depthCol = document.createElement('div'); depthCol.className = 'las-depth-col'; 
         const depthHeader = document.createElement('div');
         depthHeader.className = 'las-track-header';
         depthHeader.style.cssText = `border-bottom:2px solid var(--accent);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:var(--text);text-transform:uppercase;z-index:5;`;
         if(!isHorizontal) depthHeader.style.height = HEADER_H + 'px';
-        depthHeader.textContent = state.indexIsTime ? 'Fecha / Hora' : 'Prof.'; depthCol.appendChild(depthHeader);
+        depthHeader.textContent = state.indexIsTime ? 'Fecha / Hora' : 'Prof.'; depthCol.appendChild(depthHeader); trackHeaders.push(depthHeader);
         
         const wrapRow = document.createElement('div'); wrapRow.className = 'las-depth-canvas-container';
         const depthCanvasWrap = document.createElement('div'); depthCanvasWrap.className = 'las-depth-canvas-wrap'; 
@@ -2796,7 +2847,7 @@
               const c = r.curve;
               let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
               const badge = (r.isCompare ? ' ⇄' : '') + (c.calculated ? ' ƒx' : '') + (s.smoothing ? ' ~' : '');
-              return `<div class="las-th-line" draggable="true" data-entry-idx="${ei}" title="${escapeHTML(r.label)}${r.isCompare ? ' — comparación, ' + escapeHTML(r.sourceWell.fileName || '') : ''}"><span class="las-th-scale">${fmt(cMin)}</span><span class="las-th-name pxv-th-name" data-key="${escapeHTML(r.key)}" data-px-color="${validColor(r.color)}">${escapeHTML(r.label)}${badge}<span class="las-th-live-val pxv-j-29" data-key="${escapeHTML(r.key)}"></span></span><span class="las-th-scale">${fmt(cMax)}</span><button class="las-th-remove" data-entry-idx="${ei}" aria-label="Quitar ${escapeHTML(r.label)} de la pista">×</button></div>`;
+              return `<div class="las-th-line" draggable="true" data-entry-idx="${ei}" title="${escapeHTML(r.label)}${r.isCompare ? ' — comparación, ' + escapeHTML(r.sourceWell.fileName || '') : ''}"><span class="las-th-scale" title="Escala mínima">${fmt(cMin)}</span><span class="las-th-name pxv-th-name" data-key="${escapeHTML(r.key)}" data-px-color="${validColor(r.color)}">${escapeHTML(r.label)}${badge}</span><span class="las-th-live-val pxv-j-29" data-key="${escapeHTML(r.key)}"></span><span class="las-th-scale" title="Escala máxima">${fmt(cMax)}</span><button type="button" class="las-th-remove" data-entry-idx="${ei}" title="Quitar ${escapeHTML(r.label)} de la pista" aria-label="Quitar ${escapeHTML(r.label)} de la pista">×</button></div>`;
             }).join(''); header.innerHTML = html; applyPxColors(header);
           }
           
@@ -2823,6 +2874,7 @@
           });
           resizer.addEventListener('pointerup', e => { if (isTrackResizing) { isTrackResizing = false; resizer.releasePointerCapture(e.pointerId); document.body.style.cursor = ''; } });
 
+          trackHeaders.push(header);
           track.appendChild(header); track.appendChild(resizer);
           header.querySelectorAll('.las-th-line').forEach(line => { line.addEventListener('dragstart', e => { const entry = state.tracks[ti][Number(line.dataset.entryIdx)]; e.dataTransfer.setData('text/plain', JSON.stringify({ entry: entry, mnem: U.entryMnem(entry), domain: domain })); line.classList.add('las-dragging'); }); line.addEventListener('dragend', () => line.classList.remove('las-dragging')); });
           header.querySelectorAll('.las-th-remove').forEach(btn => { btn.addEventListener('click', e => { e.stopPropagation(); state.tracks[ti].splice(Number(btn.dataset.entryIdx), 1); renderCurveList(); renderTracks(domain); scheduleWorkspaceSave(); }); });
@@ -2869,6 +2921,17 @@
           trackElsGlobal[domain].push({ canvas, mnems, ti }); trackWraps[domain].push({ wrap: canvasWrap, ti, mnems });
         });
 
+        if (!isHorizontal && trackHeaders.length) {
+          // Medir el contenido real (fuentes, valores, nombres largos) y
+          // reservar esa altura completa: ninguna etiqueta invade el canvas
+          // y todas las pistas arrancan la grafica a la misma altura.
+          trackHeaders.forEach((h) => { h.style.height = 'auto'; });
+          let needed = HEADER_H;
+          trackHeaders.forEach((h) => { needed = Math.max(needed, h.offsetHeight || 0, h.scrollHeight || 0); });
+          HEADER_H = needed;
+          trackHeaders.forEach((h) => { h.style.height = HEADER_H + 'px'; });
+        }
+
         if(xHair) tracksWrap.appendChild(xHair);
 
         hoverWrapRef[domain] = depthCanvasWrap;
@@ -2889,7 +2952,7 @@
               let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
               let unit = s.customUnit || c.unit;
               const card = document.createElement('div'); card.className = 'las-box-card';
-              card.innerHTML = `<div class="las-gauge-ring" data-px-gcolor="${validColor(st.colors[m])}"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name">${escapeHTML(m)} <span class="pxv-j-30">${d==='depth'?'Profundidad':'Tiempo'}</span></div><div class="las-box-card-desc">${escapeHTML(c.desc)}</div><div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div></div>`;
+              card.innerHTML = `<div class="las-gauge-ring" data-px-gcolor="${validColor(st.colors[m])}"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name">${escapeHTML(m)} <span class="pxv-j-30">${d==='depth'?'Profundidad':'Tiempo'}</span></div>${c.desc && c.desc !== m ? `<div class="las-box-card-desc" title="${escapeHTML(c.desc)}">${escapeHTML(c.desc)}</div>` : ''}<div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div></div>`;
               applyPxColors(card); boxBody.appendChild(card); boxCardRefs.push({ mnem: m, domain: d, cardEl: card, metaEl: card.querySelector('.las-box-card-meta'), ringEl: card.querySelector('.las-gauge-ring'), valEl: card.querySelector('.las-gauge-val') });
             });
             updateBoxValues(lastRenderIdx[d], d);
