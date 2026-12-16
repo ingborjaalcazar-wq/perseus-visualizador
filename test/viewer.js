@@ -152,6 +152,124 @@ fs.writeFileSync(tmpCa, pem);
 check('DATABASE_CA_CERT_FILE lee el archivo', db.sslConfig({ DATABASE_CA_CERT_FILE: tmpCa }).verified === true);
 fs.unlinkSync(tmpCa);
 
+console.log('\n-- Utilidades Fases A/B (viewer-utils) --');
+const U = require('../public/assets/viewer-utils');
+// Estadísticas de tramo con conversión y nulos
+{
+  const idx = Float64Array.from([1000, 1001, 1002, 1003, 1004]);
+  const vals = Float64Array.from([10, NaN, 20, 30, 40]);
+  const st = U.selectionStats(idx, vals, 0, 4, 2, 1); // convertidos: 21, -, 41, 61, 81
+  check('stats n y % nulos', st.n === 4 && st.nullPct === 20);
+  check('stats min/max con profundidad', st.min === 21 && st.minAt === 1000 && st.max === 81 && st.maxAt === 1004);
+  check('stats promedio/mediana', st.mean === 51 && st.median === 51);
+  check('stats P10/P90', Math.abs(st.p10 - 27) < 1e-9 && Math.abs(st.p90 - 75) < 1e-9);
+  check('stats desv. y pendiente', st.std > 25 && st.std < 27 && Math.abs(st.slope - 14.857) < 0.01, 'slope=' + st.slope);
+  const tsv = U.statsTableTSV([{ mnem: 'ROP', unit: 'M/H', stats: st }], false);
+  check('stats TSV copiable con encabezado', tsv.includes('Curva\tUnidad') && tsv.includes('ROP\tM/H\t4\t20.0'));
+  const empty = U.selectionStats(idx, Float64Array.from([NaN, NaN, NaN, NaN, NaN]), 0, 4, 1, 0);
+  check('stats todo nulos sin romper', empty.n === 0 && empty.nullPct === 100 && isNaN(empty.mean));
+}
+// CSV de reporte convertido, unidades, tiempo legible + epoch, anti-fórmulas
+{
+  const t0 = new Date(2026, 11, 15, 6, 0, 0).getTime();
+  const csv = U.buildReportCsv({
+    wellName: 'POZO-1', fileName: 'rep.xlsx', indexIsTime: true,
+    indexData: Float64Array.from([t0, t0 + 60000, t0 + 120000]),
+    curves: [{ mnem: '=ROP', unit: 'M/H', data: Float64Array.from([10, NaN, 20]), multiplier: 2, offset: 1 }],
+    rangeTop: t0, rangeBottom: t0 + 120000, exportedAt: '15/12/2026 07:00:00', username: 'valentin',
+  });
+  check('CSV reporte nota de conversión y pozo', csv.includes('# Valores convertidos') && csv.includes('# Pozo: POZO-1'));
+  check('CSV reporte encabezado con unidad y epoch', csv.includes('Fecha y hora') && csv.includes('Epoch (ms)') && csv.includes('(M/H)'));
+  check('CSV reporte valor convertido 10*2+1=21 y nulo vacío', csv.includes('"21.0000"') && csv.includes('""'));
+  check('CSV reporte mnem fórmula neutralizado', csv.includes('"\'=ROP (M/H)"'));
+  check('CSV reporte tiempo legible', csv.includes('15/12/2026 06:00:00'));
+}
+// Anotaciones: saneado, orden, CSV
+{
+  const anns = U.sanitizeAnnotations([
+    { val: 1200, domain: 'depth', mnem: 'TORQ', category: 'Torque', text: 'errático', wellName: 'P1' },
+    { val: 'basura', text: 'x' },
+    { val: 1100, domain: 'depth', category: 'Inventada', text: '=formula' },
+    'basura', null,
+  ]);
+  check('anotaciones saneadas y ordenadas', anns.length === 2 && anns[0].val === 1100 && anns[0].category === 'Evento');
+  const acsv = U.annotationsCsv(anns, false);
+  check('anotaciones CSV con categoría y nota segura', acsv.includes('Torque') && acsv.includes('"\'=formula"'));
+  check('anotaciones basura -> []', U.sanitizeAnnotations('x').length === 0);
+}
+// Sinónimos, favoritos, recientes
+check('sinónimo torque encuentra TORQ', U.curveMatches('TORQ', 'Torque', 'torque'));
+check('sinónimo presión de bomba encuentra SPP', U.curveMatches('SPP', 'Standpipe', 'presión de bomba'));
+check('sinónimo ritmo encuentra ROP', U.curveMatches('ROP', 'Rate', 'ritmo'));
+check('exacto sigue funcionando y no-match no', U.curveMatches('WOB', '', 'wob') && !U.curveMatches('WOB', '', 'xyz123'));
+check('favoritos saneados sin duplicados', U.sanitizeMnemList(['ROP', 'ROP', 123, ' WOB ']).join(',') === 'ROP,WOB');
+check('recientes: último primero sin duplicar', U.pushRecent(['ROP', 'WOB'], 'WOB').join(',') === 'WOB,ROP');
+// Umbrales y autoescala
+check('umbral alto/bajo/nulo', U.thresholdState(11, { thresholdMax: 10 }) === 'alto'
+  && U.thresholdState(4, { thresholdMin: 5 }) === 'bajo'
+  && U.thresholdState(7, { thresholdMin: 5, thresholdMax: 10 }) === null
+  && U.thresholdState(NaN, { thresholdMax: 10 }) === null);
+check('umbrales invertidos se ordenan', U.sanitizeThresholds({ thresholdMin: 10, thresholdMax: 5 }).thresholdMin === 5);
+{
+  const vals = Float64Array.from({ length: 101 }, (_, i) => i); // 0..100, pico no: P1=1 P99=99
+  const sc = U.percentileScale(vals, 0, 100, 1, 0, 1, 99);
+  check('autoescala P1-P99', sc && Math.abs(sc.min - 1) < 1e-9 && Math.abs(sc.max - 99) < 1e-9);
+  const withPeak = Float64Array.from([10, 11, 12, 13, 14, 15, 16, 17, 18, 10000]);
+  const sc2 = U.percentileScale(withPeak, 0, 9, 1, 0, 1, 99);
+  check('autoescala recorta pico espurio', sc2 && sc2.max < 10000);
+}
+// Parte de calidad
+{
+  const parsed = {
+    indexIsTime: false, depth: { mnem: 'DEPT', unit: 'FT', data: Float64Array.from([1000, 1001, 1001, 999, 2000]) },
+    curves: [
+      { mnem: 'DEPT', unit: 'FT', data: Float64Array.from([1000, 1001, 1001, 999, 2000]) },
+      { mnem: 'ROP', unit: 'M/H', data: Float64Array.from([NaN, NaN, NaN, NaN, NaN]) },
+      { mnem: 'WOB', unit: 'KLB', data: Float64Array.from([8, 8, 8, 8, 8]) },
+    ],
+    qualityHints: {},
+  };
+  parsed.curves[0] = parsed.depth;
+  const q = U.qualityReport(parsed, 'sucio.las');
+  const txt = q.lines.join(' ');
+  check('calidad detecta duplicados y desorden', q.duplicates === 1 && q.disorder >= 1 && txt.includes('duplicados'));
+  check('calidad avisa pies como deducción', txt.includes('pies') && txt.includes('Deducción'));
+  check('calidad curva todo nulos y constante', txt.includes('ROP todo nulos') && txt.includes('WOB constante'));
+  const clean = U.qualityReport({ indexIsTime: false, depth: { mnem: 'DEPT', unit: 'M', data: Float64Array.from([1000, 1001, 1002]) },
+    curves: [{ mnem: 'ROP', data: Float64Array.from([1, 2, 3]) }] }, 'limpio.las');
+  check('calidad limpio sin avisos', clean.warnings === 0 && clean.lines.join(' ').includes('sin avisos'));
+}
+// Excel fechas numéricas de serie
+{
+  const ws = XLSX.utils.aoa_to_sheet([['DATE', 'ROP (M/H)'], [46000.25, 10], [46000.5, 12]]);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'D');
+  const parsed = core.parseTimeReportXLSX(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), XLSX);
+  check('Excel serie numérica convertida a fecha', parsed.qualityHints.excelNumericDates === 2
+    && new Date(parsed.depth.data[0]).getUTCFullYear() === 2025);
+}
+// Encabezado/leyenda PNG y nombre seguro
+{
+  const head = U.reportHeader({ wellName: 'POZO-1', fileName: 'a.las', indexIsTime: false,
+    rangeTop: 1000, rangeBottom: 2000, exportedAt: '15/12/2026 07:00:00', username: 'valentin' });
+  check('encabezado reporte pozo/rango/usuario', head[0].includes('POZO-1') && head[1].includes('1000.0 m a 2000.0 m') && head[1].includes('valentin'));
+  const legend = U.legendEntries([{ mnem: 'ROP', unit: 'M/H', color: '#fff', min: 0, max: 30, scale: 'log' }]);
+  check('leyenda con unidad/escala', legend[0].label.includes('ROP (M/H)') && legend[0].label.includes('LOG'));
+  check('nombre archivo seguro', U.safeFilename('Pozo Ñandú / 1') === 'pozo-nandu-1');
+}
+// Integración en código servido
+check('visor carga viewer-utils y lo usa', viewerHtml.includes('/assets/viewer-utils.js?v=' + pkg.version) && viewerJs.includes('window.PerseusUtils'));
+check('PNG/print/anotaciones/eventos presentes', viewerHtml.includes('lasExportPngBtn') && viewerHtml.includes('lasPrintModal')
+  && viewerHtml.includes('lasAnnotationModal') && viewerHtml.includes('lasEventsModal') && viewerJs.includes('composeReportCanvas'));
+check('CSV diálogo propio sin confirm de dominio', viewerHtml.includes('lasExportModal') && !viewerJs.includes('Click en Cancelar para exportar'));
+check('medir/zoom/fullscreen/pinch presentes', viewerHtml.includes('lasMeasureBtn') && viewerJs.includes('zoomDomain')
+  && viewerJs.includes('toggleFullscreen') && viewerJs.includes('pinchStart'));
+check('umbrales en config/monitor/plantilla', viewerJs.includes('cfg-thr-min') && viewerJs.includes('thresholdState')
+  && core.sanitizeTemplate({ domain: 'depth', tracks: [['ROP']], curveStyles: { ROP: { thresholdMin: 1, thresholdMax: 9 } } }).curveStyles.ROP.thresholdMax === 9);
+check('calidad integrada en resumen de carga', viewerJs.includes('U.qualityReport(parsed, f.name)'));
+check('anotaciones en autoguardado', viewerJs.includes('annotations: U.sanitizeAnnotations(w.annotations'));
+check('favoritos/recientes por usuario', viewerJs.includes('perseus_prefs:') && viewerJs.includes('las-fav-btn'));
+
+
 console.log('\n-- PostgreSQL (migración/auditoría) --');
 if (process.env.PERSEUS_TEST_DATABASE_URL) {
   const out = spawnSync('node', [path.join(__dirname, 'pg-smoke.js')], {

@@ -1,5 +1,31 @@
 # Perseus — Historial de cambios
 
+## 1.2.0 — Utilidades Fases A y B (15 dic 2026)
+
+- **Fase A, compartir y documentar:** imagen PNG del tramo (2x) y vista
+  imprimible/PDF con encabezado (pozo, archivo, dominio, rango/selección,
+  fecha, usuario), leyenda con unidad/escala y eventos del rango;
+  anotaciones de evento con texto y categoría, lista con ir/editar/borrar,
+  exportación CSV y persistencia personal en el autoguardado por usuario;
+  estadísticas de tramo ampliadas (n, % nulos, min/max con profundidad u
+  hora, promedio, mediana, P10/P90, desviación, pendiente) con botón
+  «Medir tramo» y copiar tabla TSV; CSV de reporte con diálogo propio,
+  curvas visibles o todas, rango visible/selección/completo, valores
+  convertidos con nota, unidades y tiempo legible + epoch.
+- **Fase B, encontrar y vigilar:** buscador con sinónimos de campo
+  editables en `viewer-utils.js`, favoritas (estrella) y recientes por
+  usuario con chips de acceso rápido; umbrales mínimo/máximo por curva
+  (referencia visual) con bandas en pista y aviso en monitor, guardados
+  en plantilla/autoguardado; autoescala P1–P99 del rango visible;
+  botones de zoom, zoom a selección, vista completa, pantalla completa,
+  atajos (+/−, F, M) y pinch táctil; parte de calidad al cargar en el
+  resumen único (duplicados, desorden, huecos, % nulos, curvas todo
+  nulos/constantes, fechas Excel numéricas convertidas y aviso de
+  posible profundidad en pies marcado como deducción).
+- Núcleo puro nuevo `public/assets/viewer-utils.js` (con sesión) con
+  tests de estadísticas, CSV, anotaciones, sinónimos, umbrales,
+  autoescala, calidad y encabezado/leyenda.
+
 ## 1.1.0 — Fase 5: robustez (15 dic 2026)
 
 - CSS/JS extraídos a `public/assets/` (lista blanca en el servidor:

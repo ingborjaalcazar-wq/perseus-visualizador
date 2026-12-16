@@ -146,6 +146,7 @@ const ASSETS = {
   'viewer.css': { auth: true, type: 'text/css' },
   'viewer.js': { auth: true, type: 'application/javascript' },
   'parse-core.js': { auth: true, type: 'application/javascript' },
+  'viewer-utils.js': { auth: true, type: 'application/javascript' },
   'parse-worker.js': { auth: true, type: 'application/javascript' },
 };
 app.get('/assets/:file', (req, res) => {

@@ -11,7 +11,7 @@ de acceso; el visor no se sirve hasta entrar.
   (pistas, plantillas y carga de `.las`/`.xlsx`). Todo corre en el
   navegador; no hay servidor de datos. El parseo va en un **Web Worker**
   (`public/assets/parse-worker.js` + `parse-core.js`, mismo código que
-  prueban los tests) con progreso y cancelación; SheetJS 0.20.3 se sirve
+  prueban los tests; utilidades puras en `viewer-utils.js`) con progreso y cancelación; SheetJS 0.20.3 se sirve
   local desde `public/vendor/`, solo con sesión y **solo se descarga al
   cargar un Excel**. El espacio de trabajo se autoguarda en IndexedDB,
   separado por usuario, y al volver se ofrece restaurar o descartar.

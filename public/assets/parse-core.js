@@ -63,6 +63,8 @@
           customUnit: safeStr(s.customUnit, 32),
           multiplier: isFinite(Number(s.multiplier)) ? Number(s.multiplier) : 1,
           offset: isFinite(Number(s.offset)) ? Number(s.offset) : 0,
+          thresholdMin: s.thresholdMin !== null && s.thresholdMin !== '' && isFinite(Number(s.thresholdMin)) ? Number(s.thresholdMin) : null,
+          thresholdMax: s.thresholdMax !== null && s.thresholdMax !== '' && isFinite(Number(s.thresholdMax)) ? Number(s.thresholdMax) : null,
         };
       });
     }
@@ -179,13 +181,19 @@
       return { mnem: mnem || ('Col' + i), unit, desc: mnem || ('Col' + i) };
     });
     const dataRows = rows.slice(headerRowIdx + 1).filter((r) => r && r[0] != null && String(r[0]).trim().length);
+    let excelNumericDates = 0;
     const n = dataRows.length; const nCols = colDefs.length;
     const timeArr = new Float64Array(n); const columns = [];
     for (let c = 1; c < nCols; c++) columns.push(new Float64Array(n));
     for (let r = 0; r < n; r++) {
       if (onProgress && r > 0 && r % 20000 === 0) onProgress({ phase: 'parseando', rows: r, totalRows: n });
       const row = dataRows[r];
-      timeArr[r] = (row[0] instanceof Date) ? row[0].getTime() : parseDMYDateTime(row[0]);
+      if (row[0] instanceof Date) timeArr[r] = row[0].getTime();
+      else if (typeof row[0] === 'number' && row[0] > 20000 && row[0] < 90000) {
+        // Fecha como número de serie de Excel (días desde 1899-12-30).
+        excelNumericDates++;
+        timeArr[r] = Math.round((row[0] - 25569) * 86400000);
+      } else timeArr[r] = parseDMYDateTime(row[0]);
       for (let c = 1; c < nCols; c++) {
         let v = row[c];
         v = (v === null || v === undefined || v === '') ? NaN : Number(v);
@@ -210,6 +218,7 @@
       depthIndex: -1,
       wellInfo: {},
       indexIsTime: true,
+      qualityHints: { excelNumericDates },
     };
   }
 

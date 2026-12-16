@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perseus - Análisis de Parámetros Operativos</title>
-  <script src="/assets/theme.js?v=1.1.0"></script>
-  <link rel="stylesheet" href="/assets/viewer.css?v=1.1.0">
+  <script src="/assets/theme.js?v=1.2.0"></script>
+  <link rel="stylesheet" href="/assets/viewer.css?v=1.2.0">
 
 
 
@@ -43,7 +43,10 @@
       </div>
       <div id="lasCentralWellName" class="las-central-title">PERSEUS</div>
       <div class="pxv-2">
-        <button class="las-demo-btn pxv-3" id="lasExportBtn" title="Exportar rango visible a CSV" aria-label="Exportar rango visible a CSV">Exportar CSV</button>
+        <button class="las-demo-btn pxv-3" id="lasExportBtn" title="Exportar CSV de reporte" aria-label="Exportar CSV de reporte">Exportar CSV</button>
+        <button class="las-demo-btn pxv-3" id="lasExportPngBtn" title="Exportar imagen PNG del tramo" aria-label="Exportar imagen PNG del tramo">Imagen PNG</button>
+        <button class="las-demo-btn pxv-3" id="lasPrintBtn" title="Vista imprimible / PDF del tramo" aria-label="Vista imprimible o PDF del tramo">Imprimir / PDF</button>
+        <button class="las-demo-btn pxv-3" id="lasEventsBtn" title="Anotaciones de evento" aria-label="Anotaciones de evento">Eventos <span id="lasEventsCount"></span></button>
         
         <div class="pxv-4">
           <label class="pxv-5" title="Si está activo, las curvas de los archivos seleccionados se unirán al pozo actual.">
@@ -79,7 +82,7 @@
         <div class="las-sidebar-head">
           <span>Explorador de Pozos</span>
         </div>
-        <div class="las-search-box"><input type="text" class="las-search-input" id="lasSearchInput" placeholder="Filtrar mnemotécnico..."></div>
+        <div class="las-search-box"><input type="text" class="las-search-input" id="lasSearchInput" placeholder="Buscar curva (ej. torque, presión de bomba, ROP)..." aria-label="Buscar curva por mnemotécnico, descripción o sinónimo"></div>
         <div class="las-search-box pxv-7">
           <select class="las-template-select" id="lasTemplateSelect" title="Plantillas de Pistas">
             <option value="">Plantilla...</option>
@@ -130,11 +133,18 @@
           <div class="las-tools-bar pxv-12">
             <button id="lasToggleOriBtn" class="las-demo-btn" title="Alternar Vista Horizontal / Vertical">Modo</button>
             <button id="lasAddTrack" class="las-demo-btn" title="Añadir nueva pista (Panel Activo)">Añadir pista</button>
-            <button id="lasClearMarkers" class="las-demo-btn" title="Borrar marcas hechas">Borrar marcas</button>
+            <button id="lasClearMarkers" class="las-demo-btn" title="Borrar marcas puntuales (no borra anotaciones)">Borrar marcas</button>
+            <button id="lasMeasureBtn" class="las-demo-btn" type="button" aria-pressed="false" title="Medir un tramo: actívalo y arrastra sobre una pista">Medir tramo</button>
+            <button id="lasAnnotateBtn" class="las-demo-btn" type="button" title="Anotar un evento en el cursor o la selección">Anotar evento</button>
+            <button id="lasZoomInBtn" class="las-demo-btn" type="button" aria-label="Acercar zoom" title="Acercar zoom (+)">Zoom +</button>
+            <button id="lasZoomOutBtn" class="las-demo-btn" type="button" aria-label="Alejar zoom" title="Alejar zoom (-)">Zoom −</button>
+            <button id="lasZoomSelectionBtn" class="las-demo-btn" type="button" title="Zoom a la selección">Zoom a selección</button>
+            <button id="lasZoomResetBtn" class="las-demo-btn" type="button" title="Restablecer vista completa">Vista completa</button>
+            <button id="lasFullscreenBtn" class="las-demo-btn" type="button" title="Pantalla completa (F)">Pantalla completa</button>
           </div>
           <div class="pxv-13">
-            <b>Scroll:</b> Mover &nbsp;·&nbsp; <b>Ctrl+Scroll:</b> Zoom <br>
-            <b>Arrastrar:</b> Selección &nbsp;·&nbsp; <b>Click Der:</b> Marcador
+            <b>Arrastrar:</b> medir tramo &nbsp;·&nbsp; <b>Clic derecho:</b> anotar evento<br>
+            <b>Ctrl+Scroll / pinch:</b> zoom &nbsp;·&nbsp; <b>+ / −:</b> zoom &nbsp;·&nbsp; <b>F:</b> pantalla completa
           </div>
         </div>
       </div>
@@ -194,7 +204,7 @@
     <div class="las-footer">
       <div id="lasFooterStatus" aria-live="polite">Sin datos cargados.</div>
       <div id="lasCurrentTime"></div>
-      <div id="lasVersion">Perseus v1.1.0</div>
+      <div id="lasVersion">Perseus v1.2.0</div>
     </div>
     
     <div id="lasConfigModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasModalTitle">
@@ -235,7 +245,9 @@
         <p><b>Excel (.xlsx/.xls):</b> primera columna <b>DATE</b> con dd/mm/aaaa hh:mm y una columna numérica por curva, p. ej. <b>ROP (M/H)</b>, <b>WOB (KLB)</b>.</p>
         <p>Máximo 50 MB por archivo y 10 archivos por carga. Puedes arrastrar archivos a la ventana. «Fusionar datos» interpola las curvas nuevas sobre el índice del pozo activo y renombra duplicados con sufijo; el resumen de carga lo detalla.</p>
         <p>Tu espacio de trabajo (pozos, pistas y plantilla aplicada) se autoguarda en este navegador, separado por usuario, y al volver se te ofrece restaurarlo o descartarlo. Los archivos se procesan en segundo plano sin congelar la pantalla y puedes cancelar una carga.</p>
-        <p>Atajos: scroll para mover, Ctrl+scroll para zoom, arrastrar para seleccionar, clic derecho para marcador. Cada curva tiene botón Añadir/Quitar como alternativa a arrastrar.</p>
+        <p><b>Medir y documentar:</b> arrastra sobre una pista (o pulsa «Medir tramo») para ver estadísticas del tramo y copiarlas; clic derecho o «Anotar evento» crea una anotación con texto que queda en tu autoguardado y se exporta desde «Eventos». «Imagen PNG» e «Imprimir / PDF» exportan el tramo con encabezado y leyenda; «Exportar CSV» exporta valores convertidos como en pantalla.</p>
+        <p><b>Encontrar y vigilar:</b> el buscador entiende sinónimos (torque, presión de bomba, ritmo…), la estrella marca favoritas y las recientes salen arriba del explorador. En la configuración de pista puedes poner umbrales mínimo/máximo por curva (referencia visual, no alarma certificada) y aplicar autoescala por percentiles.</p>
+        <p>Atajos: scroll para mover, Ctrl+scroll o pinch para zoom, +/− zoom, F pantalla completa, arrastrar para medir, clic derecho para anotar. Cada curva tiene botón Añadir/Quitar como alternativa a arrastrar.</p>
         <p><a class="pxv-21" href="/ejemplo.las">Descargar LAS de ejemplo</a></p>
       </div><div class="las-modal-footer"><button class="las-demo-btn las-modal-close" data-close="lasHelpModal">Cerrar</button></div></div>
     </div>
@@ -271,6 +283,49 @@
   </div>
 
 
+
+    <div id="lasExportModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasExportTitle">
+      <div class="las-modal pxv-dialog"><div class="las-modal-header"><span id="lasExportTitle">Exportar CSV de reporte</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasExportModal" aria-label="Cerrar">×</button></div>
+      <form id="lasExportForm"><div class="las-modal-body">
+        <label for="lasExportDomain">Dominio</label>
+        <select id="lasExportDomain" class="pxv-input"><option value="depth">Profundidad</option><option value="time">Tiempo</option></select>
+        <label for="lasExportScope">Curvas</label>
+        <select id="lasExportScope" class="pxv-input"><option value="visible">Solo curvas visibles en pistas</option><option value="all">Todas las curvas</option></select>
+        <label for="lasExportRange">Rango</label>
+        <select id="lasExportRange" class="pxv-input"><option value="visible">Rango visible</option><option value="selection">Selección medida</option><option value="full">Completo</option></select>
+        <p class="pxv-help-note">Valores convertidos con factor/desfase como en pantalla, con unidades en el encabezado y nota de conversión. En tiempo va fecha legible y epoch en ms.</p>
+        <div id="lasExportMsg" aria-live="polite"></div>
+      </div><div class="las-modal-footer"><button type="button" class="las-demo-btn las-modal-close" data-close="lasExportModal">Cancelar</button>
+      <button type="submit" class="las-file-btn">Descargar CSV</button></div></form></div>
+    </div>
+    <div id="lasAnnotationModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasAnnotationTitle">
+      <div class="las-modal pxv-dialog"><div class="las-modal-header"><span id="lasAnnotationTitle">Anotar evento</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasAnnotationModal" aria-label="Cerrar">×</button></div>
+      <form id="lasAnnotationForm"><div class="las-modal-body">
+        <p id="lasAnnotationWhere" class="pxv-help-note"></p>
+        <label for="lasAnnotationCategory">Categoría</label>
+        <select id="lasAnnotationCategory" class="pxv-input"><option>Evento</option><option>Conexión</option><option>Pérdida</option><option>Torque</option><option>Otro</option></select>
+        <label for="lasAnnotationText">Nota</label>
+        <textarea id="lasAnnotationText" class="pxv-input" rows="3" maxlength="500" required placeholder="Ej. Conexión lenta, torque errático"></textarea>
+        <div id="lasAnnotationMsg" aria-live="polite"></div>
+      </div><div class="las-modal-footer"><button type="button" class="las-demo-btn las-modal-close" data-close="lasAnnotationModal">Cancelar</button>
+      <button type="submit" class="las-file-btn">Guardar anotación</button></div></form></div>
+    </div>
+    <div id="lasEventsModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasEventsTitle">
+      <div class="las-modal pxv-dialog-wide"><div class="las-modal-header"><span id="lasEventsTitle">Anotaciones de evento</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasEventsModal" aria-label="Cerrar">×</button></div>
+      <div class="las-modal-body"><div id="lasEventsList"></div></div>
+      <div class="las-modal-footer"><button type="button" class="las-demo-btn" id="lasEventsExportBtn">Exportar CSV</button>
+      <button type="button" class="las-file-btn las-modal-close" data-close="lasEventsModal">Cerrar</button></div></div>
+    </div>
+    <div id="lasPrintModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasPrintTitle">
+      <div class="las-modal pxv-dialog-wide"><div class="las-modal-header"><span id="lasPrintTitle">Vista imprimible / PDF</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasPrintModal" aria-label="Cerrar">×</button></div>
+      <div class="las-modal-body"><div id="lasPrintArea"></div></div>
+      <div class="las-modal-footer"><button type="button" class="las-demo-btn las-modal-close" data-close="lasPrintModal">Cerrar</button>
+      <button type="button" class="las-file-btn" id="lasPrintNowBtn">Imprimir / Guardar PDF</button></div></div>
+    </div>
     <div id="lasSaveTemplateModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasSaveTemplateTitle">
       <div class="las-modal pxv-dialog"><div class="las-modal-header"><span id="lasSaveTemplateTitle">Guardar como plantilla</span>
       <button class="las-icon-btn las-modal-close" data-close="lasSaveTemplateModal" aria-label="Cerrar">×</button></div>
@@ -296,8 +351,9 @@
       <button type="button" class="las-demo-btn las-modal-close" data-close="lasRestoreModal">Ahora no</button>
       <button type="button" class="las-file-btn" id="lasRestoreBtn">Restaurar</button></div></div>
     </div>
-  <script defer src="/assets/parse-core.js?v=1.1.0"></script>
-  <script defer src="/assets/client-errors.js?v=1.1.0"></script>
-  <script defer src="/assets/viewer.js?v=1.1.0"></script>
+  <script defer src="/assets/parse-core.js?v=1.2.0"></script>
+  <script defer src="/assets/client-errors.js?v=1.2.0"></script>
+  <script defer src="/assets/viewer-utils.js?v=1.2.0"></script>
+  <script defer src="/assets/viewer.js?v=1.2.0"></script>
 </body>
 </html>
