@@ -1,5 +1,58 @@
 # Cambios
 
+## 1.4.5 — Paquete 2: visual a detalle (16 dic 2026)
+
+Sin utilidades nuevas (Paquete 3 intacto) y sin tocar la lógica del
+Paquete 1. Versión 1.4.5 (no 1.5.0) por assets inmutables con
+`?v=<versión>` y caché del service worker por versión.
+
+- **Explorador**: scroll propio del panel y acordeón excluyente
+  (Plantillas/Recientes/Rango, una abierta); el árbol baja su mínimo
+  con sección abierta y sigue primero con «+ Añadir». Favoritas y
+  recientes sin scroll atrapado; placeholder del buscador completo.
+- **Fila de curva en dos líneas**: sin asa, LIN/LOG como texto sin
+  caja, badge compacto junto al nombre y meta ≥140 px; descripción
+  legible, estrella/LIN vivos también en filas no activas y fila
+  inactiva sin opacidad global.
+- **Pistas**: scroll horizontal real con el eje fijo a la izquierda
+  (arriba en horizontal), ancho mínimo 220 px sin invadir la vecina,
+  cabecera sin estrangular el nombre (valor vivo sin unidad; unidad en
+  título/tooltip/monitor) y tope de 4 curvas con scroll interno y «+n».
+- **Diálogos**: inputs/select/textarea con fondo, borde y color del
+  tema y foco dorado en todos los modales, también los que viven fuera
+  de `#las-app` (variables en `:root`, `color-scheme` por tema).
+- **Estado vacío** centrado en el contenedor de la vista y visible;
+  menús con altura máxima, scroll, volteo hacia arriba y clamp
+  horizontal para no salirse de la ventana.
+- **Contraste**: dorado claro #8a4b0f (AA en texto pequeño y botón
+  principal con texto blanco), rejilla perceptible en ambos temas con
+  divisiones horizontales mayor/menor, selección de tramo visible en
+  claro y etiqueta de anotación truncada con «…» sin aplastar.
+- **Barra superior**: sin PERSEUS duplicado sin pozo, nombre del pozo
+  con más sitio entre 1241–1440 px y usuario en iniciales en medianas.
+- **Eje y curva**: título del eje alineado con «PISTA n», ticks sin
+  cortar en los extremos, margen de 8 px para que min/max no toquen
+  el borde y scrollbars coherentes con el tema.
+- **Monitor estable**: anillo mayor y valor que encoge según longitud,
+  aviso de umbral con espacio reservado (la tarjeta no crece de golpe)
+  y nombre largo con ellipsis sin desalinear.
+- **Tooltip** con tope de altura y tabla de estadísticas con scroll
+  propio sin partir números en celular.
+- **Avisos**: notificación y banner de actualización sobre el pie, sin
+  tapar la barra; banner de sesión acorde al tema.
+- **Configuración de pista**: columna de serie y cabecera fijas al
+  desplazar; modal más ancho en escritorio.
+- **Presentación**: un solo título, valores y eje grandes para sala y
+  Monitor visible (también si estaba cerrado; al salir vuelve a su
+  estado), salir con Esc o botón como antes.
+- **Acceso/admin**: filas de usuario compactas, sin scroll horizontal
+  en escritorio estrecho (tarjetas en ≤900 px) y un solo dorado.
+- **Detalle fino**: objetivos táctiles mayores (× de curva, engrane,
+  estrella), texto mínimo 11 px donde aplica, dorado solo en acción
+  principal/activo/marca, hover en claro, estilo deshabilitado, foco
+  visible en «Cargar archivos» y gráfica visible en celular sin
+  desplazar infinito.
+
 ## 1.4.4 — Paquete 1: corrección de bugs P1/P2 (16 dic 2026)
 
 Sin rediseño visual ni utilidades nuevas. La versión sube a 1.4.4 (no

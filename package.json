@@ -18,5 +18,5 @@
     "test": "node test/viewer.js && node test/verify.js"
   },
   "type": "commonjs",
-  "version": "1.4.4"
+  "version": "1.4.5"
 }

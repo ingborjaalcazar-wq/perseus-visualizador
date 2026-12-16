@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perseus - Análisis de Parámetros Operativos</title>
-  <script src="/assets/theme.js?v=1.4.4"></script>
-  <link rel="stylesheet" href="/assets/viewer.css?v=1.4.4">
+  <script src="/assets/theme.js?v=1.4.5"></script>
+  <link rel="stylesheet" href="/assets/viewer.css?v=1.4.5">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
@@ -45,7 +45,7 @@
           </svg>
           <span class="las-brand-name">PERSEUS</span>
       </div>
-      <div id="lasCentralWellName" class="las-central-title" title="Pozo activo">PERSEUS</div>
+      <div id="lasCentralWellName" class="las-central-title is-empty" title="Sin pozo cargado"></div>
       <nav class="las-actions" aria-label="Acciones del visor">
         <div class="las-file-btn las-load-btn">
           Cargar archivos
@@ -121,7 +121,7 @@
           <span>Explorador de Pozos</span>
           <button type="button" class="las-panel-close-btn" id="lasSidebarCloseBtn" title="Ocultar explorador" aria-label="Ocultar explorador de pozos">×</button>
         </div>
-        <div class="las-search-box"><input type="text" class="las-search-input" id="lasSearchInput" placeholder="Buscar curva (ej. torque, presión de bomba, ROP)..." aria-label="Buscar curva por mnemotécnico, descripción o sinónimo"></div>
+        <div class="las-search-box"><input type="text" class="las-search-input" id="lasSearchInput" placeholder="Buscar curva: torque, presión, ROP…" title="Buscar por mnemotécnico, descripción o sinónimo (ej. torque, presión de bomba, ROP)" aria-label="Buscar curva por mnemotécnico, descripción o sinónimo"></div>
         <div class="las-curves-head"><span>Curvas</span><span class="las-curves-hint">Pulsa «+ Añadir» o arrastra la curva a una pista</span></div>
         <div class="las-curve-list las-scrollbar" id="lasCurveList" aria-label="Curvas del pozo">
           <div class="pxv-9">Carga un archivo LAS o Excel y aquí aparecerán sus curvas. Con «+ Añadir» las pasas a una pista.</div>
@@ -257,7 +257,7 @@
     <div class="las-footer">
       <div id="lasFooterStatus" aria-live="polite">Sin datos cargados.</div>
       <div id="lasCurrentTime"></div>
-      <div id="lasVersion">Perseus v1.4.4</div>
+      <div id="lasVersion">Perseus v1.4.5</div>
     </div>
     
     <div id="lasConfigModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasModalTitle">
@@ -435,10 +435,10 @@
       <button type="button" class="las-demo-btn las-modal-close" data-close="lasRestoreModal">Ahora no</button>
       <button type="button" class="las-file-btn" id="lasRestoreBtn">Restaurar</button></div></div>
     </div>
-  <script defer src="/assets/parse-core.js?v=1.4.4"></script>
-  <script defer src="/assets/client-errors.js?v=1.4.4"></script>
-  <script defer src="/assets/viewer-utils.js?v=1.4.4"></script>
-  <script defer src="/assets/viewer.js?v=1.4.4"></script>
-  <script defer src="/assets/pwa.js?v=1.4.4"></script>
+  <script defer src="/assets/parse-core.js?v=1.4.5"></script>
+  <script defer src="/assets/client-errors.js?v=1.4.5"></script>
+  <script defer src="/assets/viewer-utils.js?v=1.4.5"></script>
+  <script defer src="/assets/viewer.js?v=1.4.5"></script>
+  <script defer src="/assets/pwa.js?v=1.4.5"></script>
 </body>
 </html>

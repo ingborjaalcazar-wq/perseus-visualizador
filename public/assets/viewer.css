@@ -595,3 +595,299 @@ body.presentation #las-app .las-th-name { font-size:12.5px; }
 /* Paquete 1: borrar pozo desde el explorador (sin rediseño). */
 .las-delete-well-btn { flex-shrink:0; border:1px solid var(--line); background:transparent; color:var(--text-dim); border-radius:6px; padding:2px 7px; cursor:pointer; font-size:11px; white-space:nowrap; }
 .las-delete-well-btn:hover, .las-delete-well-btn:focus-visible { border-color:#e05a5a; color:#e05a5a; }
+
+/* ===== v1.4.5 Paquete 2: visual a detalle =====
+   Anticipa la próxima captura: explorador que no expulsa, fila de curva
+   sin amontonar, pistas con scroll y eje fijo, diálogos con tema,
+   contraste AA en claro y rejilla perceptible. Sin utilidades nuevas. */
+/* Variables también en :root: varios modales viven fuera de #las-app y
+   antes caían a los colores oscuros de respaldo incluso en tema claro. */
+:root { color-scheme: dark;
+  --bg:#000000; --panel:#0a0a0a; --panel-2:#151515; --line:#2d2d2d;
+  --text:#e9e9ec; --text-dim:#8a8d97; --accent:#c9822c; --accent-soft:#c9822c33;
+  --on-accent:#1a1206; --grid-major:#3d3d3d; --grid-minor:#282828;
+  --good:#3fbf6f; --bad:#e0555a; --track-bg:#000000;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;
+  --sans:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,sans-serif; }
+html[data-theme="light"] { color-scheme: light;
+  --bg:#eef0f4; --panel:#ffffff; --panel-2:#f4f5f8; --line:#dde1e9;
+  --text:#171a21; --text-dim:#526075; --accent:#8a4b0f; --accent-soft:#8a4b0f1f;
+  --on-accent:#ffffff; --grid-major:#b9c2d0; --grid-minor:#d3dae5;
+  --good:#067647; --bad:#b42318; --track-bg:#ffffff; }
+#las-app { --accent:#c9822c; --accent-soft:#c9822c33; --on-accent:#1a1206;
+  --grid-major:#3d3d3d; --grid-minor:#282828; }
+html[data-theme="light"] #las-app { --accent:#8a4b0f; --accent-soft:#8a4b0f1f;
+  --on-accent:#ffffff; --grid-major:#b9c2d0; --grid-minor:#d3dae5; }
+
+/* Dorado solo en acción principal / estado activo / marca */
+.las-central-title { color:var(--text); }
+.las-central-title.is-empty { display:none; }
+.las-curves-head > span:first-child, .las-section-toggle, .las-quick-title,
+.las-tree-domain-header, .las-pane-header, .las-modal-header { color:var(--text); }
+.las-section-toggle:hover { background:var(--accent-soft); color:var(--text); }
+.las-collapsible:not(.collapsed-section) .las-section-toggle { color:var(--accent); }
+.las-tree-well-header.active { color:var(--text); }
+.las-track-header { border-bottom:2px solid var(--line); }
+.las-depth-header { border-bottom:2px solid var(--line); }
+#las-app .las-th-expand:hover, .las-add-curve-btn:hover { color:var(--on-accent); }
+.las-file-btn { color:var(--on-accent); }
+.las-file-btn:hover { filter:brightness(1.08); }
+.las-file-btn:focus-within { outline:3px solid var(--accent); outline-offset:2px; }
+.las-demo-btn:hover { color:var(--text); border-color:var(--accent); background:var(--panel-2); }
+html[data-theme="light"] #las-app .las-demo-btn:hover { background:var(--accent-soft); }
+#las-app button:disabled, #las-app input:disabled, #las-app select:disabled,
+.las-modal button:disabled, .las-modal input:disabled, .las-modal select:disabled {
+  opacity:.55; cursor:not-allowed; }
+#las-app input[type="checkbox"], #las-app input[type="radio"],
+.las-modal input[type="checkbox"], .las-modal input[type="radio"] { accent-color:var(--accent); }
+
+/* 4. Inputs de diálogos con tema (todos los modales, dentro y fuera) */
+.las-modal input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]),
+.las-modal select, .las-modal textarea,
+#las-app input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]),
+#las-app select, #las-app textarea {
+  background:var(--bg); border:1px solid var(--line); color:var(--text);
+  border-radius:6px; font-family:var(--sans); }
+.las-modal input, .las-modal select, .las-modal textarea { padding:9px 10px; font-size:14px; }
+.las-modal input:focus, .las-modal select:focus, .las-modal textarea:focus,
+#las-app input:focus, #las-app select:focus, #las-app textarea:focus {
+  border-color:var(--accent); outline:2px solid var(--accent-soft); outline-offset:0; }
+.las-modal { background:var(--panel); color:var(--text); }
+.las-modal-overlay { padding:12px; font-family:var(--sans); color:var(--text); }
+#lasConfigModal .las-modal { width:min(1120px,96vw); }
+.pxv-input { background:var(--bg); border:1px solid var(--line); color:var(--text); }
+
+/* 1. Explorador: scroll propio, acordeón excluyente, árbol primero */
+.las-sidebar { overflow-y:auto; overflow-x:hidden; scrollbar-width:thin;
+  scrollbar-color:var(--line) transparent; }
+.las-sidebar::-webkit-scrollbar { width:8px; }
+.las-sidebar::-webkit-scrollbar-thumb { background:var(--line); border-radius:4px; }
+.las-curve-list { min-height:200px; scrollbar-color:var(--line) transparent; }
+.las-curve-list::-webkit-scrollbar-thumb { background:var(--line); }
+.las-sidebar:has(.las-collapsible:not(.collapsed-section)) .las-curve-list { min-height:150px; }
+.las-section-body { max-height:min(320px,38dvh); overflow-y:auto; overflow-x:hidden;
+  scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+.las-recents .las-section-body { max-height:min(260px,32dvh); }
+.las-recents-list { max-height:none; overflow:visible; }
+.las-section-toggle { min-height:42px; }
+.las-search-input { font-size:12.5px; padding:8px 10px; min-height:38px; }
+.las-search-input::placeholder { color:var(--text-dim); opacity:1; }
+/* 13. Favoritas/recientes sin scroll atrapado dentro del árbol */
+.las-quick-section { max-height:none; overflow:visible; }
+.las-quick-chip { min-height:34px; }
+
+/* 2. Fila de curva en dos líneas: meta ≥140px, sin asa, LIN sin caja */
+#las-app .las-curve-row { display:grid; grid-template-columns:34px minmax(0,1fr) auto;
+  align-items:center; gap:5px; padding:5px; min-height:54px; }
+.las-curve-meta { min-width:140px; overflow:hidden; }
+.las-curve-name { display:flex; align-items:center; gap:6px; min-width:0; font-size:12.5px; }
+.las-curve-name-text { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:700; }
+.las-curve-unit { color:var(--text-dim); font-size:11px; white-space:nowrap; }
+.las-swatch-input { width:22px; height:22px; min-height:22px; flex-shrink:0; }
+.las-track-badge { margin-left:auto; padding:1px 5px; font-size:11px; min-width:0; }
+.las-track-badge:empty { display:none; }
+.las-curve-desc-row { display:flex; align-items:center; gap:6px; min-width:0; }
+.las-curve-desc { flex:1; min-width:0; font-size:11.5px; line-height:1.3;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#las-app .las-scale-btn { flex-shrink:0; min-width:38px; min-height:28px; padding:3px 2px;
+  background:transparent; border:none; color:var(--text-dim); font-size:11px;
+  font-weight:700; letter-spacing:.04em; cursor:pointer; border-radius:4px; }
+#las-app .las-scale-btn:hover { color:var(--accent); background:var(--accent-soft); }
+#las-app .las-fav-btn { width:34px; height:36px; min-height:36px; padding:0; font-size:17px;
+  border-color:transparent; }
+#las-app .las-fav-btn:hover { border-color:var(--line); background:var(--panel-2); }
+#las-app .las-fav-btn[aria-pressed="true"] { border-color:var(--accent); }
+.las-add-curve-btn, .las-compare-curve-btn { min-height:38px; padding:6px 8px; font-size:12px; }
+.las-curve-row-inactive .las-curve-name-text,
+.las-curve-row-inactive .las-curve-desc { color:var(--text-dim); }
+.las-curve-row-inactive { border-left:2px dashed var(--line); }
+.las-delete-well-btn { min-height:32px; }
+
+/* 3/8. Pistas con scroll horizontal real y eje fijo a la izquierda */
+.las-view-container { position:relative; }
+.las-main { overflow-x:auto; overflow-y:hidden; scrollbar-width:thin;
+  scrollbar-color:var(--line) transparent; }
+.las-main::-webkit-scrollbar { height:10px; width:10px; }
+.las-main::-webkit-scrollbar-track { background:var(--panel-2); }
+.las-main::-webkit-scrollbar-thumb { background:var(--line); border-radius:5px;
+  border:2px solid var(--panel-2); }
+.las-main::-webkit-scrollbar-thumb:hover { background:var(--accent); }
+.las-tracks-wrapper { width:max-content; min-width:100%; overflow:visible; }
+.las-depth-col { position:sticky; left:0; z-index:30; background:var(--panel);
+  box-shadow:6px 0 10px -6px rgba(0,0,0,.45); }
+html[data-theme="light"] #las-app .las-depth-col { box-shadow:6px 0 10px -6px rgba(23,26,33,.25); }
+.las-track { min-width:220px; }
+.las-depth-header { display:flex; align-items:flex-start; justify-content:center;
+  padding:3px 6px 4px; z-index:5; }
+.las-depth-title { height:24px; display:flex; align-items:center; font-size:11px;
+  font-weight:800; color:var(--text); text-transform:uppercase; letter-spacing:.05em;
+  white-space:nowrap; }
+#las-app .las-track-header .pxv-j-21 { min-height:24px; height:24px; font-size:11px !important; }
+#las-app .las-track-header .pxv-j-24 { font-size:11px; color:var(--text-dim);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#las-app .las-track-header .las-icon-btn { min-width:28px; min-height:24px; width:28px; height:24px; }
+#las-app .las-th-expand { min-height:24px; height:24px; font-size:11px; }
+#las-app .las-th-line { min-height:22px; height:22px; gap:3px;
+  grid-template-columns:auto minmax(0,1fr) auto auto 28px; }
+#las-app .las-th-name, #las-app .pxv-th-name { font-size:12px; }
+#las-app .las-th-scale { font-size:11px; }
+#las-app .las-th-live-val.pxv-j-29 { font-size:11px !important; max-width:64px;
+  overflow:hidden; text-overflow:ellipsis; }
+#las-app .las-th-remove { width:28px; height:22px; min-height:22px; font-size:15px; }
+#las-app .las-th-lines { scrollbar-color:var(--line) transparent; }
+#las-app .las-th-lines::-webkit-scrollbar-thumb { background:var(--line); }
+.is-horizontal .las-main { overflow-x:hidden; overflow-y:auto; }
+.is-horizontal .las-tracks-wrapper { width:100%; height:max-content; min-height:100%; }
+.is-horizontal .las-depth-col { position:sticky; top:0; left:auto; z-index:30;
+  box-shadow:0 6px 10px -6px rgba(0,0,0,.45); }
+.is-horizontal .las-track { min-width:0; min-height:150px; }
+.is-horizontal .las-track-header { width:240px; flex-shrink:0; }
+.is-horizontal .las-depth-col .las-track-header { width:240px; }
+.las-native-scroll::-webkit-scrollbar-thumb { background:var(--line); }
+.las-scrollbar::-webkit-scrollbar-thumb { background:var(--line); }
+.las-scrollbar { scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+
+/* 5. Estado vacío centrado en la vista; menús con tope y volteo */
+#las-app #lasGlobalEmpty.las-empty-state { position:absolute; inset:0; z-index:2;
+  display:flex; align-items:center; justify-content:center; flex-direction:column;
+  gap:12px; background:var(--bg); color:var(--text-dim); text-align:center;
+  padding:30px; pointer-events:none; }
+.las-menu { max-height:min(70dvh,calc(100dvh - 16px)); overflow-y:auto;
+  overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+.las-menu.menu-up { top:auto; bottom:calc(100% + 6px); }
+.las-menu-item, .las-menu-check { min-height:42px; }
+
+/* 7. Barra superior: pozo sin cortar en 1241-1440, iniciales medianas */
+.las-user-initials { display:none; }
+@media (min-width:1021px) and (max-width:1440px) {
+  .las-brand-name { display:none; }
+  .las-topbar { gap:6px 8px; padding:8px 10px; }
+  .las-actions { gap:4px; }
+  .las-actions .las-demo-btn, .las-load-btn { padding:8px 9px; font-size:12px; }
+  .las-central-title { flex:1 1 180px; }
+  .las-user-full { display:none; }
+  .las-user-initials { display:inline-flex; align-items:center; justify-content:center;
+    width:34px; height:34px; border:1px solid var(--line); border-radius:50%;
+    background:var(--panel-2); color:var(--text); font-size:12px; font-weight:800; }
+  .las-user-name { max-width:none; }
+}
+
+/* 9. Monitor estable */
+.las-box-card { min-height:96px; align-items:center; }
+.las-gauge-ring { width:68px; height:68px; }
+.las-gauge-ring::before { inset:7px; }
+.las-gauge-val { font-size:13px; white-space:nowrap; }
+.las-gauge-val-long { font-size:10.5px; }
+.las-gauge-val-xlong { font-size:10px; }
+.las-gauge-unit { font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:52px; }
+.las-box-card-name { display:flex; align-items:baseline; gap:6px; min-width:0; }
+.las-box-card-name-text { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.las-box-card-domain { flex-shrink:0; font-size:11px; color:var(--text-dim); font-weight:400; }
+.las-box-card-desc { min-height:15px; font-size:11.5px; }
+.las-box-card-range { font-size:11px; white-space:nowrap; }
+.las-threshold-reserved { display:block; min-height:17px; margin-top:3px;
+  visibility:hidden; font-size:11px; line-height:1.35; }
+.las-threshold-reserved.is-visible { visibility:visible; }
+.las-panel-close-btn, .las-pane-close-btn { width:36px; height:36px; min-height:36px; }
+
+/* 10. Tooltip con tope; estadísticas sin partir números */
+.las-tooltip { max-width:min(360px,92vw); max-height:min(60dvh,420px); overflow-y:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+.las-selection-tooltip { max-height:min(85dvh,640px); }
+.sel-table-wrap { overflow-x:auto; overflow-y:hidden; max-width:100%;
+  scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+.sel-table { min-width:580px; font-size:11.5px; }
+.sel-table th { font-size:11px; white-space:nowrap; }
+.sel-table td { white-space:nowrap; }
+.pxv-j-34 { grid-template-columns:repeat(3,minmax(0,1fr)) !important; }
+
+/* 11. Avisos sin tapar barra ni pie; banner de sesión con tema */
+.las-notice { top:auto; bottom:56px; z-index:10003; max-width:min(560px,94vw); }
+.las-session-banner { background:var(--accent-soft); color:var(--text);
+  border-bottom:1px solid var(--accent); flex-wrap:wrap; }
+.las-session-banner a { color:var(--accent); }
+.las-session-banner button { color:var(--text); min-height:36px; }
+.las-session-banner #lasSessionBannerText { flex:1; min-width:200px; }
+.perseus-update-banner { bottom:56px; z-index:9000; background:var(--panel-2);
+  color:var(--text); border-color:var(--accent); }
+@media (max-width:720px) {
+  .las-notice, .perseus-update-banner { bottom:76px; }
+}
+
+/* 12. Configuración de pista: serie y cabecera fijas */
+.pxv-j-5 { max-height:min(56dvh,540px); overflow:auto !important;
+  scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+.las-config-table thead th { position:sticky; top:0; z-index:3; background:var(--panel-2); }
+.las-config-table th:first-child, .las-config-table td:first-child {
+  position:sticky; left:0; z-index:2; background:var(--panel);
+  box-shadow:6px 0 8px -6px rgba(0,0,0,.5); max-width:170px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.las-config-table thead th:first-child { z-index:4; background:var(--panel-2); }
+.las-config-table select, .las-config-table input { min-height:36px; }
+.las-config-table input[type="checkbox"] { min-height:0; width:20px; height:20px; }
+
+/* 14. Presentación: un título, valores grandes, Monitor visible en sala */
+body.presentation .las-brand-name, body.presentation #lasPresentationTitle { display:none; }
+body.presentation .las-box { display:flex !important; width:300px; min-width:300px;
+  visibility:visible; border-left:1px solid var(--line); }
+body.presentation .las-box.collapsed { width:300px !important; min-width:300px !important;
+  opacity:1; visibility:visible; }
+body.presentation .las-central-title { font-size:22px; }
+body.presentation .las-presentation-bar { font-size:16px; }
+body.presentation #lasPresentationRange { font-size:16px; color:var(--text); }
+body.presentation .las-track-header { height:128px !important; }
+body.presentation #las-app .las-th-line { min-height:24px; height:24px; font-size:13px; }
+body.presentation #las-app .las-th-name { font-size:15px; }
+body.presentation #las-app .las-th-scale { font-size:12px; }
+body.presentation #las-app .las-th-live-val.pxv-j-29 { font-size:14px !important; max-width:84px; }
+body.presentation .las-depth-title { font-size:13px; }
+body.presentation .las-gauge-ring { width:82px; height:82px; }
+body.presentation .las-gauge-val { font-size:17px; }
+body.presentation .las-gauge-val-long { font-size:14px; }
+body.presentation .las-gauge-val-xlong { font-size:12px; }
+body.presentation .las-box-card { min-height:112px; }
+body.presentation .las-box-card-name { font-size:15px; }
+body.presentation .las-box-card-desc, body.presentation .las-box-card-range { font-size:12.5px; }
+@media (max-width:1020px) {
+  body.presentation .las-box, body.presentation .las-box.collapsed {
+    width:240px !important; min-width:240px !important; max-height:none; }
+}
+
+/* 16. Texto mínimo, objetivos táctiles y celular con gráfica visible */
+.las-footer { font-size:11px; }
+.pxv-13, .pxv-j-18, .pxv-j-19, .pxv-j-30, .pxv-j-37, .pxv-j-46 { font-size:11px !important; }
+.las-icon-btn { min-width:40px; min-height:40px; }
+.las-theme-btn { width:40px; height:40px; }
+.las-demo-btn, .las-load-btn, .las-user-link { min-height:40px; }
+@media (max-height:760px) {
+  .las-curve-list { min-height:170px; }
+  .las-sidebar:has(.las-collapsible:not(.collapsed-section)) .las-curve-list { min-height:130px; }
+  .las-section-body { max-height:min(260px,34dvh); }
+  .las-topbar { padding-top:6px; padding-bottom:6px; }
+  .las-footer { padding-top:4px; padding-bottom:4px; }
+}
+@media (max-width:1020px) {
+  .las-body { flex-direction:column; overflow:hidden; }
+  .las-sidebar { width:100%; flex:0 1 34dvh; max-height:34dvh; min-height:0; }
+  .las-sidebar.collapsed { flex-basis:0; max-height:0; }
+  .las-curve-list { min-height:130px; }
+  .las-sidebar:has(.las-collapsible:not(.collapsed-section)) .las-curve-list { min-height:110px; }
+  .las-view-container { flex:1 1 auto; min-height:0; }
+  .las-box { width:100%; flex:0 1 26dvh; max-height:26dvh; min-height:0; }
+  .las-box.collapsed { flex-basis:0; max-height:0; }
+  .las-menu { max-height:calc(100dvh - 16px); }
+  body.presentation .las-body { flex-direction:row; }
+  body.presentation .las-box { flex:none; }
+}
+@media (max-width:720px) {
+  .las-sidebar { flex-basis:30dvh; max-height:30dvh; }
+  .las-box { flex-basis:22dvh; max-height:22dvh; }
+  .las-actions { flex-wrap:nowrap; overflow-x:auto; max-width:100%;
+    scrollbar-width:none; padding-bottom:2px; }
+  .las-actions::-webkit-scrollbar { display:none; }
+  .las-actions > * { flex-shrink:0; }
+  .las-footer { flex-wrap:nowrap; overflow:hidden; }
+  #lasFooterStatus { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  #lasCurrentTime { display:none; }
+  .las-curve-meta { min-width:120px; }
+  .las-modal-overlay { padding:8px; }
+}

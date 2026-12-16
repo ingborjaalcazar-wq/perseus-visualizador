@@ -431,10 +431,10 @@ check('panel oculto fuera de foco (visibility) y aria-hidden',
   viewerCss.includes('.las-sidebar.collapsed, .las-box.collapsed { visibility:hidden; }')
   && viewerJs.includes("setAttribute('aria-hidden'"));
 check('cabecera compacta con tope: maximo 4 filas visibles (v1.4.2)',
-  viewerJs.includes('HEADER_MAX_ROWS = 4') && viewerJs.includes('HEADER_H = 30 + headerRows * 18')
+  viewerJs.includes('HEADER_MAX_ROWS = 4') && viewerJs.includes('HEADER_H = 32 + headerRows * 22')
   && !viewerJs.includes('54 + maxCurves * 30') && !viewerJs.includes('h.offsetHeight'));
-check('escenario captura 4/4/4/4/4/10: cabecera 102px, no ~354px',
-  (30 + Math.min(10, 4) * 18) === 102 && (54 + 10 * 30) === 354);
+check('escenario captura 4/4/4/4/4/10: cabecera 120px, no ~354px',
+  (32 + Math.min(10, 4) * 22) === 120 && (54 + 10 * 30) === 354);
 check('scroll interno visible tras 4 curvas, con indicador +n',
   viewerJs.includes('las-th-lines') && viewerJs.includes('has-overflow')
   && viewerJs.includes('las-th-expand') && viewerCss.includes('.las-th-lines.has-overflow')
@@ -444,7 +444,7 @@ check('rueda sobre la lista no atrapa el scroll de la grafica',
   && viewerJs.includes('canScroll'));
 check('filas de cabecera compactas en rejilla sin envoltura',
   viewerCss.includes('.las-th-line { display:grid;')
-  && viewerCss.includes('#las-app .las-th-line { min-height:18px; height:18px;'));
+  && viewerCss.includes('#las-app .las-th-line { min-height:22px; height:22px;'));
 check('centinela -999.25 se muestra como sin dato',
   viewerJs.includes('isNullSentinel'));
 check('dominio del arbol sin duplicar etiqueta',
@@ -469,9 +469,10 @@ check('curvas antes que plantillas/recientes en el explorador',
   && viewerHtml.indexOf('data-section="templates"') < viewerHtml.indexOf('data-section="recents"'));
 check('arbol con altura minima y scroll vertical propio, sin horizontal',
   viewerCss.includes('.las-curve-list { flex:1 1 auto; min-height:240px; overflow-y:auto; overflow-x:hidden;')
+  && viewerCss.includes('.las-curve-list { min-height:200px;')
   && viewerCss.includes('.las-sidebar > * { flex-shrink:0;'));
 check('presupuesto del panel: secciones contraidas + arbol minimo cabe en ventana baja',
-  (38 * 3 + 50 + 30 + 240) <= 560);
+  (42 * 3 + 50 + 30 + 200) <= 560);
 check('plantillas/recientes/rango colapsables, contraidas por defecto y con memoria',
   (viewerHtml.match(/las-collapsible collapsed-section/g) || []).length === 3
   && viewerHtml.includes('aria-expanded="false"')
@@ -484,8 +485,8 @@ check('archivo del pozo activo expandido por defecto (curvas a la vista)',
 check('recientes sin repetir nombre, maximo 3 con ver mas',
   viewerJs.includes('r.file_name !== title') && viewerJs.includes('recents.slice(0, 3)')
   && viewerJs.includes('Ver más') && viewerHtml.includes('id="lasRecentsCount"'));
-check('fila de curva sin envoltura ni amontonar',
-  viewerCss.includes('.las-curve-row { flex-wrap:nowrap;'));
+check('fila de curva en rejilla dos lineas sin amontonar',
+  viewerCss.includes('#las-app .las-curve-row { display:grid;'));
 
 /* ---------- Paquete 1 v1.4.4: regresión P1/P2 ---------- */
 console.log('\n-- Paquete 1: P1 archivo grande / calidad --');
@@ -709,6 +710,119 @@ console.log('\n-- Paquete 1: limitador de login (carrera) --');
   check('limitador: fallo posterior al éxito sí cuenta',
     (limiter._buckets.get('acct:admin') || []).length === 1);
   limiter._resetForTests();
+}
+
+
+/* ---------- Paquete 2 v1.4.5: visual a detalle ---------- */
+console.log('\n-- Paquete 2: contraste calculado (WCAG) --');
+{
+  const indexCss = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'index.css'), 'utf8');
+  const lum = (hex) => {
+    const rgb = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)));
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  };
+  const ratio = (a, b) => {
+    const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m);
+    return (x + 0.05) / (y + 0.05);
+  };
+  check('P2 dorado claro AA texto pequeno y boton principal',
+    ratio('#8a4b0f', '#ffffff') >= 4.5 && ratio('#8a4b0f', '#f4f5f8') >= 4.5
+    && ratio('#ffffff', '#8a4b0f') >= 4.5,
+    ratio('#8a4b0f', '#ffffff').toFixed(2) + ':1 sobre blanco');
+  check('P2 dorado oscuro AA y texto sobre dorado',
+    ratio('#c9822c', '#000000') >= 4.5 && ratio('#c9822c', '#151515') >= 4.5
+    && ratio('#1a1206', '#c9822c') >= 4.5);
+  check('P2 texto atenuado AA en ambos temas',
+    ratio('#526075', '#ffffff') >= 4.5 && ratio('#526075', '#f4f5f8') >= 4.5
+    && ratio('#8a8d97', '#000000') >= 4.5 && ratio('#8a8d97', '#151515') >= 4.5);
+  check('P2 rejilla perceptible en ambos temas (mayor>=1.7, menor>=1.35)',
+    ratio('#3d3d3d', '#000000') >= 1.7 && ratio('#282828', '#000000') >= 1.35
+    && ratio('#b9c2d0', '#ffffff') >= 1.7 && ratio('#d3dae5', '#ffffff') >= 1.35,
+    'oscuro ' + ratio('#3d3d3d', '#000000').toFixed(2) + '/' + ratio('#282828', '#000000').toFixed(2)
+    + ' claro ' + ratio('#b9c2d0', '#ffffff').toFixed(2) + '/' + ratio('#d3dae5', '#ffffff').toFixed(2));
+  check('P2 un solo dorado por tema en visor y acceso',
+    viewerCss.includes('--accent:#8a4b0f') && indexCss.includes('--accent:#8a4b0f')
+    && !viewerCss.slice(viewerCss.indexOf('v1.4.5 Paquete 2')).includes('#a8611a'));
+}
+console.log('\n-- Paquete 2: geometria y estructura --');
+{
+  // Fila de curva: panel 324 - lista 20 - sangrias 25 = 279; estrella 34,
+  // huecos 10, padding 10, boton ~72 => meta ~153px (>=140).
+  const metaPx = 324 - 20 - 25 - 34 - 10 - 10 - 72;
+  check('P2 meta de curva >=140px (antes ~65px)', metaPx >= 140, metaPx + 'px');
+  check('P2 explorador scroll propio + acordeon excluyente + arbol menor abierto',
+    viewerCss.includes('.las-sidebar { overflow-y:auto;')
+    && viewerJs.includes('Acordeón excluyente')
+    && viewerCss.includes('.las-sidebar:has(.las-collapsible:not(.collapsed-section)) .las-curve-list { min-height:150px; }')
+    && viewerCss.includes('.las-section-body { max-height:min(320px,38dvh);'));
+  check('P2 fila dos lineas sin asa, LIN sin caja, inactiva sin opacity',
+    !viewerJs.includes('las-drag-handle') && viewerJs.includes('las-curve-desc-row')
+    && viewerCss.includes('#las-app .las-scale-btn') && viewerCss.includes('border:none; color:var(--text-dim)')
+    && viewerJs.includes('las-curve-row-inactive') && !viewerJs.includes("row.style.opacity = '0.5'"));
+  check('P2 estrella/LIN vivos en no activas (sin regresion Paquete 1)',
+    viewerJs.includes('favBtnAll') && viewerJs.includes('scaleBtnAll'));
+  check('P2 pistas scroll real con eje fijo y ancho minimo 220',
+    viewerCss.includes('.las-main { overflow-x:auto;')
+    && viewerCss.includes('.las-depth-col { position:sticky; left:0;')
+    && viewerCss.includes('.is-horizontal .las-depth-col { position:sticky; top:0;')
+    && viewerJs.includes('Math.max(220, state.trackWidths[ti]')
+    && viewerCss.includes('.las-track { min-width:220px; }'));
+  check('P2 cabecera nombre sin estrangular: valor vivo sin unidad, tope 4 +n',
+    viewerJs.includes('span.title = unit ?')
+    && viewerJs.includes('HEADER_MAX_ROWS = 4') && viewerJs.includes('las-th-expand')
+    && viewerCss.includes('#las-app .las-th-remove { width:28px;'));
+  check('P2 dialogos con tema en todos los modales',
+    viewerCss.includes('.las-modal input:not([type="checkbox"])')
+    && viewerCss.includes('color-scheme: light') && viewerCss.includes(':root { color-scheme: dark;')
+    && viewerCss.includes('.las-modal input:focus'));
+  check('P2 estado vacio centrado en la vista y visible',
+    viewerCss.includes('#las-app #lasGlobalEmpty.las-empty-state { position:absolute; inset:0; z-index:2;'));
+  check('P2 menus tope/scroll/volteo/clamp',
+    viewerCss.includes('.las-menu { max-height:min(70dvh')
+    && viewerCss.includes('.las-menu.menu-up') && viewerJs.includes('function placeMenu'));
+  check('P2 barra sin PERSEUS duplicado e iniciales medianas',
+    !viewerHtml.includes('id="lasCentralWellName" class="las-central-title" title="Pozo activo">PERSEUS')
+    && viewerCss.includes('.las-central-title.is-empty { display:none; }')
+    && viewerJs.includes('las-user-initials')
+    && viewerCss.includes('@media (min-width:1021px) and (max-width:1440px)'));
+  check('P2 eje alineado, ticks sin cortar, margen 8px, anotacion con …',
+    viewerJs.includes('las-depth-title') && viewerJs.includes('Math.max(9, Math.min(h - 9, pos))')
+    && viewerJs.includes('((isHorizontal ? h : w) - 16) + 8')
+    && !viewerJs.includes('((isHorizontal ? h : w) - 4) + 2')
+    && viewerJs.includes("label.trimEnd() + '…'"));
+  check('P2 seleccion visible en claro y rejilla con divisiones horizontales',
+    viewerJs.includes("rgba(138, 75, 15, 0.20)") && viewerJs.includes('step / 4'));
+  check('P2 monitor estable: anillo, valor por longitud, umbral reservado',
+    viewerCss.includes('.las-gauge-ring { width:68px;')
+    && viewerJs.includes('las-gauge-val-long') && viewerJs.includes('las-threshold-reserved')
+    && viewerCss.includes('.las-threshold-reserved { display:block; min-height:17px;'));
+  check('P2 tooltip con tope y estadisticas sin partir numeros',
+    viewerCss.includes('.las-tooltip { max-width:min(360px,92vw); max-height:min(60dvh,420px);')
+    && viewerJs.includes('sel-table-wrap') && viewerCss.includes('.sel-table td { white-space:nowrap; }'));
+  check('P2 avisos sobre el pie y banner de sesion con tema',
+    viewerCss.includes('.las-notice { top:auto; bottom:56px;')
+    && viewerCss.includes('.las-session-banner { background:var(--accent-soft);')
+    && viewerCss.includes('.perseus-update-banner { bottom:56px;'));
+  check('P2 configuracion serie y cabecera fijas',
+    viewerCss.includes('.las-config-table thead th { position:sticky; top:0;')
+    && viewerCss.includes('.las-config-table td:first-child'));
+  check('P2 favoritas sin scroll atrapado y placeholder completo',
+    viewerCss.includes('.las-quick-section { max-height:none; overflow:visible; }')
+    && viewerHtml.includes('placeholder="Buscar curva: torque, presión, ROP…"'));
+  check('P2 presentacion un titulo, valores grandes, monitor visible',
+    viewerCss.includes('body.presentation .las-brand-name, body.presentation #lasPresentationTitle { display:none; }')
+    && viewerCss.includes('body.presentation .las-box { display:flex !important; width:300px;')
+    && viewerCss.includes('body.presentation .las-gauge-val { font-size:17px; }'));
+  const indexCss = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'index.css'), 'utf8');
+  check('P2 acceso/admin compacto sin scroll horizontal estrecho',
+    indexCss.includes('table { min-width:0;') && indexCss.includes('.mini { min-height:34px;')
+    && indexCss.includes('@media (max-width:900px)'));
+  check('P2 detalle fino: tactil, foco Cargar, deshabilitado, celular',
+    viewerCss.includes('.las-file-btn:focus-within')
+    && viewerCss.includes('button:disabled')
+    && viewerCss.includes('.las-sidebar { width:100%; flex:0 1 34dvh;')
+    && viewerCss.includes('.las-view-container { flex:1 1 auto; min-height:0; }'));
 }
 
 

@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.4.4';
+      const PERSEUS_VERSION = '1.4.5';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -652,18 +652,61 @@
           apply(saved[key] === true);
           if (toggle) toggle.addEventListener('click', () => {
             const open = section.classList.contains('collapsed-section');
-            apply(open);
-            saved[key] = open;
+            // Acordeón excluyente (Paquete 2): abrir una cierra las demás.
+            document.querySelectorAll('.las-collapsible[data-section]').forEach((other) => {
+              const otherOpen = other === section ? open : false;
+              other.classList.toggle('collapsed-section', !otherOpen);
+              const t = other.querySelector('.las-section-toggle');
+              if (t) t.setAttribute('aria-expanded', otherOpen ? 'true' : 'false');
+              saved[other.dataset.section] = otherOpen;
+            });
             try { localStorage.setItem('perseus_sidebar_sections', JSON.stringify(saved)); } catch (_) { /* sin almacenamiento */ }
           });
+        });
+        const openSections = document.querySelectorAll('.las-collapsible[data-section]:not(.collapsed-section)');
+        openSections.forEach((section, i) => {
+          if (i === 0) return;
+          section.classList.add('collapsed-section');
+          const t = section.querySelector('.las-section-toggle');
+          if (t) t.setAttribute('aria-expanded', 'false');
         });
       })();
       // Menús por tarea (Fase D): un solo menú abierto, cierre con clic
       // fuera o Esc, aria-expanded correcto. En móvil el panel se coloca
       // bajo su botón sin salirse de la ventana.
       function closeMenus() {
-        document.querySelectorAll('.las-menu.open').forEach((m) => m.classList.remove('open'));
+        document.querySelectorAll('.las-menu.open').forEach((m) => {
+          m.classList.remove('open', 'menu-up');
+          m.style.top = ''; m.style.left = ''; m.style.maxHeight = '';
+        });
         document.querySelectorAll('.las-menu-btn').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+      }
+      // Menú dentro de la ventana: tope con scroll, volteo y clamp.
+      function placeMenu(menu, btn) {
+        menu.classList.remove('menu-up');
+        menu.style.top = ''; menu.style.left = ''; menu.style.maxHeight = '';
+        const vh = window.innerHeight, vw = window.innerWidth;
+        const btnRect = btn.getBoundingClientRect();
+        if (vw <= 1020) {
+          const top = Math.max(8, Math.min(btnRect.bottom + 6, vh - 120));
+          menu.style.top = top + 'px';
+          menu.style.maxHeight = Math.max(120, vh - top - 10) + 'px';
+          return;
+        }
+        let rect = menu.getBoundingClientRect();
+        if (rect.bottom > vh - 8 && btnRect.top > vh - btnRect.bottom) {
+          menu.classList.add('menu-up');
+          rect = menu.getBoundingClientRect();
+        }
+        if (rect.bottom > vh - 8 || rect.top < 8) {
+          const avail = menu.classList.contains('menu-up')
+            ? btnRect.top - 14 : vh - btnRect.bottom - 14;
+          menu.style.maxHeight = Math.max(120, Math.min(vh - 16, avail)) + 'px';
+          rect = menu.getBoundingClientRect();
+        }
+        if (rect.right > vw - 8) menu.style.left = (-(rect.right - (vw - 8))) + 'px';
+        rect = menu.getBoundingClientRect();
+        if (rect.left < 8) menu.style.left = ((parseFloat(menu.style.left) || 0) + (8 - rect.left)) + 'px';
       }
       document.querySelectorAll('.las-menu-btn').forEach((btn) => {
         btn.addEventListener('click', (e) => {
@@ -674,10 +717,7 @@
           if (menu && !wasOpen) {
             menu.classList.add('open');
             btn.setAttribute('aria-expanded', 'true');
-            if (window.innerWidth <= 1020) {
-              const r = btn.getBoundingClientRect();
-              menu.style.top = Math.min(window.innerHeight - 80, r.bottom + 6) + 'px';
-            } else { menu.style.top = ''; }
+            placeMenu(menu, btn);
           }
         });
       });
@@ -686,15 +726,22 @@
         else if (e.target.closest('.las-menu-item')) closeMenus();
       });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
+      window.addEventListener('resize', closeMenus);
       // Modo presentación: vista limpia para sala, Esc o botón para salir.
+      let presentationBarCache = '';
       function updatePresentationBar() {
         const st = stateDepth || stateTime;
         const title = el('lasPresentationTitle');
         const range = el('lasPresentationRange');
-        if (title) title.textContent = centralWellName ? centralWellName.textContent : 'Perseus';
-        if (range) range.textContent = st
+        const titleText = (centralWellName && centralWellName.textContent) || 'Perseus';
+        const rangeText = st
           ? (st.indexIsTime ? 'Tiempo: ' : 'Profundidad: ') + fullIndexLabel(st.rangeTop, st) + ' a ' + fullIndexLabel(st.rangeBottom, st)
           : 'Sin datos cargados';
+        const key = titleText + '|' + rangeText;
+        if (key === presentationBarCache) return;
+        presentationBarCache = key;
+        if (title) title.textContent = titleText;
+        if (range) range.textContent = rangeText;
       }
       function setPresentation(on) {
         document.body.classList.toggle('presentation', Boolean(on));
@@ -2027,7 +2074,7 @@
                       currentUsername = _newUser; currentUserRole = data.user.role || '';
                       if (_prevUser !== currentUsername) { loadUserPrefs(); renderCurveList(); updateEventsCount(); loadServerTemplates(); loadRecents(); loadTemplatePrefs(); }
                       maybeOfferRestore();
-                      el('lasUserName').textContent = data.user.display_name || data.user.username || '';
+                      setUserName(data.user.display_name || data.user.username || '');
                       if (data.user.must_change_password) { location.href = '/?cambiar=1'; return; }
                       if (data.sessionExpiresAt) {
                           const msLeft = new Date(data.sessionExpiresAt).getTime() - Date.now();
@@ -2807,8 +2854,21 @@
       }
 
       // RENDERIZADO DEL EXPLORADOR JERÁRQUICO COMPLETO
-      function renderWellInfo() { 
-          let name = 'PERSEUS';
+      function setUserName(fullName) {
+          const nameEl = el('lasUserName');
+          if (!nameEl) return;
+          const full = String(fullName || '').trim();
+          const words = full.split(/\s+/).filter(Boolean);
+          const initials = words.length > 1
+            ? (words[0][0] + words[1][0]).toUpperCase()
+            : full.slice(0, 2).toUpperCase();
+          nameEl.innerHTML = '<span class="las-user-full">' + escapeHTML(full) + '</span>' +
+            '<span class="las-user-initials" aria-hidden="true">' + escapeHTML(initials) + '</span>';
+          nameEl.title = full ? 'Usuario actual: ' + full : 'Usuario actual';
+          nameEl.setAttribute('aria-label', full ? 'Usuario actual: ' + full : 'Usuario actual');
+      }
+      function renderWellInfo() {
+          let name = '';
           if (stateDepth && stateTime) {
              let dName = (stateDepth.wellInfo && stateDepth.wellInfo.WELL) || stateDepth.fileName;
              let tName = (stateTime.wellInfo && stateTime.wellInfo.WELL) || stateTime.fileName;
@@ -2816,7 +2876,12 @@
           }
           else if (stateDepth) name = (stateDepth.wellInfo && stateDepth.wellInfo.WELL) || stateDepth.fileName;
           else if (stateTime) name = (stateTime.wellInfo && stateTime.wellInfo.WELL) || stateTime.fileName;
-          if(centralWellName) centralWellName.textContent = name || 'PERSEUS';
+          if (centralWellName) {
+            centralWellName.textContent = name || '';
+            centralWellName.title = name ? 'Pozo activo: ' + name : 'Sin pozo cargado';
+            centralWellName.classList.toggle('is-empty', !name);
+          }
+          if (document.body.classList.contains('presentation')) updatePresentationBar();
       }
       function updateHeaderColor(mnem, color, domain) { 
           const wrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
@@ -2933,7 +2998,7 @@
             wellHeader.innerHTML = `<span aria-hidden="true">●</span><span class="pxv-j-14" title="${escapeHTML(wName)}">${escapeHTML(wName)}</span><span class="las-file-toggle pxv-j-15">${isWellExpanded ? '▼' : '▶'}</span>`;
             
             const wellContent = document.createElement('div');
-            wellContent.style.cssText = `margin-left:8px; padding-left:8px; border-left:2px solid ${isActiveWellGroup ? 'var(--accent)' : 'var(--line)'}; display:${isWellExpanded ? 'block' : 'none'}; padding-top:4px; padding-bottom:4px;`;
+            wellContent.style.cssText = `margin-left:4px; padding-left:6px; border-left:2px solid ${isActiveWellGroup ? 'var(--accent)' : 'var(--line)'}; display:${isWellExpanded ? 'block' : 'none'}; padding-top:4px; padding-bottom:4px;`;
 
             wellHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); wellHeader.click(); } });
             wellHeader.addEventListener('click', () => {
@@ -2995,7 +3060,7 @@
                         if (deleteWellBtn) deleteWellBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteWell(idx); });
 
                         const jobContent = document.createElement('div');
-                        jobContent.style.cssText = `margin-left:14px; padding-left:8px; border-left:1px dashed var(--line); display:${isJobExpanded ? 'block' : 'none'}; margin-top:2px;`;
+                        jobContent.style.cssText = `margin-left:6px; padding-left:6px; border-left:1px dashed var(--line); display:${isJobExpanded ? 'block' : 'none'}; margin-top:2px;`;
 
                         jobHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); jobHeader.click(); } });
             jobHeader.addEventListener('click', () => {
@@ -3015,7 +3080,7 @@
                             if (isTargetActive || canCompare) {
                                 row.draggable = true; row.style.cursor = 'grab';
                             } else {
-                                row.draggable = false; row.style.cursor = 'pointer'; row.title = 'Clic para activar este pozo y dominio'; row.style.opacity = '0.5';
+                                row.draggable = false; row.style.cursor = 'pointer'; row.title = 'Clic para activar este pozo y dominio'; row.classList.add('las-curve-row-inactive');
                             }
                             if (canCompare) row.title = 'Arrastra a una pista o pulsa Comparar para superponerla sin fusionar';
                             const currentTrack = isTargetActive
@@ -3023,7 +3088,7 @@
                             const scaleType = well.curveScales[c.mnem] || 'lin';
                             
                             const isFav = favoriteCurves.includes(c.mnem);
-                            row.innerHTML = `<div class="las-drag-handle" title="Arrastra a pista">${(isTargetActive || canCompare) ? '⠿' : '·'}</div><button type="button" class="las-fav-btn" aria-pressed="${isFav}" aria-label="${isFav ? 'Quitar ' : 'Marcar '} ${escapeHTML(c.mnem)} ${isFav ? 'de favoritas' : 'como favorita'}" title="Favorita">${isFav ? '★' : '☆'}</button><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''}><div class="las-curve-meta"><div class="las-curve-name">${escapeHTML(c.mnem)}${c.calculated ? ' <span class="pxv-j-20" title="Curva calculada: ' + escapeHTML(c.calculated.formula) + '">ƒx</span>' : ''} <button type="button" class="las-scale-btn" aria-label="Cambiar escala de ${escapeHTML(c.mnem)}">${validScale(scaleType).toUpperCase()}</button><span class="pxv-j-20"> ${c.unit ? '('+escapeHTML(c.unit)+')' : ''}</span></div><div class="las-curve-desc">${escapeHTML(c.desc)}</div></div><div class="las-track-badge${currentTrack < 0 && !isComparing ? ' las-track-badge-off' : ''}">${currentTrack >= 0 ? 'P ' + (currentTrack + 1) : (isComparing ? '⇄' : '—')}</div>${isTargetActive ? '<button type="button" class="las-add-curve-btn" aria-label="' + (currentTrack >= 0 ? 'Quitar ' : 'Añadir ') + escapeHTML(c.mnem) + (currentTrack >= 0 ? ' de su pista' : ' a una pista') + '">' + (currentTrack >= 0 ? 'Quitar' : '+ Añadir') + '</button>' : ''}${canCompare ? '<button type="button" class="las-compare-curve-btn" aria-label="' + (isComparing ? 'Quitar comparación de ' : 'Comparar ') + escapeHTML(c.mnem) + ' de ' + escapeHTML(wellDisplayName(well, idx)) + '">' + (isComparing ? 'Quitar ⇄' : 'Comparar') + '</button>' : ''}`;
+                            row.innerHTML = `<button type="button" class="las-fav-btn" aria-pressed="${isFav}" aria-label="${isFav ? 'Quitar ' : 'Marcar '} ${escapeHTML(c.mnem)} ${isFav ? 'de favoritas' : 'como favorita'}" title="Favorita">${isFav ? '★' : '☆'}</button><div class="las-curve-meta"><div class="las-curve-name"><input type="color" class="las-native-color las-swatch-input" value="${validColor(well.colors[c.mnem])}" ${!isTargetActive ? 'disabled' : ''} aria-label="Color de ${escapeHTML(c.mnem)}"><span class="las-curve-name-text" title="${escapeHTML(c.mnem)}${c.unit ? ' (' + escapeHTML(c.unit) + ')' : ''}">${escapeHTML(c.mnem)}${c.calculated ? ' <span class="pxv-j-20" title="Curva calculada: ' + escapeHTML(c.calculated.formula) + '">ƒx</span>' : ''}</span><span class="las-track-badge${currentTrack < 0 && !isComparing ? ' las-track-badge-off' : ''}" title="${currentTrack >= 0 ? 'En la pista ' + (currentTrack + 1) : (isComparing ? 'Comparación superpuesta' : 'Sin pista')}">${currentTrack >= 0 ? 'P' + (currentTrack + 1) : (isComparing ? '⇄' : '')}</span></div><div class="las-curve-desc-row"><span class="las-curve-desc" title="${escapeHTML(c.desc)}">${escapeHTML(c.desc)}</span><span class="las-curve-unit">${c.unit ? '(' + escapeHTML(c.unit) + ')' : ''}</span><button type="button" class="las-scale-btn" aria-label="Cambiar escala de ${escapeHTML(c.mnem)}" title="Escala ${validScale(scaleType).toUpperCase()}: pulsa para alternar LIN/LOG">${validScale(scaleType).toUpperCase()}</button></div></div>${isTargetActive ? '<button type="button" class="las-add-curve-btn" aria-label="' + (currentTrack >= 0 ? 'Quitar ' : 'Añadir ') + escapeHTML(c.mnem) + (currentTrack >= 0 ? ' de su pista' : ' a una pista') + '">' + (currentTrack >= 0 ? 'Quitar' : '+ Añadir') + '</button>' : ''}${canCompare ? '<button type="button" class="las-compare-curve-btn" aria-label="' + (isComparing ? 'Quitar comparación de ' : 'Comparar ') + escapeHTML(c.mnem) + ' de ' + escapeHTML(wellDisplayName(well, idx)) + '">' + (isComparing ? 'Quitar ⇄' : 'Comparar') + '</button>' : ''}`;
                             
                             // Favorita y LIN/LOG funcionan también en
                             // filas no activas/comparación (antes se
@@ -3184,16 +3249,16 @@
           if (visible > maxCurves) maxCurves = visible;
         });
         const headerRows = Math.min(Math.max(maxCurves, 1), HEADER_MAX_ROWS);
-        HEADER_H = 30 + headerRows * 18;
+        HEADER_H = 32 + headerRows * 22;
         const trackHeaders = [];
 
         const depthCol = document.createElement('div'); depthCol.className = 'las-depth-col'; 
         const depthHeader = document.createElement('div');
         depthHeader.className = 'las-track-header';
         depthHeader.classList.add('las-depth-header');
-        depthHeader.style.cssText = `border-bottom:2px solid var(--accent);display:flex;align-items:flex-end;justify-content:center;padding-bottom:5px;font-size:11px;font-weight:700;color:var(--text);text-transform:uppercase;letter-spacing:.05em;z-index:5;`;
         if(!isHorizontal) depthHeader.style.height = HEADER_H + 'px';
-        depthHeader.textContent = state.indexIsTime ? 'Fecha / Hora' : 'Prof.'; depthCol.appendChild(depthHeader); trackHeaders.push(depthHeader);
+        depthHeader.innerHTML = '<span class="las-depth-title">' + (state.indexIsTime ? 'Fecha / Hora' : 'Prof.') + '</span>';
+        depthCol.appendChild(depthHeader); trackHeaders.push(depthHeader);
         
         const wrapRow = document.createElement('div'); wrapRow.className = 'las-depth-canvas-container';
         const depthCanvasWrap = document.createElement('div'); depthCanvasWrap.className = 'las-depth-canvas-wrap'; 
@@ -3223,14 +3288,15 @@
             if(tInput) tInput.value = indexInputValue(state.rangeTop, state); 
             if(bInput) bInput.value = indexInputValue(state.rangeBottom, state);
             updateCanvases(domain, false); state.isSyncingScroll = false;
+          if (document.body.classList.contains('presentation')) updatePresentationBar();
         });
 
         wrapRow.appendChild(depthCanvasWrap); wrapRow.appendChild(scrollBar); depthCol.appendChild(wrapRow); tracksWrap.appendChild(depthCol);
 
         state.tracks.forEach((mnems, ti) => {
           const track = document.createElement('div'); track.className = 'las-track'; 
-          if(isHorizontal) { track.style.height = (state.trackWidths[ti] || 240) + 'px'; track.style.width = '100%'; }
-          else { track.style.width = (state.trackWidths[ti] || 240) + 'px'; track.style.height = 'auto'; }
+          if(isHorizontal) { track.style.height = Math.max(150, state.trackWidths[ti] || 240) + 'px'; track.style.width = '100%'; }
+          else { track.style.width = Math.max(220, state.trackWidths[ti] || 240) + 'px'; track.style.height = 'auto'; }
           
           const header = document.createElement('div'); const tName = state.trackNames[ti] && state.trackNames[ti].trim() !== '' ? escapeHTML(state.trackNames[ti]) : `PISTA ${ti + 1}`;
 
@@ -3299,9 +3365,9 @@
           resizer.addEventListener('pointermove', e => { 
               if (!isTrackResizing) return; 
               if (isHorizontal) {
-                  let heightV = Math.max(120, trackStartWidth + (e.clientY - trackStartX)); state.trackWidths[ti] = heightV; track.style.height = heightV + 'px'; 
+                  let heightV = Math.max(150, trackStartWidth + (e.clientY - trackStartX)); state.trackWidths[ti] = heightV; track.style.height = heightV + 'px'; 
               } else {
-                  let widthV = Math.max(120, trackStartWidth + (e.clientX - trackStartX)); state.trackWidths[ti] = widthV; track.style.width = widthV + 'px'; 
+                  let widthV = Math.max(220, trackStartWidth + (e.clientX - trackStartX)); state.trackWidths[ti] = widthV; track.style.width = widthV + 'px'; 
               }
               updateCanvases(domain); 
           });
@@ -3381,7 +3447,7 @@
               let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
               let unit = s.customUnit || c.unit;
               const card = document.createElement('div'); card.className = 'las-box-card';
-              card.innerHTML = `<div class="las-gauge-ring" data-px-gcolor="${validColor(st.colors[m])}"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name">${escapeHTML(m)} <span class="pxv-j-30">${d==='depth'?'Profundidad':'Tiempo'}</span></div>${c.desc && c.desc !== m ? `<div class="las-box-card-desc" title="${escapeHTML(c.desc)}">${escapeHTML(c.desc)}</div>` : ''}<div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div></div>`;
+              card.innerHTML = `<div class="las-gauge-ring" data-px-gcolor="${validColor(st.colors[m])}"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name"><span class="las-box-card-name-text" title="${escapeHTML(m)}">${escapeHTML(m)}</span><span class="las-box-card-domain">${d==='depth'?'Prof.':'Tiempo'}</span></div>${c.desc && c.desc !== m ? `<div class="las-box-card-desc" title="${escapeHTML(c.desc)}">${escapeHTML(c.desc)}</div>` : '<div class="las-box-card-desc"></div>'}<div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div><span class="las-threshold-badge las-threshold-reserved" aria-live="polite"></span></div>`;
               applyPxColors(card); boxBody.appendChild(card); boxCardRefs.push({ mnem: m, domain: d, cardEl: card, metaEl: card.querySelector('.las-box-card-meta'), ringEl: card.querySelector('.las-gauge-ring'), valEl: card.querySelector('.las-gauge-val') });
             });
             updateBoxValues(lastRenderIdx[d], d);
@@ -3402,15 +3468,23 @@
           let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
           let v = isNaN(c.data[idx]) ? NaN : c.data[idx] * (s.multiplier || 1) + (s.offset || 0);
           const pct = isNaN(v) ? 0 : Math.max(0, Math.min(100, ((v - cMin) / (cMax - cMin || 1)) * 100));
-          if(ref.ringEl) ref.ringEl.style.setProperty('--pct', pct.toFixed(0)); if(ref.valEl) ref.valEl.textContent = fmtValue(v);
+          if(ref.ringEl) ref.ringEl.style.setProperty('--pct', pct.toFixed(0));
+          if(ref.valEl) {
+            const valText = fmtValue(v);
+            ref.valEl.textContent = valText;
+            ref.valEl.classList.toggle('las-gauge-val-long', valText.length >= 7);
+            ref.valEl.classList.toggle('las-gauge-val-xlong', valText.length >= 9);
+          }
           const thrState = U.thresholdState(v, s);
           if (ref.cardEl) ref.cardEl.classList.toggle('las-box-card-alert', !!thrState);
           if (ref.metaEl) {
-            let badge = ref.metaEl.querySelector('.las-threshold-badge');
-            if (thrState) {
-              if (!badge) { badge = document.createElement('span'); badge.className = 'las-threshold-badge'; ref.metaEl.appendChild(badge); }
-              badge.textContent = '⚠ ' + (thrState === 'alto' ? 'Sobre umbral máximo' : 'Bajo umbral mínimo') + ' (referencia)';
-            } else if (badge) badge.remove();
+            const badge = ref.metaEl.querySelector('.las-threshold-badge');
+            if (badge) {
+              badge.textContent = thrState
+                ? '⚠ ' + (thrState === 'alto' ? 'Sobre umbral máximo' : 'Bajo umbral mínimo') + ' (referencia)'
+                : '';
+              badge.classList.toggle('is-visible', !!thrState);
+            }
           }
         });
 
@@ -3424,7 +3498,8 @@
           const raw = r.isCompare ? U.interpolateAt(state.depth.data[idx], r.indexData, r.curve.data) : r.curve.data[idx];
           let v = isNaN(raw) ? NaN : raw * (s.multiplier || 1) + (s.offset || 0);
           let unit = s.customUnit || r.curve.unit;
-          span.textContent = fmtValue(v) + (unit && fmtValue(v) !== '—' ? ' ' + unit : '');
+          span.textContent = fmtValue(v);
+          span.title = unit ? fmtValue(v) + ' ' + unit : fmtValue(v);
         });
       }
 
@@ -3440,20 +3515,27 @@
         
         if (state.selection && state.selection.start !== state.selection.end) {
             let p1 = depthToPos(state.selection.start, isHorizontal ? w : h, state), p2 = depthToPos(state.selection.end, isHorizontal ? w : h, state);
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+            ctx.fillStyle = document.documentElement.dataset.theme === 'light' ? 'rgba(138, 75, 15, 0.16)' : 'rgba(201, 130, 44, 0.16)';
             if(isHorizontal) ctx.fillRect(Math.min(p1, p2), 0, Math.abs(p2 - p1), h);
             else ctx.fillRect(0, Math.min(p1, p2), w, Math.abs(p2 - p1));
         }
 
-        ctx.font = '11px ui-monospace, Consolas, monospace'; ctx.fillStyle = themeColor('--text-dim'); ctx.strokeStyle = themeColor('--line'); 
+        ctx.font = (document.body.classList.contains('presentation') ? 15 : 12) + 'px ui-monospace, Consolas, monospace'; ctx.fillStyle = themeColor('--text-dim'); ctx.strokeStyle = themeColor('--line'); 
         const span = state.rangeBottom - state.rangeTop; if (span <= 0) return;
         const step = niceStep(span / 8); if (!step || isNaN(step) || step <= 0) return;
 
         let d = Math.ceil(state.rangeTop / step) * step;
         for (; d <= state.rangeBottom; d += step) {
           const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath(); 
-          if(isHorizontal) { ctx.moveTo(pos, h - 6); ctx.lineTo(pos, h); ctx.stroke(); ctx.textAlign = 'center'; ctx.fillText(indexTickLabel(d, state), pos, h - 10); }
-          else { ctx.moveTo(w - 6, pos); ctx.lineTo(w, pos); ctx.stroke(); ctx.textAlign = 'right'; ctx.fillText(indexTickLabel(d, state), w - 10, pos + 3); }
+          const tickLabel = indexTickLabel(d, state);
+          if(isHorizontal) {
+            ctx.moveTo(pos, h - 6); ctx.lineTo(pos, h); ctx.stroke(); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+            const half = ctx.measureText(tickLabel).width / 2;
+            ctx.fillText(tickLabel, Math.max(half + 2, Math.min(w - half - 2, pos)), h - 10);
+          } else {
+            ctx.moveTo(w - 6, pos); ctx.lineTo(w, pos); ctx.stroke(); ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+            ctx.fillText(tickLabel, w - 10, Math.max(9, Math.min(h - 9, pos)));
+          }
         }
 
         if(state.markers) {
@@ -3473,17 +3555,31 @@
         if (state.selection && state.selection.start !== state.selection.end) {
             let p1 = depthToPos(state.selection.start, isHorizontal ? w : h, state); let p2 = depthToPos(state.selection.end, isHorizontal ? w : h, state);
             let minP = Math.min(p1, p2); let sizeP = Math.abs(p2 - p1);
-            ctx.fillStyle = (state.selection.trackIndex === ti || state.selection.trackIndex === -1) ? 'rgba(201, 130, 44, 0.15)' : 'rgba(255, 255, 255, 0.03)';
-            let strokeColor = (state.selection.trackIndex === ti || state.selection.trackIndex === -1) ? 'rgba(201, 130, 44, 0.8)' : 'rgba(255, 255, 255, 0.2)';
+            const lightTheme = document.documentElement.dataset.theme === 'light';
+            const selActive = state.selection.trackIndex === ti || state.selection.trackIndex === -1;
+            ctx.fillStyle = selActive
+              ? (lightTheme ? 'rgba(138, 75, 15, 0.20)' : 'rgba(201, 130, 44, 0.20)')
+              : (lightTheme ? 'rgba(23, 26, 33, 0.07)' : 'rgba(255, 255, 255, 0.05)');
+            let strokeColor = selActive
+              ? (lightTheme ? 'rgba(138, 75, 15, 0.95)' : 'rgba(201, 130, 44, 0.9)')
+              : (lightTheme ? 'rgba(23, 26, 33, 0.45)' : 'rgba(255, 255, 255, 0.25)');
             if(isHorizontal) { ctx.fillRect(minP, 0, sizeP, h); ctx.strokeStyle = strokeColor; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(p1, 0); ctx.lineTo(p1, h); ctx.moveTo(p2, 0); ctx.lineTo(p2, h); ctx.stroke(); }
             else { ctx.fillRect(0, minP, w, sizeP); ctx.strokeStyle = strokeColor; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, p1); ctx.lineTo(w, p1); ctx.moveTo(0, p2); ctx.lineTo(w, p2); ctx.stroke(); }
         }
 
-        ctx.strokeStyle = themeColor('--grid-major'); ctx.lineWidth = 1; const span = state.rangeBottom - state.rangeTop; if (span <= 0) return;
+        const span = state.rangeBottom - state.rangeTop; if (span <= 0) return;
         const step = niceStep(span / 8); if (!step || isNaN(step) || step <= 0) return;
-        let d = Math.ceil(state.rangeTop / step) * step;
-        for (; d <= state.rangeBottom; d += step) { const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath(); if(isHorizontal) { ctx.moveTo(pos, 0); ctx.lineTo(pos, h); } else { ctx.moveTo(0, pos); ctx.lineTo(w, pos); } ctx.stroke(); }
+        ctx.lineWidth = 1;
         ctx.strokeStyle = themeColor('--grid-minor');
+        for (let d = Math.ceil(state.rangeTop / (step / 4)) * (step / 4); d <= state.rangeBottom; d += step / 4) {
+          const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath();
+          if(isHorizontal) { ctx.moveTo(pos, 0); ctx.lineTo(pos, h); } else { ctx.moveTo(0, pos); ctx.lineTo(w, pos); } ctx.stroke();
+        }
+        ctx.strokeStyle = themeColor('--grid-major');
+        for (let d = Math.ceil(state.rangeTop / step) * step; d <= state.rangeBottom; d += step) {
+          const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath();
+          if(isHorizontal) { ctx.moveTo(pos, 0); ctx.lineTo(pos, h); } else { ctx.moveTo(0, pos); ctx.lineTo(w, pos); } ctx.stroke();
+        }
         for (let i = 1; i < 4; i++) { const vPos = ((isHorizontal ? h : w) / 4) * i; ctx.beginPath(); if(isHorizontal){ ctx.moveTo(0, vPos); ctx.lineTo(w, vPos); } else { ctx.moveTo(vPos, 0); ctx.lineTo(vPos, h); } ctx.stroke(); }
 
         mnems.forEach(entry => {
@@ -3499,9 +3595,9 @@
             if (scale === 'log') {
               if (tv <= 0) return null;
               const logMin = Math.log10(cMin); const logMax = Math.log10(cMax);
-              return ((Math.log10(Math.max(cMin, tv)) - logMin) / (logMax - logMin || 1)) * ((isHorizontal ? h : w) - 4) + 2;
+              return ((Math.log10(Math.max(cMin, tv)) - logMin) / (logMax - logMin || 1)) * ((isHorizontal ? h : w) - 16) + 8;
             }
-            return ((tv - cMin) / range) * ((isHorizontal ? h : w) - 4) + 2;
+            return ((tv - cMin) / range) * ((isHorizontal ? h : w) - 16) + 8;
           };
           ctx.save();
           if (thr.thresholdMax != null) {
@@ -3540,8 +3636,8 @@
               let v = isNaN(pt.y) ? NaN : pt.y * (s.multiplier || 1) + (s.offset || 0);
               if (isNaN(v) || !isFinite(v) || (scale === 'log' && v <= 0)) { started = false; return; }
               const dPos = depthToPos(pt.x, isHorizontal ? w : h, state); let vPos;
-              if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 4) + 2; }
-              else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 4) + 2; }
+              if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 16) + 8; }
+              else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 16) + 8; }
               let x, y; if(isHorizontal) { x = dPos; y = h - vPos; } else { x = vPos; y = dPos; }
               if (Number.isFinite(x) && Number.isFinite(y)) { if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); } } else { started = false; }
             });
@@ -3564,8 +3660,8 @@
                        let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
                        if (scale === 'log') { if(cMin<=0) cMin=0.1; if(cMax<=cMin) cMax=cMin*10; }
                        const range = (cMax - cMin) || 1; let vPos;
-                       if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 4) + 2; } 
-                       else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 4) + 2; }
+                       if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 16) + 8; } 
+                       else { vPos = ((v - cMin) / range) * ((isHorizontal ? h : w) - 16) + 8; }
                        
                        let x, y; if(isHorizontal) { x = dPos; y = h - vPos; } else { x = vPos; y = dPos; }
                        
@@ -3601,13 +3697,19 @@
           ctx.beginPath();
           if (isHorizontal) { ctx.moveTo(pos, 0); ctx.lineTo(pos, h); } else { ctx.moveTo(0, pos); ctx.lineTo(w, pos); }
           ctx.stroke(); ctx.setLineDash([]);
-          ctx.font = '11px system-ui, sans-serif'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
-          const label = a.category + (a.text ? ': ' + a.text.slice(0, 42) : '');
-          const tw = Math.min(w - 12, ctx.measureText(label).width + 10);
+          ctx.font = '12px system-ui, sans-serif'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+          let label = a.category + (a.text ? ': ' + a.text.slice(0, 42) : '');
+          const maxLabelW = Math.max(40, (isHorizontal ? Math.min(w - 12, 320) : w - 12) - 10);
+          if (ctx.measureText(label).width > maxLabelW) {
+            while (label.length > 1 && ctx.measureText(label + '…').width > maxLabelW) label = label.slice(0, -1);
+            label = label.trimEnd() + '…';
+          }
+          const tw = Math.min(w - 8, ctx.measureText(label).width + 10);
           const lx = isHorizontal ? Math.max(2, Math.min(w - tw - 2, pos + 4)) : 4;
-          const ly = isHorizontal ? 4 : Math.max(2, Math.min(h - 22, pos + 4));
-          ctx.fillStyle = 'rgba(15,15,15,0.88)'; ctx.fillRect(lx, ly, tw, 19);
-          ctx.fillStyle = '#ffd9a0'; ctx.fillText(label, lx + 5, ly + 3, tw - 10);
+          const ly = isHorizontal ? 4 : Math.max(2, Math.min(h - 24, pos + 4));
+          ctx.fillStyle = themeColor('--panel'); ctx.fillRect(lx, ly, tw, 21);
+          ctx.strokeStyle = themeColor('--accent'); ctx.lineWidth = 1; ctx.strokeRect(lx, ly, tw, 21);
+          ctx.fillStyle = themeColor('--text'); ctx.fillText(label, lx + 5, ly + 4);
           ctx.restore();
         });
       }
@@ -3643,7 +3745,7 @@
               stats: U.selectionStats(r.indexData, r.curve.data, Math.min(j1, j2), Math.max(j1, j2), st.multiplier || 1, st.offset || 0) };
           });
           if (lastStatsRows.length) {
-            html += '<table class="sel-table"><tr><th class="th-left">Curva</th><th>n</th><th>% nulos</th><th>Min</th><th>Max</th><th>Prom.</th><th>Mediana</th><th>P10</th><th>P90</th><th>Desv.</th><th>Pendiente</th></tr>';
+            html += '<div class="sel-table-wrap"><table class="sel-table"><tr><th class="th-left">Curva</th><th>n</th><th>% nulos</th><th>Min</th><th>Max</th><th>Prom.</th><th>Mediana</th><th>P10</th><th>P90</th><th>Desv.</th><th>Pendiente</th></tr>';
             lastStatsRows.forEach((r) => {
               const st = r.stats;
               const slope = state.indexIsTime && isFinite(st.slope) ? st.slope * 3600000 : st.slope;
@@ -3656,7 +3758,7 @@
                 '<td>' + U.fmtNum(st.p10) + '</td><td>' + U.fmtNum(st.p90) + '</td>' +
                 '<td>' + U.fmtNum(st.std) + '</td><td>' + (isFinite(slope) ? U.fmtNum(slope, 4) : '—') + '</td></tr>';
             });
-            html += '</table><div class="pxv-help-note">Min/Max: pasa el cursor para ver ' +
+            html += '</table></div><div class="pxv-help-note">Min/Max: pasa el cursor para ver ' +
               (state.indexIsTime ? 'la hora' : 'la profundidad') + '. Pendiente por ' + (state.indexIsTime ? 'hora' : 'metro') + '.</div>';
           } else {
             html += '<div class="pxv-j-40">No hay curvas visibles en esta pista para medir.</div>';
@@ -3681,10 +3783,10 @@
       });
       document.addEventListener('mousemove', e => {
           if(!isDraggingTooltip) return;
-          let x = e.clientX - tOffsetX;
-          let y = e.clientY - tOffsetY;
-          selectionTooltipEl.style.left = x + 'px';
-          selectionTooltipEl.style.top = y + 'px';
+          const maxX = Math.max(4, window.innerWidth - selectionTooltipEl.offsetWidth - 4);
+          const maxY = Math.max(4, window.innerHeight - Math.min(selectionTooltipEl.offsetHeight, 80) - 4);
+          selectionTooltipEl.style.left = Math.max(4, Math.min(maxX, e.clientX - tOffsetX)) + 'px';
+          selectionTooltipEl.style.top = Math.max(4, Math.min(maxY, e.clientY - tOffsetY)) + 'px';
       });
       document.addEventListener('mouseup', e => {
           if(isDraggingTooltip) {
@@ -3724,8 +3826,8 @@
              let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
              if(scale === 'log') { if(cMin<=0) cMin=0.1; if(cMax<=cMin) cMax=cMin*10; }
              const range = (cMax - cMin) || 1; let x;
-             if(scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); x = t * (valSize - 4) + 2; } 
-             else { x = ((v - cMin) / range) * (valSize - 4) + 2; }
+             if(scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); x = t * (valSize - 16) + 8; } 
+             else { x = ((v - cMin) / range) * (valSize - 16) + 8; }
              const dist = Math.abs(x - relValPos); if(dist < minDist) { minDist = dist; closestMnem = r.mnem; }
          });
 
@@ -3860,6 +3962,7 @@
 
       function handleWheel(e, domain) {
          activeDomain = domain;
+         if (!isHorizontal && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
          // Rueda sobre la lista de curvas de una cabecera con scroll
          // interno: desplaza la lista; al llegar a su extremo, la rueda
          // vuelve a mandar sobre la grafica (no queda atrapada).
