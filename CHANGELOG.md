@@ -1,5 +1,49 @@
 # Cambios
 
+## 1.6.1 — Cuarta revisión, Paquete C: rendimiento con datos grandes (19 dic 2026)
+
+- **Diezmado sin objetos y recortado al rango visible**: ya no se
+  asigna un objeto por muestra de toda la serie en cada redibujo.
+  Con índice monótono se recorta por búsqueda binaria (metadatos de
+  monotonía/paso cacheados por arreglo) y en zoom bajo los
+  candidatos por píxel viven en arreglos tipados: solo se crean
+  objetos para los puntos emitidos (≤4 por píxel + cortes). Se
+  mantiene el zoom alto continuo de v1.5.1 (0 cortes falsos con
+  muestras de 30 s, borde interpolado, nulos y hueco >20× paso
+  cortan) y los picos min/max al alejar. Nulos alternados ya no
+  devuelven ~130k puntos: quedan acotados por píxel.
+  Benchmark sintético en esta VM (12 curvas 1 Hz, 650 px, por
+  redibujo): 24 h vista 1 h 152→~5 ms; 24 h completa 236→~27 ms;
+  7 días vista 1 h 1.689→~4 ms; 7 días completa 1.647→~161 ms
+  (la vista completa sigue escaneando lo visible para el min/max
+  exacto); nulos alternados 3 días 813→~42 ms y de ~259k a ~2,8k
+  puntos por curva.
+- **rAF coalescido en `updateCanvases`**: N llamadas antes del
+  siguiente frame = un redibujo por dominio con el último estado.
+- **Estadísticas y paquete de turno sin recalcular**: estadísticas
+  de tramo recortadas por búsqueda binaria (sin construir arreglos
+  ni ordenar) y cacheadas por datos+índice+tramo+factor/desfase;
+  abrir/copiar el paquete o remedir el mismo tramo reusa el cálculo.
+- **CSV grande sin congelar**: generación por trozos cediendo el
+  hilo, con progreso en el diálogo y cancelación al cerrarlo; el
+  Blob se arma por partes. Las comparaciones se alinean una vez en
+  O(n+m) en vez de búsqueda binaria por fila.
+- **Autoguardado separado config/datos**: registros
+  `ws:<usuario>:config` y `ws:<usuario>:data` emparejados por huella
+  de datos; editar pistas/estilos/rango reescribe solo la
+  configuración. Cola en serie con número de secuencia (una
+  escritura vieja no pisa a una nueva), datos antes que la config
+  que los referencia y foto síncrona de ambos registros. El
+  autoguardado anterior de registro único se sigue restaurando y se
+  migra al guardar; si config y datos no emparejan, se ofrece solo
+  configuración, nunca una mezcla.
+- **Fusión/interpolación con progreso y cancelación**: alineación
+  O(n+m) por bloques de filas cediendo el hilo, progreso en el modal
+  de carga y curvas en staging: cancelar no deja fusión a medias.
+
+Sin aplicar: Paquete D (turno 7 pozos) y E (operación/respaldo
+completo, cierre 1.7.0).
+
 ## 1.6.0 — Cuarta revisión, Paquetes A y B (19 dic 2026)
 
 Paquete A — Datos que no engañen:

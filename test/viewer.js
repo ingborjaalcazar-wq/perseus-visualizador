@@ -506,7 +506,7 @@ console.log('\n-- Paquete 1: P1 fusionar / borrar pozo --');
 check('P1-2 fusionar NO viene marcado', !viewerHtml.includes('id="lasMergeCheckbox" checked')
   && viewerHtml.includes('Fusionar en el pozo activo'));
 check('P1-2 fusionar solo en pozo activo, sin buscar homónimo',
-  viewerJs.includes('mergeParsedIntoActive(parsed, f.name, targetIdx)')
+  viewerJs.includes('await mergeParsedIntoActive(parsed, f.name, targetIdx, {')
   && !viewerJs.includes('realTargetIdx'));
 check('P1-7 borrar pozo en explorador con confirmación', viewerJs.includes('function deleteWell(idx)')
   && viewerJs.includes('las-delete-well-btn') && viewerJs.includes('Borrar pozo'));
@@ -945,7 +945,7 @@ console.log('\n-- Paquete 3: version consistente en todos los sitios --');
 {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version;
-  check('version final 1.6.0', version === '1.6.0');
+  check('version Paquete C 1.6.1 (cierre 1.7.0 en Paquete E)', version === '1.6.1');
   const sites = {
     'public/viewer.html': viewerHtml,
     'public/index.html': indexHtml,
@@ -1312,6 +1312,96 @@ console.log('\n-- Paquete B (cuarta revisión): visual sin amontonar --');
     && indexCssB.includes('td[data-label]::before { content:attr(data-label);')
     && indexJs.includes('function syncThemeBtn()')
     && viewerJs.includes('Cambiar a tema oscuro'));
+}
+
+
+console.log('\n-- Paquete C (cuarta revisión): rendimiento con datos grandes --');
+{
+  // Diezmado recortado: 7 días 1 Hz, vista de 1 h no recorre ni
+  // devuelve la serie completa; picos conservados al alejar.
+  const N7 = 604800;
+  const idx7 = new Float64Array(N7); const val7 = new Float64Array(N7);
+  for (let i = 0; i < N7; i++) { idx7[i] = i * 1000; val7[i] = 100 + Math.sin(i / 97) * 20; }
+  val7[400000] = 999; val7[500000] = -999;
+  const t0 = Date.now();
+  const zoom1h = U.decimateMinMax(idx7, val7, 360000000, 363600000, 650);
+  const ms1h = Date.now() - t0;
+  console.log('  diezmado 7d 1Hz vista 1h: ' + zoom1h.length + ' puntos en ' + ms1h + ' ms');
+  check('C diezmado recortado al rango visible (7d, vista 1h)',
+    zoom1h.length <= 650 * 4 && zoom1h.every((pt) => pt.break || (pt.x >= 360000000 && pt.x <= 363600000)));
+  const full7 = U.decimateMinMax(idx7, val7, 0, (N7 - 1) * 1000, 650);
+  check('C diezmado zoom bajo conserva picos y acota puntos',
+    full7.length <= 650 * 4 + 650 && full7.some((pt) => pt.y === 999) && full7.some((pt) => pt.y === -999)
+    && !full7.some((pt) => pt.break));
+  // Nulos alternados: antes ~130k puntos y 65k cortes por redibujo.
+  const NA = 259200;
+  const idxA = new Float64Array(NA); const valA = new Float64Array(NA);
+  for (let i = 0; i < NA; i++) { idxA[i] = i * 1000; valA[i] = i % 2 ? NaN : 50 + Math.sin(i / 50) * 10; }
+  const alt = U.decimateMinMax(idxA, valA, 0, (NA - 1) * 1000, 650);
+  check('C nulos alternados acotados por píxel (no 130k puntos)',
+    alt.length <= 650 * 5 && alt.filter((pt) => pt.break).length <= 650,
+    alt.length + ' puntos, ' + alt.filter((pt) => pt.break).length + ' cortes');
+  // Hueco grande en modo píxel sigue cortando; descendente y
+  // desordenado no rompen; segmento que atraviesa la vista se dibuja.
+  const idxG = new Float64Array(10000); const valG = new Float64Array(10000).fill(7);
+  for (let i = 0; i < 10000; i++) idxG[i] = i * 1000 + (i > 5000 ? 86400000 : 0);
+  const gapOut = U.decimateMinMax(idxG, valG, 0, idxG[9999], 650);
+  check('C hueco >20x paso corta también en modo píxel',
+    gapOut.filter((pt) => pt.break).length >= 1);
+  const desc = U.decimateMinMax(Float64Array.from([60, 40, 20, 0]), Float64Array.from([6, 4, 2, 0]), 10, 50, 650);
+  check('C diezmado descendente con bordes interpolados',
+    desc.length === 4 && desc[0].x === 50 && desc[3].x === 10 && !desc.some((pt) => pt.break));
+  const through = U.decimateMinMax(Float64Array.from([0, 30000]), Float64Array.from([0, 30]), 10000, 20000, 650);
+  check('C segmento que atraviesa la vista sin muestra interior se dibuja',
+    through.length === 2 && through[0].y === 10 && through[1].y === 20);
+  const messy = U.decimateMinMax(Float64Array.from([0, 5, 3, 9, 7]), Float64Array.from([0, 5, 3, 9, 7]), 0, 9, 650);
+  check('C índice desordenado no rompe el diezmado', messy.length >= 4);
+  // Estadísticas recortadas = estadísticas del tramo exacto.
+  const stBig = U.selectionStatsInRange(idx7, val7, 360000000, 363600000, 2, 1);
+  const stSlice = U.selectionStats(idx7, val7, 360000, 363600, 2, 1);
+  check('C estadísticas de tramo recortadas y exactas',
+    stBig.n === stSlice.n && stBig.total === 3601
+    && Math.abs(stBig.mean - stSlice.mean) < 1e-9 && stBig.min === stSlice.min && stBig.max === stSlice.max);
+  const stDesc = U.selectionStatsInRange(Float64Array.from([30, 20, 10, 0]),
+    Float64Array.from([3, 2, 1, 0]), 10, 20, 1, 0);
+  check('C estadísticas descendentes primero/último por índice',
+    stDesc.first === 1 && stDesc.last === 2 && stDesc.total === 2);
+  // CSV por trozos: mismo contenido, varios trozos, comparación alineada.
+  const idxC = new Float64Array(20000); const valC = new Float64Array(20000);
+  for (let i = 0; i < 20000; i++) { idxC[i] = i * 1000; valC[i] = i % 100; }
+  const csvInput = { wellName: 'P', indexIsTime: true, indexData: idxC, rangeTop: 5000000, rangeBottom: 15000000,
+    curves: [{ mnem: 'ROP', unit: 'm/h', data: valC },
+      { mnem: 'CMP', data: Float64Array.from([0, 100]), indexData: Float64Array.from([0, 20000000]) }] };
+  const parts = [...U.buildReportCsvParts(csvInput, 1000)];
+  check('C CSV por trozos idéntico al completo y recortado al rango',
+    parts.length > 5 && parts.join('') === U.buildReportCsv(csvInput)
+    && parts.join('').trim().split('\n').length === 10001 + 7);
+  check('C alineación descendente y guarda de hueco',
+    U.alignSeries(Float64Array.from([3000, 1000]), Float64Array.from([0, 3000]), Float64Array.from([0, 30]))[1] === 10
+    && Number.isNaN(U.interpolateAt(500000,
+      Float64Array.from([...Array(100).keys()].map((i) => i * 1000).concat([1000000])),
+      Float64Array.from([...Array(100).keys()].concat([100])))));
+  // Visor: rAF coalescido, caché stats/paquete, CSV y fusión troceados.
+  check('C rAF coalescido en updateCanvases',
+    viewerJs.includes('pendingCanvasDraw') && viewerJs.includes('canvasDrawScheduled')
+    && viewerJs.includes('function drawDomainCanvases(domain, syncScroll'));
+  check('C estadísticas/paquete con caché por datos+tramo',
+    viewerJs.includes('const statsCache = new WeakMap()')
+    && viewerJs.includes('Object.assign({}, cached)'));
+  check('C CSV troceado con progreso y cancelación al cerrar',
+    viewerJs.includes('U.buildReportCsvParts({') && viewerJs.includes('csvExportToken')
+    && viewerJs.includes('Generando CSV') && viewerJs.includes('new Blob(parts'));
+  check('C fusión troceada con progreso, cancelación y staging',
+    viewerJs.includes('async function mergeParsedIntoActive(parsed, fileName, targetIdx, hooks)')
+    && viewerJs.includes('const staged = []') && viewerJs.includes('U.alignSeries(slice, sourceDepth, c.data)')
+    && viewerJs.includes('sin dejar curvas a medias'));
+  check('C autoguardado separado config/datos con cola y secuencia',
+    viewerJs.includes("base + ':config'") && viewerJs.includes("base + ':data'")
+    && viewerJs.includes('workspaceSaveSeq') && viewerJs.includes('workspaceCommittedSeq')
+    && viewerJs.includes('workspaceDataToken()') && viewerJs.includes('dataChanged')
+    && viewerJs.includes('mergeWorkspaceRecords(config, data)')
+    && viewerJs.includes('registro único anterior a Paquete C')
+    && viewerJs.includes('wsDeleteAll(key)'));
 }
 
 console.log('\n-- PostgreSQL (migración/auditoría) --');

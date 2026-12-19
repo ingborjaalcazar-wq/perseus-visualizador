@@ -103,26 +103,103 @@
     if (lo === hi) return sorted[lo];
     return sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo);
   }
-  // indexData/values: arreglos alineados; i1<=i2; conversión factor/desfase.
-  function selectionStats(indexData, values, i1, i2, multiplier, offset) {
+  /* ---------- Metadatos del índice (Paquete C) ----------
+     Monotonía y paso mediano se calculan UNA vez por arreglo de índice
+     (WeakMap por identidad; los datos cargados son inmutables y un
+     arreglo nuevo recalcula). Con eso el diezmado y las estadísticas
+     recortan al rango visible con búsqueda binaria en vez de recorrer
+     toda la serie en cada redibujo, y sin asignar un objeto por
+     muestra. Si la longitud cambia, se recalcula. */
+  const indexMetaCache = new WeakMap();
+  function indexMeta(indexData) {
+    if (!indexData || typeof indexData !== 'object') return null;
+    const n = indexData.length || 0;
+    let meta = indexMetaCache.get(indexData);
+    if (meta && meta.n === n) return meta;
+    let dir = 0; // 1 ascendente, -1 descendente, 0 desordenado/con nulos
+    {
+      let seenDir = 0; let bad = false; let prev = NaN;
+      for (let i = 0; i < n; i++) {
+        const x = indexData[i];
+        if (!isFinite(x)) { bad = true; prev = NaN; continue; }
+        if (isFinite(prev)) {
+          const d = x > prev ? 1 : (x < prev ? -1 : 0);
+          if (d !== 0) {
+            if (seenDir === 0) seenDir = d;
+            else if (seenDir !== d) bad = true;
+          }
+        }
+        prev = x;
+      }
+      dir = bad ? 0 : seenDir;
+    }
+    // Paso mediano muestreado (mismo criterio que v1.5.1) para
+    // detectar huecos reales >20× paso sin cortar por zoom.
+    let gapLimit = Infinity;
+    const diffs = [];
+    const stride = Math.max(1, Math.floor(n / 2000));
+    for (let i = stride; i < n; i += stride) {
+      const d = Math.abs(indexData[i] - indexData[i - stride]);
+      if (isFinite(d) && d > 0) diffs.push(d / stride);
+    }
+    if (diffs.length) {
+      diffs.sort((a, b) => a - b);
+      const median = diffs[Math.floor(diffs.length / 2)];
+      if (median > 0) gapLimit = median * 20;
+    }
+    meta = { n, dir, gapLimit };
+    indexMetaCache.set(indexData, meta);
+    return meta;
+  }
+  // Ventana de índices [i0, i1] (en orden de archivo) cuyo valor de
+  // índice cae en [a, b], con búsqueda binaria si el índice es
+  // monótono. Devuelve null si no es monótono (recorrer todo).
+  // offset desplaza el índice (alineación de comparación).
+  function indexWindow(indexData, a, b, offset) {
+    const meta = indexMeta(indexData);
+    if (!meta || meta.dir === 0 || !meta.n) return null;
+    const off = offset || 0;
+    const n = meta.n;
+    // lowerBound sobre la coordenada creciente t = dir*x.
+    const bound = (target, upper) => {
+      let lo = 0, hi = n;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const t = meta.dir * (indexData[mid] + off);
+        if (upper ? t <= target : t < target) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    let i0, i1;
+    if (meta.dir > 0) { i0 = bound(a, false); i1 = bound(b, true) - 1; }
+    else { i0 = bound(-b, false); i1 = bound(-a, true) - 1; }
+    return { i0, i1, dir: meta.dir };
+  }
+
+  // Núcleo de estadísticas sobre iFrom..iTo paso step (orden de
+  // índice creciente para primero/último coherentes). Sin arreglos
+  // de objetos: valores válidos en un Float64Array reutilizable como
+  // buffer de percentiles.
+  function statsCore(indexData, values, iFrom, iTo, step, total, multiplier, offset) {
     const mult = isFinite(Number(multiplier)) ? Number(multiplier) : 1;
     const off = isFinite(Number(offset)) ? Number(offset) : 0;
-    const total = Math.max(0, i2 - i1 + 1);
-    const vals = [];
+    const count = total == null ? Math.abs(iTo - iFrom) + 1 : total;
+    const buf = new Float64Array(Math.max(0, Math.abs(iTo - iFrom) + 1));
+    let n = 0;
     let min = Infinity, max = -Infinity, minAt = NaN, maxAt = NaN, sum = 0;
     let first = NaN, last = NaN, firstAt = NaN, lastAt = NaN;
-    // Regresión lineal valor vs índice para la pendiente.
     let sx = 0, sy = 0, sxx = 0, sxy = 0, nReg = 0;
-    // x0 = primer índice finito del tramo: si la primera fila trae
-    // índice nulo, la pendiente no debe morir en «—».
     let x0 = NaN;
-    for (let k = i1; k <= i2; k++) { if (isFinite(indexData[k])) { x0 = indexData[k]; break; } }
-    for (let k = i1; k <= i2; k++) {
+    for (let k = iFrom; step > 0 ? k <= iTo : k >= iTo; k += step) {
+      if (isFinite(indexData[k])) { x0 = indexData[k]; break; }
+    }
+    for (let k = iFrom; step > 0 ? k <= iTo : k >= iTo; k += step) {
       const raw = values[k];
-      if (raw == null || isNaN(raw) || !isFinite(raw)) continue;
+      if (raw == null || !isFinite(raw)) continue;
       const v = raw * mult + off;
       if (!isFinite(v)) continue;
-      vals.push(v);
+      buf[n++] = v;
       sum += v;
       if (v < min) { min = v; minAt = indexData[k]; }
       if (v > max) { max = v; maxAt = indexData[k]; }
@@ -131,15 +208,14 @@
       const x = indexData[k] - x0;
       if (isFinite(x)) { sx += x; sy += v; sxx += x * x; sxy += x * v; nReg++; }
     }
-    const n = vals.length;
     if (!n) {
-      return { n: 0, total, nullPct: total ? 100 : 0, min: NaN, max: NaN, minAt: NaN, maxAt: NaN,
+      return { n: 0, total: count, nullPct: count ? 100 : 0, min: NaN, max: NaN, minAt: NaN, maxAt: NaN,
         mean: NaN, median: NaN, p10: NaN, p90: NaN, std: NaN, first: NaN, last: NaN, slope: NaN };
     }
-    const sorted = vals.slice().sort((a, b) => a - b);
+    const sorted = buf.subarray(0, n).slice().sort();
     const mean = sum / n;
     let varSum = 0;
-    vals.forEach((v) => { varSum += (v - mean) * (v - mean); });
+    for (let i = 0; i < n; i++) varSum += (buf[i] - mean) * (buf[i] - mean);
     const std = n > 1 ? Math.sqrt(varSum / (n - 1)) : 0;
     let slope = NaN;
     if (nReg > 1) {
@@ -147,19 +223,42 @@
       if (den !== 0) slope = (nReg * sxy - sx * sy) / den;
     }
     return {
-      n, total, nullPct: total ? ((total - n) / total) * 100 : 0,
+      n, total: count, nullPct: count ? ((count - n) / count) * 100 : 0,
       min, max, minAt, maxAt, mean, median: percentile(sorted, 50),
       p10: percentile(sorted, 10), p90: percentile(sorted, 90), std,
       first, last, firstAt, lastAt, slope,
     };
   }
+  // indexData/values: arreglos alineados; i1<=i2; conversión factor/desfase.
+  function selectionStats(indexData, values, i1, i2, multiplier, offset) {
+    const total = Math.max(0, i2 - i1 + 1);
+    if (!total) {
+      return { n: 0, total: 0, nullPct: 0, min: NaN, max: NaN, minAt: NaN, maxAt: NaN,
+        mean: NaN, median: NaN, p10: NaN, p90: NaN, std: NaN, first: NaN, last: NaN, slope: NaN };
+    }
+    return statsCore(indexData, values, i1, i2, 1, total, multiplier, offset);
+  }
   // Estadísticas SOLO de muestras dentro de [lo, hi] del índice (sin
   // expandir a la muestra vecina fuera del tramo medido). total =
   // filas cuyo índice cae en el tramo; n = valores válidos.
+  // Paquete C: con índice monótono se recorta por búsqueda binaria y
+  // no se construyen arreglos idx/vals ni se ordena nada.
   function selectionStatsInRange(indexData, values, lo, hi, multiplier, offset) {
     const a = Math.min(lo, hi), b = Math.max(lo, hi);
-    const idx = []; const vals = [];
     const n = Math.min((indexData || []).length, (values || []).length);
+    const win = n ? indexWindow(indexData, a, b, 0) : null;
+    if (win) {
+      const i0 = Math.max(0, win.i0), i1 = Math.min(n - 1, win.i1);
+      if (i1 < i0) {
+        return { n: 0, total: 0, nullPct: 0, min: NaN, max: NaN, minAt: NaN, maxAt: NaN,
+          mean: NaN, median: NaN, p10: NaN, p90: NaN, std: NaN, first: NaN, last: NaN, slope: NaN };
+      }
+      // Recorrer en orden creciente de índice (descendente: al revés).
+      return win.dir > 0
+        ? statsCore(indexData, values, i0, i1, 1, i1 - i0 + 1, multiplier, offset)
+        : statsCore(indexData, values, i1, i0, -1, i1 - i0 + 1, multiplier, offset);
+    }
+    const idx = []; const vals = [];
     for (let i = 0; i < n; i++) {
       const x = indexData[i];
       if (!isFinite(x) || x < a || x > b) continue;
@@ -169,8 +268,6 @@
       return { n: 0, total: 0, nullPct: 0, min: NaN, max: NaN, minAt: NaN, maxAt: NaN,
         mean: NaN, median: NaN, p10: NaN, p90: NaN, std: NaN, first: NaN, last: NaN, slope: NaN };
     }
-    // Ordenar por índice para primero/último y pendiente coherentes
-    // aunque el archivo venga descendente.
     const order = idx.map((_, i) => i).sort((x, y) => idx[x] - idx[y]);
     return selectionStats(order.map((i) => idx[i]), order.map((i) => vals[i]),
       0, idx.length - 1, multiplier, offset);
@@ -299,7 +396,12 @@
   /* ---------- CSV de reporte (valores convertidos) ---------- */
   // input: { wellName, fileName, indexIsTime, indexData, curves:[{mnem,unit,desc,data,multiplier,offset}],
   //          rangeTop, rangeBottom, exportedAt, username }
-  function buildReportCsv(input) {
+  // Generador por trozos (Paquete C): el visor lo consume cediendo el
+  // hilo entre trozos con progreso y cancelación, en vez de construir
+  // un string de 17-50 MB de una vez congelando la pantalla. Las
+  // comparaciones se alinean una sola vez en O(n+m) (alignSeries),
+  // no con búsqueda binaria por fila.
+  function* buildReportCsvParts(input, rowsPerChunk) {
     const curves = (input.curves || []).filter((c) => c && c.data);
     const lines = [];
     lines.push('# Perseus — CSV de reporte');
@@ -326,22 +428,41 @@
       : ['Profundidad (m)'];
     curves.forEach((c) => head.push((c.label || c.mnem) + (c.unit ? ' (' + c.unit + ')' : '')));
     lines.push(head.map(csvCell).join(','));
+    yield lines.join('\n') + '\n';
     const idx = input.indexData || [];
-    for (let i = 0; i < idx.length; i++) {
+    const loR = Math.min(input.rangeTop, input.rangeBottom);
+    const hiR = Math.max(input.rangeTop, input.rangeBottom);
+    // Recorte por búsqueda binaria si el índice es monótono.
+    let i0 = 0, i1 = idx.length - 1;
+    const win = indexWindow(idx, loR, hiR, 0);
+    if (win) { i0 = Math.max(0, win.i0); i1 = Math.min(idx.length - 1, win.i1); }
+    const prepared = curves.map((c) => ({
+      data: c.indexData && c.indexData !== idx ? alignSeries(idx, c.indexData, c.data) : c.data,
+      mult: isFinite(Number(c.multiplier)) ? Number(c.multiplier) : 1,
+      off: isFinite(Number(c.offset)) ? Number(c.offset) : 0,
+    }));
+    const chunkRows = Math.max(100, Math.floor(Number(rowsPerChunk) || 5000));
+    let chunk = [];
+    for (let i = i0; i <= i1; i++) {
       const d = idx[i];
-      const loR = Math.min(input.rangeTop, input.rangeBottom); const hiR = Math.max(input.rangeTop, input.rangeBottom);
-      if (d == null || isNaN(d) || d < loR || d > hiR) continue;
+      if (d == null || !isFinite(d) || d < loR || d > hiR) continue;
       const row = input.indexIsTime ? [formatDateTime(d), Math.round(d)] : [fmtNum(d, 3)];
-      curves.forEach((c) => {
-        const raw = c.indexData && c.indexData !== idx ? interpolateAt(d, c.indexData, c.data) : c.data[i];
-        if (raw == null || isNaN(raw) || !isFinite(raw)) { row.push(''); return; }
-        const mult = isFinite(Number(c.multiplier)) ? Number(c.multiplier) : 1;
-        const off = isFinite(Number(c.offset)) ? Number(c.offset) : 0;
-        row.push(fmtNum(raw * mult + off, 4));
-      });
-      lines.push(row.map(csvCell).join(','));
+      for (let k = 0; k < prepared.length; k++) {
+        const raw = prepared[k].data[i];
+        row.push(raw == null || !isFinite(raw) ? '' : fmtNum(raw * prepared[k].mult + prepared[k].off, 4));
+      }
+      chunk.push(row.map(csvCell).join(','));
+      if (chunk.length >= chunkRows) {
+        yield chunk.join('\n') + '\n';
+        chunk = [];
+      }
     }
-    return lines.join('\n') + '\n';
+    if (chunk.length) yield chunk.join('\n') + '\n';
+  }
+  function buildReportCsv(input) {
+    let out = '';
+    for (const part of buildReportCsvParts(input)) out += part;
+    return out;
   }
 
   /* ---------- Parte de calidad al cargar ---------- */
@@ -622,88 +743,155 @@
     const span = rangeBottom - rangeTop;
     if (!n || !indexData || !(span > 0)) return [];
     const off = isFinite(Number(indexOffset)) ? Number(indexOffset) : 0;
-    // Paso mediano de muestreo (muestreado, barato) para detectar
-    // huecos reales grandes sin cortar por zoom.
-    let gapLimit = Infinity;
-    {
-      const diffs = [];
-      const stride = Math.max(1, Math.floor(n / 2000));
-      for (let i = stride; i < n; i += stride) {
-        const d = Math.abs(indexData[i] - indexData[i - stride]);
-        if (isFinite(d) && d > 0) diffs.push(d / stride);
-      }
-      if (diffs.length) {
-        diffs.sort((a, b) => a - b);
-        const median = diffs[Math.floor(diffs.length / 2)];
-        if (median > 0) gapLimit = median * 20;
-      }
+    const meta = indexMeta(indexData);
+    const gapLimit = meta ? meta.gapLimit : Infinity;
+    // Recorte al rango visible: con índice monótono, búsqueda binaria
+    // y solo se recorre la ventana (+1 muestra por lado para
+    // interpolar el borde y detectar el corte). Sin objetos por
+    // muestra: en modo píxel los candidatos viven en arreglos
+    // tipados por píxel y solo se crean objetos para los puntos
+    // emitidos (≤4 por píxel + cortes por píxel).
+    let i0 = 0, i1 = Math.min(n, indexData.length) - 1;
+    const win = indexWindow(indexData, rangeTop, rangeBottom, off);
+    if (win) {
+      i0 = Math.max(0, win.i0 - 1);
+      i1 = Math.min(Math.min(n, indexData.length) - 1, win.i1 + 1);
+      if (i1 < i0) return [];
     }
-    // Segmentos de muestras válidas consecutivas (sin nulos ni
-    // huecos grandes entre ellas), en orden de archivo.
-    const segments = [];
-    let seg = null;
-    let prevX = null;
-    for (let i = 0; i < n; i++) {
+    const windowLen = i1 - i0 + 1;
+    const bucketMode = windowLen > pixels * 2;
+    const out = [];
+    if (!bucketMode) {
+      // Zoom alto: todas las muestras visibles unidas, borde
+      // interpolado, corte solo por nulos o hueco >20× paso.
+      let started = false; // ya se emitió algo del segmento actual
+      let emittedAny = false;
+      let prevX = NaN, prevY = NaN, prevIdx = -1, prevValid = false;
+      const emit = (x, y, idx, edge) => {
+        if (!started && emittedAny) out.push({ break: true });
+        const pt = { x, y, idx };
+        if (edge) pt.edge = true;
+        out.push(pt);
+        started = true; emittedAny = true;
+      };
+      for (let i = i0; i <= i1; i++) {
+        const x = indexData[i] + off;
+        const y = values[i];
+        const valid = isFinite(x) && y != null && isFinite(y);
+        if (!valid) { started = false; prevValid = false; continue; }
+        const sameSegment = prevValid && Math.abs(x - prevX) <= gapLimit;
+        if (!sameSegment) started = false;
+        // Borde de entrada/salida entre la muestra anterior y esta,
+        // en el orden en que el segmento cruza cada borde (también
+        // si atraviesa toda la vista sin muestra interior).
+        if (sameSegment && prevX !== x) {
+          const lo = Math.min(prevX, x), hi = Math.max(prevX, x);
+          const prevInside = prevX >= rangeTop && prevX <= rangeBottom;
+          const curInside = x >= rangeTop && x <= rangeBottom;
+          const bounds = x > prevX ? [rangeTop, rangeBottom] : [rangeBottom, rangeTop];
+          bounds.forEach((bx) => {
+            if (!(lo < bx && hi > bx)) return;
+            emit(bx, prevY + ((y - prevY) * (bx - prevX)) / (x - prevX), prevIdx, true);
+            if (prevInside && !curInside) started = false;
+          });
+        }
+        if (x >= rangeTop && x <= rangeBottom) emit(x, y, i, false);
+        else if (prevValid && prevX >= rangeTop && prevX <= rangeBottom && !sameSegment) started = false;
+        prevX = x; prevY = y; prevIdx = i; prevValid = true;
+      }
+      // Un break final sin puntos detrás no aporta nada.
+      while (out.length && out[out.length - 1].break) out.pop();
+      return out;
+    }
+    // Zoom bajo: min/max por píxel conservando picos. Un corte real
+    // (nulo/hueco) dentro de un píxel marca break tras ese píxel: la
+    // línea no se une a través del hueco a resolución de píxel, y los
+    // nulos alternados ya no devuelven ~130k puntos.
+    const B = pixels;
+    const firstX = new Float64Array(B), firstY = new Float64Array(B), firstSeq = new Float64Array(B);
+    const lastX = new Float64Array(B), lastY = new Float64Array(B), lastSeq = new Float64Array(B);
+    const minX = new Float64Array(B), minY = new Float64Array(B), minSeq = new Float64Array(B);
+    const maxX = new Float64Array(B), maxY = new Float64Array(B), maxSeq = new Float64Array(B);
+    const has = new Uint8Array(B);
+    const breakAfter = new Uint8Array(B);
+    let seq = 0;
+    let prevX = NaN, prevY = NaN, prevValid = false;
+    let lastBucket = -1;
+    const offer = (x, y) => {
+      let b = Math.floor(((x - rangeTop) / span) * B);
+      if (b >= B) b = B - 1;
+      if (b < 0) b = 0;
+      seq++;
+      if (!has[b]) {
+        has[b] = 1;
+        firstX[b] = lastX[b] = minX[b] = maxX[b] = x;
+        firstY[b] = lastY[b] = minY[b] = maxY[b] = y;
+        firstSeq[b] = lastSeq[b] = minSeq[b] = maxSeq[b] = seq;
+      } else {
+        lastX[b] = x; lastY[b] = y; lastSeq[b] = seq;
+        if (y < minY[b]) { minY[b] = y; minX[b] = x; minSeq[b] = seq; }
+        if (y > maxY[b]) { maxY[b] = y; maxX[b] = x; maxSeq[b] = seq; }
+      }
+      lastBucket = b;
+    };
+    for (let i = i0; i <= i1; i++) {
       const x = indexData[i] + off;
       const y = values[i];
-      if (!isFinite(x) || y == null || !isFinite(y)) { seg = null; prevX = null; continue; }
-      if (seg && prevX != null && Math.abs(x - prevX) > gapLimit) seg = null;
-      if (!seg) { seg = []; segments.push(seg); }
-      seg.push({ x, y, idx: i });
-      prevX = x;
-    }
-    const out = [];
-    const interp = (a, b, x) => ({ x, y: a.y + ((b.y - a.y) * (x - a.x)) / (b.x - a.x), idx: a.idx, edge: true });
-    segments.forEach((points) => {
-      // Recorta el segmento al rango visible interpolando el borde:
-      // la línea entra y sale por el borde, no nace en la primera
-      // muestra interior.
-      const clipped = [];
-      for (let i = 0; i < points.length; i++) {
-        const p = points[i];
-        const q = points[i + 1];
-        if (p.x >= rangeTop && p.x <= rangeBottom) clipped.push(p);
-        if (q && q.x !== p.x) {
-          const lo = Math.min(p.x, q.x);
-          const hi = Math.max(p.x, q.x);
-          if (lo < rangeTop && hi > rangeTop) clipped.push(interp(p, q, rangeTop));
-          if (lo < rangeBottom && hi > rangeBottom) clipped.push(interp(p, q, rangeBottom));
+      const valid = isFinite(x) && y != null && isFinite(y);
+      if (!valid) {
+        if (prevValid && lastBucket >= 0) breakAfter[lastBucket] = 1;
+        prevValid = false;
+        continue;
+      }
+      const sameSegment = prevValid && Math.abs(x - prevX) <= gapLimit;
+      if (prevValid && !sameSegment && lastBucket >= 0) breakAfter[lastBucket] = 1;
+      if (sameSegment && prevX !== x) {
+        const lo = Math.min(prevX, x), hi = Math.max(prevX, x);
+        if (lo < rangeTop && hi > rangeTop) {
+          offer(rangeTop, prevY + ((y - prevY) * (rangeTop - prevX)) / (x - prevX));
+        }
+        if (lo < rangeBottom && hi > rangeBottom) {
+          offer(rangeBottom, prevY + ((y - prevY) * (rangeBottom - prevX)) / (x - prevX));
         }
       }
-      if (!clipped.length) return;
-      clipped.sort((a, b) => a.idx - b.idx || a.x - b.x);
-      if (out.length) out.push({ break: true });
-      if (clipped.length <= pixels * 2) {
-        // Zoom alto: pocas muestras por píxel, se dibujan todas y se
-        // unen entre sí. Nada de cortes por píxel vacío.
-        clipped.forEach((p) => out.push(p));
-        return;
+      if (x >= rangeTop && x <= rangeBottom) {
+        // offer() en línea: es el camino caliente con 1 Hz.
+        let b = Math.floor(((x - rangeTop) / span) * B);
+        if (b >= B) b = B - 1;
+        seq++;
+        if (!has[b]) {
+          has[b] = 1;
+          firstX[b] = lastX[b] = minX[b] = maxX[b] = x;
+          firstY[b] = lastY[b] = minY[b] = maxY[b] = y;
+          firstSeq[b] = lastSeq[b] = minSeq[b] = maxSeq[b] = seq;
+        } else {
+          lastX[b] = x; lastY[b] = y; lastSeq[b] = seq;
+          if (y < minY[b]) { minY[b] = y; minX[b] = x; minSeq[b] = seq; }
+          if (y > maxY[b]) { maxY[b] = y; maxX[b] = x; maxSeq[b] = seq; }
+        }
+        lastBucket = b;
       }
-      // Zoom bajo: diezmado min/max por píxel dentro del segmento.
-      // Los píxeles vacíos dentro del segmento no cortan la línea.
-      const buckets = new Array(pixels);
-      clipped.forEach((p) => {
-        let b = Math.floor(((p.x - rangeTop) / span) * pixels);
-        if (b >= pixels) b = pixels - 1;
-        if (b < 0) b = 0;
-        let bucket = buckets[b];
-        if (!bucket) bucket = buckets[b] = { first: p, last: p, min: p, max: p };
-        bucket.last = p;
-        if (p.y < bucket.min.y) bucket.min = p;
-        if (p.y > bucket.max.y) bucket.max = p;
-      });
-      for (let b = 0; b < pixels; b++) {
-        const bucket = buckets[b];
-        if (!bucket) continue;
-        const pts = [bucket.first, bucket.min, bucket.max, bucket.last]
-          .sort((a, c) => a.idx - c.idx);
-        let prevIdx = -1;
-        pts.forEach((p) => {
-          const key = p.idx + ':' + p.x;
-          if (key !== prevIdx) { out.push(p); prevIdx = key; }
-        });
+      prevX = x; prevY = y; prevValid = true;
+    }
+    for (let b = 0; b < B; b++) {
+      if (!has[b]) continue;
+      // primero/mínimo/máximo/último en orden de aparición, sin
+      // duplicar el mismo candidato (seq único por oferta).
+      const cand = [
+        [firstSeq[b], firstX[b], firstY[b]],
+        [minSeq[b], minX[b], minY[b]],
+        [maxSeq[b], maxX[b], maxY[b]],
+        [lastSeq[b], lastX[b], lastY[b]],
+      ].sort((p, q) => p[0] - q[0]);
+      let prevSeq = -1;
+      for (let k = 0; k < 4; k++) {
+        if (cand[k][0] === prevSeq) continue;
+        prevSeq = cand[k][0];
+        out.push({ x: cand[k][1], y: cand[k][2], idx: -1 });
       }
-    });
+      if (breakAfter[b]) out.push({ break: true });
+    }
+    while (out.length && out[out.length - 1].break) out.pop();
     return out;
   }
 
@@ -863,17 +1051,37 @@
     if (!byY) { byY = new WeakMap(); cleanSeriesCache.set(srcX, byY); }
     let clean = byY.get(srcY);
     if (clean) return clean;
-    const pairs = [];
     const n = Math.min(srcX.length, srcY.length);
-    for (let i = 0; i < n; i++) if (isFinite(srcX[i])) pairs.push([srcX[i], srcY[i]]);
-    pairs.sort((a, b) => a[0] - b[0]);
-    const xs = new Float64Array(pairs.length);
-    const ys = new Float64Array(pairs.length);
-    pairs.forEach((pr, i) => { xs[i] = pr[0]; ys[i] = pr[1]; });
+    const meta = indexMeta(srcX);
+    let xs, ys;
+    if (meta && meta.dir > 0 && n === srcX.length) {
+      // Ascendente sin nulos: se usan los arreglos tal cual, sin
+      // asignar un par-objeto por muestra (Paquete C).
+      xs = srcX; ys = srcY;
+    } else if (meta && meta.dir < 0 && n === srcX.length) {
+      xs = new Float64Array(n); ys = new Float64Array(n);
+      for (let i = 0; i < n; i++) { xs[i] = srcX[n - 1 - i]; ys[i] = srcY[n - 1 - i]; }
+    } else {
+      const pairs = [];
+      for (let i = 0; i < n; i++) if (isFinite(srcX[i])) pairs.push([srcX[i], srcY[i]]);
+      pairs.sort((a, b) => a[0] - b[0]);
+      xs = new Float64Array(pairs.length);
+      ys = new Float64Array(pairs.length);
+      pairs.forEach((pr, i) => { xs[i] = pr[0]; ys[i] = pr[1]; });
+    }
+    // Paso mediano muestreado, no ordenando todos los pasos.
+    let medianStep = NaN;
     const steps = [];
-    for (let i = 1; i < xs.length; i++) { const st = xs[i] - xs[i - 1]; if (st > 0) steps.push(st); }
-    steps.sort((a, b) => a - b);
-    clean = { xs, ys, medianStep: steps.length ? percentile(steps, 50) : NaN };
+    const stride = Math.max(1, Math.floor(xs.length / 2000));
+    for (let i = stride; i < xs.length; i += stride) {
+      const st = (xs[i] - xs[i - stride]) / stride;
+      if (st > 0) steps.push(st);
+    }
+    if (steps.length) {
+      steps.sort((a, b) => a - b);
+      medianStep = steps[Math.floor(steps.length / 2)];
+    }
+    clean = { xs, ys, medianStep };
     byY.set(srcY, clean);
     return clean;
   }
@@ -914,14 +1122,19 @@
     const m = xs.length;
     if (!m) { out.fill(NaN); return out; }
     const maxGap = isFinite(medianStep) && medianStep > 0 ? medianStep * MAX_GAP_STEPS : Infinity;
-    // Recorrer el destino en orden creciente de x (puede venir
-    // descendente o con nulos) con un solo puntero sobre la fuente.
-    const order = [];
-    for (let i = 0; i < n; i++) if (isFinite(targetIndex[i])) order.push(i);
-    order.sort((a, b) => targetIndex[a] - targetIndex[b]);
-    for (let i = 0; i < n; i++) if (!isFinite(targetIndex[i])) out[i] = NaN;
+    // Recorrer el destino en orden creciente de x con un solo
+    // puntero sobre la fuente. Destino monótono: sin arreglo de
+    // orden ni sort (Paquete C); desordenado/con nulos: ordenado.
+    const tMeta = indexMeta(targetIndex);
+    let order = null;
+    if (!tMeta || tMeta.dir === 0) {
+      order = [];
+      for (let i = 0; i < n; i++) if (isFinite(targetIndex[i])) order.push(i);
+      order.sort((a, b) => targetIndex[a] - targetIndex[b]);
+      for (let i = 0; i < n; i++) if (!isFinite(targetIndex[i])) out[i] = NaN;
+    }
     let j = 0;
-    order.forEach((i) => {
+    const visit = (i) => {
       const x = targetIndex[i];
       if (x < xs[0] || x > xs[m - 1]) { out[i] = NaN; return; }
       while (j < m - 1 && xs[j + 1] <= x) j++;
@@ -929,7 +1142,10 @@
       const x0 = xs[j], x1 = xs[j + 1], y0 = ys[j], y1 = ys[j + 1];
       if (x1 === undefined || !isFinite(y0) || !isFinite(y1) || x1 === x0 || (x1 - x0) > maxGap) { out[i] = NaN; return; }
       out[i] = y0 + ((x - x0) * (y1 - y0)) / (x1 - x0);
-    });
+    };
+    if (order) order.forEach(visit);
+    else if (tMeta.dir > 0) { for (let i = 0; i < n; i++) visit(i); }
+    else { for (let i = n - 1; i >= 0; i--) visit(i); }
     return out;
   }
   // seriesByVar: { MNEM: {index, data} }. Cada variable se alinea una
@@ -1431,7 +1647,7 @@
     normalizeText, formatDateTime, safeFilename, SYNONYMS, expandQuery, curveMatches,
     sanitizeMnemList, pushRecent, percentile, selectionStats, statsTableTSV, fmtNum,
     sanitizeThresholds, thresholdState, percentileScale, convertedScale, selectionStatsInRange, formulaRef, ANNOTATION_CATEGORIES,
-    sanitizeAnnotations, annotationsCsv, buildReportCsv, qualityReport,
+    sanitizeAnnotations, annotationsCsv, buildReportCsv, buildReportCsvParts, qualityReport,
     reportHeader, legendEntries, csvCell,
     sanitizeTrackEntry, entryMnem, isCompareEntry, entryKey, entryLabel,
     UNIT_PRESETS, unitPresetById, smoothSeries, sanitizeSmoothing,

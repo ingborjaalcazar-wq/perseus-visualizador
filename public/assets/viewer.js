@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.6.0';
+      const PERSEUS_VERSION = '1.6.1';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -199,11 +199,31 @@
       // Estadísticas de una serie en un tramo de pantalla, con
       // alineación: la comparación se mide en su índice desplazado y
       // min/max se reportan en coordenadas de pantalla.
+      // Caché de estadísticas (Paquete C): abrir/copiar el paquete de
+      // turno o remedir el mismo tramo no recalcula sobre la serie
+      // completa. Clave por identidad de datos+índice (una calculada
+      // recalculada trae arreglo nuevo y no sirve la vieja) y por
+      // tramo/factor/desfase. Se devuelve copia: el ajuste por
+      // alineación de abajo no debe mutar lo cacheado.
+      const statsCache = new WeakMap();
       function entryStatsInRange(r, v1, v2) {
         const off = alignOffsetOf(r);
-        // Solo muestras dentro del tramo: la vecina fuera del borde no entra.
-        const stats = U.selectionStatsInRange(r.indexData, r.curve.data,
-          v1 - off, v2 - off, r.style.multiplier || 1, r.style.offset || 0);
+        const mult = r.style.multiplier || 1;
+        const styleOff = r.style.offset || 0;
+        let byIndex = statsCache.get(r.curve.data);
+        if (!byIndex) { byIndex = new WeakMap(); statsCache.set(r.curve.data, byIndex); }
+        let byKey = byIndex.get(r.indexData);
+        if (!byKey) { byKey = new Map(); byIndex.set(r.indexData, byKey); }
+        const cacheKey = (v1 - off) + '|' + (v2 - off) + '|' + mult + '|' + styleOff;
+        let cached = byKey.get(cacheKey);
+        if (!cached) {
+          // Solo muestras dentro del tramo: la vecina fuera del borde no entra.
+          cached = U.selectionStatsInRange(r.indexData, r.curve.data,
+            v1 - off, v2 - off, mult, styleOff);
+          if (byKey.size >= 64) byKey.clear();
+          byKey.set(cacheKey, cached);
+        }
+        const stats = Object.assign({}, cached);
         if (off) {
           if (isFinite(stats.minAt)) stats.minAt += off;
           if (isFinite(stats.maxAt)) stats.maxAt += off;
@@ -1292,7 +1312,15 @@
                 // Actualizar no dispara la plantilla habitual: la vista conservada manda.
               } else if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0 && lasWells[targetIdx]) {
                 const currentWellName = wellDisplayName(lasWells[targetIdx], targetIdx);
-                const renamed = mergeParsedIntoActive(parsed, f.name, targetIdx);
+                loadingStatus.textContent = 'Fusionando e interpolando sobre el índice activo…';
+                const renamed = await mergeParsedIntoActive(parsed, f.name, targetIdx, {
+                  isCancelled: () => cancelState.cancelled,
+                  onProgress: (frac, mnem) => {
+                    const pct = Math.min(99, Math.round(frac * 100));
+                    loadingBar.style.width = pct + '%';
+                    loadingStatus.textContent = 'Fusionando ' + mnem + '… ' + pct + '% (Cancelar carga detiene la fusión sin dejar curvas a medias)';
+                  },
+                });
                 summary.push(f.name + ': fusionado en el pozo activo ' + currentWellName + ' interpolando sobre su índice' +
                   (renamed && renamed.length ? '; curvas renombradas por duplicado: ' + renamed.join(', ') : '') + '.');
               } else {
@@ -1420,7 +1448,11 @@
         el('lasExportMsg').textContent = '';
         openModal('lasExportModal');
       });
-      if (el('lasExportForm')) el('lasExportForm').addEventListener('submit', (e) => {
+      let csvExportToken = 0;
+      // Cerrar el diálogo cancela la generación en curso.
+      document.querySelectorAll('#lasExportModal .las-modal-close').forEach((b) =>
+        b.addEventListener('click', () => { csvExportToken++; }));
+      if (el('lasExportForm')) el('lasExportForm').addEventListener('submit', async (e) => {
         e.preventDefault();
         const domain = el('lasExportDomain').value;
         const state = exportDomainState(domain);
@@ -1465,14 +1497,36 @@
         }
         if (!curves.length) { msg.textContent = 'No hay curvas visibles en pistas para exportar.'; return; }
         const mnems = curves.map((c) => c.label);
-        const csv = U.buildReportCsv({
-          wellName: wellDisplayName(state, domain === 'time' ? activeTimeIdx : activeDepthIdx),
-          fileName: state.fileName, indexIsTime: state.indexIsTime, indexData: state.depth.data,
-          curves, rangeTop: range.top, rangeBottom: range.bottom,
-          exportedAt: U.formatDateTime(Date.now()), username: currentUsername,
-        });
+        // CSV grande por trozos (Paquete C): cede el hilo entre
+        // trozos con progreso; cerrar el diálogo cancela. El Blob se
+        // arma con las partes, sin un string gigante en memoria.
+        const token = ++csvExportToken;
+        const totalRows = state.depth.data.length;
+        const parts = ['\ufeff'];
+        let rowsDone = 0;
+        try {
+          for (const part of U.buildReportCsvParts({
+            wellName: wellDisplayName(state, domain === 'time' ? activeTimeIdx : activeDepthIdx),
+            fileName: state.fileName, indexIsTime: state.indexIsTime, indexData: state.depth.data,
+            curves, rangeTop: range.top, rangeBottom: range.bottom,
+            exportedAt: U.formatDateTime(Date.now()), username: currentUsername,
+          }, 5000)) {
+            if (token !== csvExportToken) { msg.textContent = 'Exportación cancelada.'; return; }
+            parts.push(part);
+            rowsDone += 5000;
+            if (totalRows > 20000) {
+              msg.textContent = 'Generando CSV… ' + Math.min(99, Math.round((rowsDone / totalRows) * 100)) +
+                '% (cierra el diálogo para cancelar).';
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+          }
+        } catch (err) {
+          msg.textContent = 'No se pudo generar el CSV: ' + err.message;
+          return;
+        }
+        if (token !== csvExportToken) { msg.textContent = 'Exportación cancelada.'; return; }
         const fname = U.safeFilename(wellDisplayName(state, 0) + '-' + domain + '-reporte', 'perseus-reporte') + '.csv';
-        downloadBlob(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' }), fname);
+        downloadBlob(new Blob(parts, { type: 'text/csv;charset=utf-8;' }), fname);
         closeModal('lasExportModal');
         showNotice('CSV de reporte descargado (' + mnems.length + ' curvas, valores convertidos).');
       });
@@ -2469,6 +2523,19 @@
         });
       }
       function wsKey() { return currentUsername ? 'ws:' + currentUsername.toLowerCase() : null; }
+      // Paquete C: configuración y datos en registros separados
+      // (ws:<usuario>:config / :data). Editar pistas/estilos/rango
+      // reescribe solo la configuración (KB), no todo el workspace
+      // con datos (MB) en cada edición. El registro único viejo
+      // ws:<usuario> se sigue leyendo (compatibilidad) y se borra al
+      // guardar en el formato nuevo.
+      function wsConfigKey(base) { return base + ':config'; }
+      function wsDataKey(base) { return base + ':data'; }
+      async function wsDeleteAll(base) {
+        for (const k of [base, wsConfigKey(base), wsDataKey(base)]) {
+          try { await wsDelete(k); } catch (_) { /* best-effort */ }
+        }
+      }
 
       function serializeWell(w, withData) {
         const curve = (c) => ({
@@ -2515,39 +2582,115 @@
           wells: lasWells.map((w) => serializeWell(w, withData)),
         };
       }
-      // Guarda de concurrencia: las escrituras van en serie; una
-      // escritura vieja y lenta nunca pisa a una nueva ya terminada.
+      // Huella estable de los datos (archivo+curvas+longitudes+muestra
+      // de valores): igual tras restaurar, distinta si se actualiza un
+      // pozo con otros valores. Decide si hay que reescribir datos o
+      // basta la configuración, y empareja config<->datos al restaurar
+      // (si no coinciden, no se mezclan: se ofrece solo configuración).
+      function workspaceDataToken() {
+        let h = 2166136261 >>> 0;
+        const mix = (txt) => {
+          for (let i = 0; i < txt.length; i++) { h ^= txt.charCodeAt(i); h = Math.imul(h, 16777619); }
+        };
+        lasWells.forEach((w) => {
+          mix((w.fileName || '') + '|' + (w.indexIsTime ? 't' : 'd') + ';');
+          w.curves.forEach((c) => {
+            const d = c.data || [];
+            mix(c.mnem + ':' + d.length + ':');
+            const stride = Math.max(1, Math.floor(d.length / 256));
+            for (let i = 0; i < d.length; i += stride) {
+              const v = d[i];
+              mix(isFinite(v) ? v.toPrecision(12) : 'x');
+              mix(',');
+            }
+            mix(';');
+          });
+        });
+        return 'dt-' + (h >>> 0).toString(36) + '-' + lasWells.length;
+      }
+      function buildWorkspaceDataRecord(token) {
+        return {
+          app: 'perseus', version: 1, savedAt: new Date().toISOString(),
+          dataToken: token,
+          wellsData: lasWells.map((w) => ({
+            curvesData: w.curves.map((c) => (c.data instanceof Float64Array ? c.data : Float64Array.from(c.data || []))),
+            depthExtraData: w.curves.indexOf(w.depth) < 0 && w.depth
+              ? (w.depth.data instanceof Float64Array ? w.depth.data : Float64Array.from(w.depth.data || []))
+              : null,
+          })),
+        };
+      }
+      let lastSavedDataToken = '';
+      let lastSavedDataOwner = '';
+      // Guarda de concurrencia (Paquete C): cola en serie + número de
+      // secuencia. Cada guardado captura su foto (config y, si cambió,
+      // datos) al empezar; una escritura vieja nunca pisa a una nueva
+      // ya confirmada, y los datos se escriben ANTES que la
+      // configuración que los referencia (un corte entre ambas deja
+      // la config anterior, coherente con los datos anteriores).
       let workspaceSaveChain = Promise.resolve();
+      let workspaceSaveSeq = 0;
+      let workspaceCommittedSeq = 0;
       function saveWorkspaceNow(ownerOverride) {
-        const run = workspaceSaveChain.then(() => saveWorkspaceNowInner(ownerOverride));
+        const seq = ++workspaceSaveSeq;
+        const run = workspaceSaveChain.then(() => saveWorkspaceNowInner(ownerOverride, seq));
         workspaceSaveChain = run.catch(() => {});
         return run;
       }
-      async function saveWorkspaceNowInner(ownerOverride) {
+      async function saveWorkspaceNowInner(ownerOverride, seq) {
         const owner = ownerOverride || currentUsername;
         const key = owner ? 'ws:' + owner.toLowerCase() : null;
         if (!key) return;
+        if (seq < workspaceCommittedSeq) return; // vieja: ya hay una nueva confirmada
         if (!lasWells.length) {
           // Sin pozos no queda registro viejo que ofrecer al volver.
-          try { await wsDelete(key); } catch (_) { /* best-effort */ }
+          await wsDeleteAll(key);
           workspaceSavedOk = true;
           workspaceSignature = '';
+          lastSavedDataToken = ''; lastSavedDataOwner = '';
+          workspaceCommittedSeq = Math.max(workspaceCommittedSeq, seq);
           return;
         }
         if (!workspaceOwner) workspaceOwner = owner;
         if (workspaceOwner !== owner) return; // no mezclar usuarios
-        const withData = workspaceBytes() <= WS_MAX_BYTES;
+        const token = workspaceDataToken();
+        const dataChanged = token !== lastSavedDataToken || lastSavedDataOwner !== owner.toLowerCase();
+        const fitsData = workspaceBytes() <= WS_MAX_BYTES;
+        const configRecord = buildWorkspaceRecord(false);
+        configRecord.dataToken = fitsData ? token : null;
+        configRecord.configOnly = !fitsData;
+        // Foto síncrona de ambos registros antes de cualquier await:
+        // editar durante la escritura no mezcla config/datos de
+        // momentos distintos (la edición programa otro guardado).
+        const dataRecord = fitsData && dataChanged ? buildWorkspaceDataRecord(token) : null;
         try {
-          await wsPut(key, buildWorkspaceRecord(withData));
-          workspaceSavedOk = withData;
-          if (!withData && !autosaveWarned) {
+          if (dataRecord) {
+            await wsPut(wsDataKey(key), dataRecord);
+            if (seq < workspaceCommittedSeq) return;
+            lastSavedDataToken = token;
+            lastSavedDataOwner = owner.toLowerCase();
+          }
+          await wsPut(wsConfigKey(key), configRecord);
+          // Formato nuevo confirmado: el registro único viejo sobra.
+          try { await wsDelete(key); } catch (_) { /* best-effort */ }
+          if (!fitsData) {
+            try { await wsDelete(wsDataKey(key)); } catch (_) { /* best-effort */ }
+            lastSavedDataToken = ''; lastSavedDataOwner = '';
+          }
+          workspaceCommittedSeq = Math.max(workspaceCommittedSeq, seq);
+          workspaceSavedOk = fitsData;
+          if (!fitsData && !autosaveWarned) {
             autosaveWarned = true;
             showNotice('El espacio supera el límite de autoguardado con datos; se guardó solo la configuración y la lista de archivos.');
           }
         } catch (err) {
           // Cuota llena u otro fallo: reintentar solo configuración.
           try {
-            await wsPut(key, buildWorkspaceRecord(false));
+            const only = buildWorkspaceRecord(false);
+            only.configOnly = true; only.dataToken = null;
+            await wsPut(wsConfigKey(key), only);
+            try { await wsDelete(key); } catch (_) { /* best-effort */ }
+            workspaceCommittedSeq = Math.max(workspaceCommittedSeq, seq);
             workspaceSavedOk = false;
             if (!autosaveWarned) {
               autosaveWarned = true;
@@ -2581,6 +2724,7 @@
             n: lasWells.length, a: [activeDepthIdx, activeTimeIdx],
             t: currentTemplateName, h: isHorizontal,
             th: document.documentElement.dataset.theme,
+            dt: workspaceDataToken(),
             w: lasWells.map((w) => [w.fileName, w.curves.map((c) => [c.mnem, c.calculated || null]), w.tracks, w.trackNames, w.trackWidths, w.colors, w.curveScales, w.curveStyles, w.annotations, w.markers, w.monitorCurves, w.selection, w.rangeTop, w.rangeBottom]), fav: favoriteCurves, rec: recentCurves, nav: navState,
           });
         } catch (_) { return String(Date.now()); }
@@ -2598,7 +2742,31 @@
       function validWorkspaceRecord(rec) {
         return Boolean(rec && rec.app === 'perseus' && rec.version === 1 && Array.isArray(rec.wells) && rec.wells.length
           && rec.wells.every((w) => w && Array.isArray(w.curves) && w.curves.length
-            && (rec.configOnly || w.curves.every((c) => c && (c.data instanceof Float64Array || Array.isArray(c.data))))));
+            && (rec.configOnly || rec.dataToken
+              || w.curves.every((c) => c && (c.data instanceof Float64Array || Array.isArray(c.data))))));
+      }
+      // Une config + datos separados en el registro que restoreWorkspace
+      // ya entiende. Si el token no empareja o faltan datos, degrada a
+      // solo-configuración: nunca mezcla config nueva con datos viejos.
+      function mergeWorkspaceRecords(config, data) {
+        if (!config) return null;
+        if (config.configOnly || !config.dataToken) return config;
+        const ok = data && data.app === 'perseus' && data.dataToken === config.dataToken
+          && Array.isArray(data.wellsData) && data.wellsData.length === config.wells.length
+          && config.wells.every((w, wi) => {
+            const wd = data.wellsData[wi];
+            return wd && Array.isArray(wd.curvesData) && wd.curvesData.length === w.curves.length
+              && wd.curvesData.every((d) => d instanceof Float64Array || Array.isArray(d));
+          });
+        if (!ok) {
+          const only = Object.assign({}, config, { configOnly: true, dataToken: null });
+          return only;
+        }
+        config.wells.forEach((w, wi) => {
+          w.curves.forEach((c, ci) => { c.data = data.wellsData[wi].curvesData[ci]; });
+          if (w.depthExtra) w.depthExtra.data = data.wellsData[wi].depthExtraData;
+        });
+        return config;
       }
       async function maybeOfferRestore() {
         if (restoreOffered || lasWells.length) return;
@@ -2606,10 +2774,18 @@
         if (!key) return;
         restoreOffered = true;
         let rec = null;
-        try { rec = await wsGet(key); } catch (_) { return; }
+        try {
+          const config = await wsGet(wsConfigKey(key));
+          if (config) {
+            const data = config.dataToken ? await wsGet(wsDataKey(key)) : null;
+            rec = mergeWorkspaceRecords(config, data);
+          } else {
+            rec = await wsGet(key); // registro único anterior a Paquete C
+          }
+        } catch (_) { return; }
         if (!rec) return;
         if (!validWorkspaceRecord(rec)) {
-          try { await wsDelete(key); } catch (_) { /* limpieza best-effort */ }
+          await wsDeleteAll(key);
           showNotice('El autoguardado anterior estaba dañado y se descartó.');
           return;
         }
@@ -2695,6 +2871,8 @@
         clearUndo();
         workspaceSavedOk = true;
         workspaceOwner = currentUsername;
+        lastSavedDataToken = workspaceDataToken();
+        lastSavedDataOwner = currentUsername.toLowerCase();
         workspaceSignature = currentWorkspaceSignature();
         updateFooterStatus();
         showNotice('Espacio de trabajo restaurado: ' + lasWells.length + ' pozo(s).');
@@ -2708,7 +2886,8 @@
         pendingRestore = null;
         closeModal('lasRestoreModal');
         const key = wsKey();
-        if (key) { try { await wsDelete(key); } catch (_) { /* best-effort */ } }
+        if (key) await wsDeleteAll(key);
+        lastSavedDataToken = ''; lastSavedDataOwner = '';
         showNotice('Autoguardado descartado.');
       });
       // Limpiar la pantalla al cambiar de usuario: los pozos del
@@ -2720,6 +2899,7 @@
         workspaceOwner = '';
         workspaceSavedOk = true;
         workspaceSignature = '';
+        lastSavedDataToken = ''; lastSavedDataOwner = '';
         pendingRestore = null;
         restoreOffered = false;
         pendingConfigTemplate = null;
@@ -3581,38 +3761,61 @@
           return U.interpolateAt(targetX, srcXArr, srcYArr);
       }
 
-      function mergeParsedIntoActive(parsed, fileName, targetIdx) {
+      // Fusión/interpolación por trozos (Paquete C): alinea cada
+      // curva en bloques de filas cediendo el hilo, con progreso en
+      // el modal de carga y cancelación. Las curvas se preparan en
+      // staging y solo entran al pozo al terminar: cancelar no deja
+      // una fusión a medias. Interpolación O(n+m) con alignSeries
+      // (antes búsqueda binaria por fila y curva).
+      async function mergeParsedIntoActive(parsed, fileName, targetIdx, hooks) {
           const renamed = [];
           const targetWell = lasWells[targetIdx];
           const targetDepth = targetWell.depth.data;
           const sourceDepth = parsed.depth.data;
-          parsed.curves.forEach(c => {
-              if (c === parsed.depth) return; 
+          const toMerge = parsed.curves.filter((c) => c !== parsed.depth);
+          const totalWork = Math.max(1, toMerge.length * targetDepth.length);
+          let doneWork = 0;
+          const staged = [];
+          const taken = new Set(targetWell.curves.map((tc) => tc.mnem));
+          for (const c of toMerge) {
               let mnem = c.mnem; let counter = 2; // convención _2, _3… (como duplicados al parsear)
-              while (targetWell.curves.find(tc => tc.mnem === mnem)) {
+              while (taken.has(mnem)) {
                   mnem = `${c.mnem}_${counter}`; counter++;
               }
+              taken.add(mnem);
               if (mnem !== c.mnem) renamed.push(c.mnem + ' → ' + mnem);
-              c.mnem = mnem;
               const mergedData = new Float64Array(targetDepth.length);
               let cMin = Infinity, cMax = -Infinity;
-              for (let i = 0; i < targetDepth.length; i++) {
-                  const z = targetDepth[i];
-                  const val = getInterpolatedValue(z, sourceDepth, c.data);
-                  mergedData[i] = val;
-                  if (!isNaN(val) && isFinite(val)) {
-                      if (val < cMin) cMin = val;
-                      if (val > cMax) cMax = val;
+              const CHUNK = 65536;
+              for (let a = 0; a < targetDepth.length; a += CHUNK) {
+                  if (hooks && hooks.isCancelled && hooks.isCancelled()) throw new Error('cancelado');
+                  const b = Math.min(targetDepth.length, a + CHUNK);
+                  const slice = targetDepth.subarray ? targetDepth.subarray(a, b) : targetDepth.slice(a, b);
+                  const aligned = U.alignSeries(slice, sourceDepth, c.data);
+                  mergedData.set(aligned, a);
+                  for (let i = 0; i < aligned.length; i++) {
+                      const val = aligned[i];
+                      if (isFinite(val)) {
+                          if (val < cMin) cMin = val;
+                          if (val > cMax) cMax = val;
+                      }
+                  }
+                  doneWork += (b - a);
+                  if (hooks && hooks.onProgress) hooks.onProgress(doneWork / totalWork, mnem);
+                  if (b < targetDepth.length || toMerge.length > 1) {
+                      await new Promise((resolve) => setTimeout(resolve, 0));
                   }
               }
               if (!isFinite(cMin)) { cMin = 0; cMax = 1; }
-              const newCurve = { mnem: c.mnem, unit: c.unit, desc: c.desc || c.mnem, min: cMin, max: cMax, data: mergedData, sourceFile: fileName || 'Archivo Secundario' };
+              staged.push({ mnem, unit: c.unit, desc: c.desc || c.mnem, min: cMin, max: cMax, data: mergedData, sourceFile: fileName || 'Archivo Secundario' });
+          }
+          if (hooks && hooks.isCancelled && hooks.isCancelled()) throw new Error('cancelado');
+          staged.forEach((newCurve) => {
               targetWell.curves.push(newCurve);
-              
               const colorIdx = targetWell.curves.length % PALETTE.length;
-              targetWell.colors[c.mnem] = PALETTE[colorIdx];
-              targetWell.curveScales[c.mnem] = 'lin';
-              targetWell.curveStyles[c.mnem] = { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: undefined, customMax: undefined, customUnit: c.unit, multiplier: 1, offset: 0, thresholdMin: null, thresholdMax: null };
+              targetWell.colors[newCurve.mnem] = PALETTE[colorIdx];
+              targetWell.curveScales[newCurve.mnem] = 'lin';
+              targetWell.curveStyles[newCurve.mnem] = { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: undefined, customMax: undefined, customUnit: newCurve.unit, multiplier: 1, offset: 0, thresholdMin: null, thresholdMax: null };
           });
           clearUndo(); // fusionar añade curvas: la vista anterior ya no aplica tal cual
           renderCurveList();
@@ -4227,8 +4430,24 @@
           });
       }
 
+      // rAF coalescido (Paquete C): N llamadas antes del siguiente
+      // frame = un solo redibujo por dominio, con el último estado.
+      // Antes cada llamada encolaba su propio rAF y el scroll/zoom
+      // redibujaba varias veces por frame con datos 1 Hz.
+      const pendingCanvasDraw = new Map(); // dominio -> syncScroll
+      let canvasDrawScheduled = false;
       function updateCanvases(domain, syncScroll = true) {
+        pendingCanvasDraw.set(domain, Boolean(pendingCanvasDraw.get(domain)) || syncScroll);
+        if (canvasDrawScheduled) return;
+        canvasDrawScheduled = true;
         requestAnimationFrame(() => {
+          canvasDrawScheduled = false;
+          const jobs = Array.from(pendingCanvasDraw.entries());
+          pendingCanvasDraw.clear();
+          jobs.forEach(([domain, syncScroll]) => drawDomainCanvases(domain, syncScroll));
+        });
+      }
+      function drawDomainCanvases(domain, syncScroll = true) {
           const state = getState(domain);
           const tWrap = domain === 'depth' ? el('lasTracksWrapDepth') : el('lasTracksWrapTime');
           if(!state || !tWrap) return;
@@ -4271,7 +4490,6 @@
               }
               state.isSyncingScroll = false;
           }
-        });
       }
 
       function renderTracks(domain) {
