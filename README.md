@@ -57,10 +57,22 @@ de acceso; el visor no se sirve hasta entrar.
   cierra las demás sesiones. Las cuentas creadas o restablecidas por un
   admin deben cambiar la contraseña temporal al primer acceso.
 - Puede haber varios administradores; nunca se puede desactivar ni degradar
-  al último admin activo. Un admin puede restablecer a otro admin, no a sí
-  mismo. Auditoría de accesos y cambios en el panel, con último acceso.
-- Respaldo cifrado de cuentas con `scripts/respaldo-usuarios.js` y runbook
-  en `docs/RECUPERACION.md` (Supabase Free no tiene backups automáticos).
+  al último admin activo. Un admin NO puede restablecer la contraseña de
+  otra cuenta administradora (cada admin cambia la suya con la actual;
+  recuperar un admin es por SQL, ver `docs/RECUPERACION.md`). Auditoría de
+  accesos y cambios en el panel, con último acceso y retención
+  configurable (`PERSEUS_AUDIT_RETENTION_DAYS`, defecto 365 días).
+- Respaldo cifrado completo (usuarios, plantillas personales/de equipo,
+  preferencias, recientes y auditoría retenida; sin sesiones) con
+  `scripts/respaldo-usuarios.js`, restauración incluida y TLS verificado
+  con CA o detención explícita. Runbooks en `docs/OPERACION.md` y
+  `docs/RECUPERACION.md` (Supabase Free no tiene backups automáticos).
+- SheetJS 0.20.3 vendorizado fuera de Dependabot/`npm audit`: inventario
+  con SHA-256 en `public/vendor/sheetjs-inventario.json` y chequeo con
+  `node scripts/verificar-sheetjs.js [--en-linea]` (ver OPERACION.md).
+- Topes de parseo además de 50 MB/archivo: 500 000 filas, 256
+  columnas/curvas, 10 M de celdas (15 M sumando hojas); el Excel de
+  turno ~130 000 × 29 carga con holgura y superar un tope es error claro.
 - Cabeceras de seguridad (CSP **sin `unsafe-inline`** en script ni style
   y sin CDN, HSTS, Permissions-Policy, X-Frame-Options, nosniff,
   `no-store` en páginas con sesión), rechazo de cuerpos Brotli y
@@ -88,6 +100,9 @@ Con `DATABASE_URL` usa PostgreSQL (ver abajo).
   mismo código, y `sslConfig` del CA.
 - `test/verify.js`: flujo completo de autenticación/admin contra SQLite
   temporal, cabeceras, assets y errores de cliente.
+- `test/operacion.js`: respaldo completo exportar→restaurar en SQLite
+  desechable, retención de auditoría, SheetJS vendorizado, topes de
+  parseo con Excel legítimo 130 000 × 29 y plantillas locales por usuario.
 - PostgreSQL: `test/pg-smoke.js` (migración idempotente + auditoría)
   corre dentro de `npm test` solo si defines
   `PERSEUS_TEST_DATABASE_URL` apuntando a una base **desechable** de
@@ -108,6 +123,9 @@ npm test           # visor/fixtures/XSS/CSV/CA + punta a punta (SQLite temporal)
 | `DATABASE_CA_CERT_FILE` | No | Alternativa: ruta a un archivo `.crt` con el CA (p. ej. secret file de Render). |
 | `SETUP_TOKEN` | No (solo recuperación) | Token temporal para crear el primer admin si la base está vacía. Se crea a mano, se usa una vez y se elimina de Render. |
 | `DB_PATH` | No | Ruta del SQLite local (def. `./data/perseus.db`). Solo sin `DATABASE_URL`. |
+| `PERSEUS_AUDIT_RETENTION_DAYS` | No (def. 365) | Retención de auditoría en días (30–3650; `0` conserva todo). Limpieza diaria por lotes con aviso en log. |
+| `PERSEUS_BACKUP_PASSPHRASE` | Solo scripts | Frase del respaldo cifrado (≥12 caracteres); nunca en Render ni en el repo. |
+| `PERSEUS_BACKUP_ALLOW_UNVERIFIED_TLS` | Solo scripts | `1` acepta explícitamente respaldar sin verificar identidad TLS; sin CA y sin esto el script se detiene. |
 
 ## TLS verificado a Supabase (paso del dueño, una sola vez)
 

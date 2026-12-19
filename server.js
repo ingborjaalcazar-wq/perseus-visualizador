@@ -14,6 +14,7 @@ const express = require('express');
 const db = require('./src/db');
 const auth = require('./src/auth');
 const routes = require('./src/routes');
+const auditRetention = require('./src/audit-retention');
 const { version: APP_VERSION } = require('./package.json');
 
 const PORT = Number(process.env.PORT || 3000);
@@ -247,6 +248,19 @@ async function cleanSessions() {
   }
 }
 
+/* ---------- Retención de auditoría (Paquete E) ---------- */
+// Política anunciada en el log al arrancar; la primera limpieza va
+// diferida 10 min (aviso previo, nunca borrado de golpe al desplegar)
+// y después diaria, por lotes acotados con conteo previo en el log.
+// PERSEUS_AUDIT_RETENTION_DAYS: defecto 365, 0 = conservar todo.
+async function cleanAudit() {
+  try {
+    await auditRetention.cleanupAudit(db, {});
+  } catch (err) {
+    console.error('[auditoria] error en la limpieza de retención:', err.message);
+  }
+}
+
 async function main() {
   db.init();
   await db.migrate();
@@ -254,9 +268,15 @@ async function main() {
     console.log(`Perseus v${APP_VERSION} en http://localhost:${server.address().port}`);
     console.log(`Base de datos: ${db.USE_PG ? 'PostgreSQL (DATABASE_URL)' : 'SQLite local'}`);
     if (db.USE_PG) console.log(`TLS a PostgreSQL: ${db.tlsVerified ? 'identidad verificada con CA' : 'cifrado SIN verificar identidad (falta DATABASE_CA_CERT)'}`);
+    const { days, source } = auditRetention.parseRetentionDays(process.env);
+    console.log(days === 0
+      ? '[auditoria] retención desactivada (PERSEUS_AUDIT_RETENTION_DAYS=0): se conserva todo.'
+      : `[auditoria] retención de ${days} días (${source}); primera limpieza en 10 min y luego diaria por lotes de ${auditRetention.DEFAULT_BATCH}, con conteo previo en el log.`);
   });
   await cleanSessions();
   setInterval(cleanSessions, 30 * 60 * 1000);
+  setTimeout(cleanAudit, 10 * 60 * 1000);
+  setInterval(cleanAudit, 24 * 60 * 60 * 1000);
 }
 
 main().catch((err) => {

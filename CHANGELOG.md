@@ -1,5 +1,59 @@
 # Cambios
 
+## 1.7.0 — Cuarta revisión, Paquete E: operación (19 dic 2026)
+
+Cierre de la cuarta revisión (A datos que no engañan y B visual en
+1.6.0, C rendimiento en 1.6.1, D turno 7 pozos en 1.6.2, E operación
+aquí). Fase 6 (MFA/plan pago/dominio) sigue sin aprobar.
+
+- **Respaldo cifrado completo**: `scripts/respaldo-usuarios.js` ya no
+  exporta solo usuarios: usuarios, plantillas personales y de equipo,
+  preferencias, recientes y auditoría dentro de la retención, cifrado
+  igual que siempre (scrypt + AES-256-GCM), sin sesiones. Restauración
+  con `--restaurar` en base limpia (crea tablas, se niega si ya hay
+  datos salvo `--forzar` explícito, repara secuencias en PostgreSQL);
+  los respaldos viejos de solo usuarios siguen restaurables. TLS a
+  PostgreSQL verificando identidad con `DATABASE_CA_CERT`/
+  `DATABASE_CA_CERT_FILE`; sin CA el script se detiene en vez de
+  degradar en silencio (aceptación explícita
+  `PERSEUS_BACKUP_ALLOW_UNVERIFIED_TLS=1`). Probado en `npm test`
+  exportando y restaurando en SQLite desechable con conteos/contenido.
+- **Retención de auditoría**: `PERSEUS_AUDIT_RETENTION_DAYS` (defecto
+  365 días, `0` conserva todo, inválido avisa y usa el defecto).
+  Política anunciada al arrancar, primera limpieza diferida 10 min y
+  luego diaria por lotes de 5 000 con conteo previo en el log: nada
+  se borra de golpe sin aviso. Comando manual
+  `scripts/auditoria-retencion.js --simular|--aplicar`.
+- **SheetJS vendorizado con aviso**: inventario con versión, fuente
+  oficial y SHA-256 en `public/vendor/sheetjs-inventario.json`;
+  `scripts/verificar-sheetjs.js` comprueba inventario/hash/referencias
+  sin red y con `--en-linea` compara contra la versión vigente en la
+  documentación oficial (salida 2 si hay una más nueva). Al cerrar,
+  la oficial seguía siendo 0.20.3, la vendorizada; CVE-2023-30533 y
+  CVE-2024-22363 quedan por debajo. Procedimiento de actualización
+  solo desde cdn.sheetjs.com en `docs/OPERACION.md`.
+- **Topes de parseo** además de 50 MB/archivo: 500 000 filas, 256
+  columnas/curvas, 10 M de celdas (15 M sumando hojas de Excel, LAS
+  de texto hasta 64 MB), revisados antes de expandir la hoja
+  (`!ref`) o construir columnas, con error claro. El Excel legítimo
+  de 130 000 filas × 29 curvas sigue cargando (test).
+- **Plantillas locales por usuario** (ya en Paquete A, verificado):
+  clave por usuario y migración de la global antigua. Al cerrar
+  sesión se limpian de memoria y se borra la cáscara offline del
+  visor; lo guardado por usuario no se borra al salir, para no
+  destruir trabajo local sin aviso (decisión de borrado total en PC
+  de sala queda del dueño, documentada).
+- **Runbooks**: nuevo `docs/OPERACION.md` (respaldo completo,
+  retención, SheetJS, topes, PC compartida y pendientes exactos del
+  dueño en Render/Supabase) y `docs/RECUPERACION.md` actualizado;
+  README corregido (un admin no restablece a otro admin).
+
+Pendientes del dueño (detalle en `docs/OPERACION.md`): pegar
+`DATABASE_CA_CERT` en Render si aún no está, primer respaldo completo
+real guardando `.enc` y frase por separado, decidir retención si 365
+días no es su política y chequeo periódico de SheetJS. Sin tocar
+paneles de Render/Supabase desde el código.
+
 ## 1.6.2 — Cuarta revisión, Paquete D: turno 7 pozos (19 dic 2026)
 
 - **Actualizar lote en un gesto**: soltar/elegir varios archivos con

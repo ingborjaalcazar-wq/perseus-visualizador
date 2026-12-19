@@ -1,37 +1,58 @@
 # Perseus — Recuperación y respaldo (runbook)
 
 Sin secretos en este documento. Nunca pegues tokens, contraseñas ni
-`DATABASE_URL` en chats, repos o capturas.
+`DATABASE_URL` en chats, repos o capturas. Operación periódica
+(respaldo, retención, SheetJS, pendientes del dueño):
+`docs/OPERACION.md`.
 
-## Respaldo periódico de cuentas (recomendado: mensual y tras crear usuarios)
+## Respaldo periódico completo (recomendado: mensual y tras crear usuarios o plantillas de equipo)
 
-En tu computadora, con la `DATABASE_URL` de Supabase/Render a mano:
+En tu computadora, con la `DATABASE_URL` y el CA de Supabase a mano:
 
 ```bash
 PERSEUS_BACKUP_PASSPHRASE='una-frase-larga-solo-tuya' \
 DATABASE_URL='postgresql://...' \
-node scripts/respaldo-usuarios.js perseus-usuarios.json.enc
+DATABASE_CA_CERT='-----BEGIN CERTIFICATE----- ... -----END CERTIFICATE-----' \
+node scripts/respaldo-usuarios.js perseus-completo.json.enc
 ```
 
 Guarda el `.enc` y la frase por separado (p. ej. archivo en tu disco y
-frase en tu gestor de contraseñas). El archivo va cifrado; sin la frase no
-se puede leer. Supabase Free no tiene backups automáticos: este export es
-tu copia.
+frase en tu gestor de contraseñas). El archivo va cifrado
+(scrypt + AES-256-GCM); sin la frase no se puede leer. Supabase Free
+no tiene backups automáticos: este export es tu copia.
 
-**Alcance honesto:** el script respalda SOLO las cuentas de usuario
-(`perseus_users`, con hashes bcrypt). NO incluye plantillas de equipo ni
-personales del servidor, plantilla habitual/preferencias, archivos
-recientes ni la auditoría; tampoco lo local del navegador (plantillas
-locales por usuario y autoguardado de pozos viven en cada PC). Si se
-pierde la base, las cuentas se restauran con este respaldo y el resto
-hay que recrearlo. Exporta también las plantillas desde el visor
-(Plantillas → Exportar) si quieres copia de ellas.
+**Alcance:** usuarios (con hashes bcrypt), plantillas personales y de
+equipo del servidor, preferencias (plantilla habitual), recientes y
+auditoría dentro de la retención (defecto 365 días;
+`PERSEUS_AUDIT_RETENTION_DAYS`). NO incluye sesiones (tras restaurar,
+todos vuelven a entrar) ni lo local de cada navegador (plantillas
+locales por usuario y autoguardado de pozos viven en cada PC; las
+plantillas locales se exportan desde el visor si quieres copia). La
+salida del comando imprime conteos por tabla para verificarlos.
 
-**TLS del script:** la conexión a PostgreSQL va cifrada pero el script
-no verifica la identidad del servidor (`rejectUnauthorized: false`, no
-usa `DATABASE_CA_CERT` como sí hace el servidor). Ejecútalo solo desde
-tu red de confianza y con la `DATABASE_URL` copiada directamente del
-dashboard de Supabase/Render, nunca de un enlace recibido.
+**TLS del script:** con `DATABASE_CA_CERT` (o `DATABASE_CA_CERT_FILE`)
+se verifica la identidad de PostgreSQL. Sin CA el script **se
+detiene** en vez de degradar en silencio; solo continúa si aceptas el
+riesgo con `PERSEUS_BACKUP_ALLOW_UNVERIFIED_TLS=1` desde tu red de
+confianza y con la `DATABASE_URL` copiada directamente del dashboard
+de Supabase/Render, nunca de un enlace recibido.
+
+**Restaurar** (base limpia; el script crea las tablas si faltan y se
+niega si ya hay datos, salvo `--forzar` que reemplaza todo):
+
+```bash
+PERSEUS_BACKUP_PASSPHRASE='...' \
+DATABASE_URL='postgresql://...' \
+DATABASE_CA_CERT='...' \
+node scripts/respaldo-usuarios.js --restaurar perseus-completo.json.enc
+```
+
+Los respaldos viejos de solo usuarios también se restauran con este
+comando. Descifrar a JSON solo para inspección:
+`--descifrar entrada.enc salida.json` (contiene hashes: bórralo al
+terminar). La ruta exportar→restaurar está probada en cada `npm test`
+con SQLite desechable; contra PostgreSQL real aún no se ha
+ejercitado (ver pendientes en `docs/OPERACION.md`).
 
 ## Si olvidas la contraseña del administrador (hay otro admin)
 
@@ -59,13 +80,13 @@ sección siguiente, igual que si fueras el único admin.
 
 1. Crea/restaura el proyecto en Supabase y actualiza `DATABASE_URL` en
    Render si cambió. El servidor crea las tablas al arrancar.
-2. Si tienes respaldo: descífralo en tu PC
-   (`PERSEUS_BACKUP_PASSPHRASE=... node scripts/respaldo-usuarios.js --descifrar perseus-usuarios.json.enc usuarios.json`),
-   carga las filas en `perseus_users` con psql/SQL Editor y borra el JSON
-   descifrado. Las sesiones no se restauran: todos vuelven a entrar.
-   Plantillas del servidor, preferencias, recientes y auditoría no van
-   en el respaldo: se recrean (las plantillas, importando el JSON que
-   hubieras exportado desde el visor).
+2. Si tienes respaldo completo: restauralo con el comando de arriba
+   apuntando a la base nueva (antes de que nadie entre; si el servidor
+   ya creó cuentas, el script se negará y tocará decidir `--forzar`).
+   Vuelven usuarios, plantillas, preferencias, recientes y auditoría
+   retenida; las sesiones no: todos vuelven a entrar. Lo local de
+   cada navegador no va en el respaldo: las plantillas locales se
+   reimportan desde el JSON que hubieras exportado del visor.
 3. Si NO tienes respaldo y la tabla está vacía: crea un `SETUP_TOKEN`
    temporal en Render → Environment (valor largo y aleatorio generado por
    ti), redespliega, abre la URL y crea el primer administrador en
@@ -80,3 +101,5 @@ sección siguiente, igual que si fueras el único admin.
   Free no pause la base por inactividad; si aun así se pausa, se restaura
   desde el dashboard de Supabase (Resume project) sin perder datos.
 - `SETUP_TOKEN` no vive en Render en operación normal ni en `render.yaml`.
+- Retención de auditoría, chequeo de SheetJS vendorizado y topes de
+  parseo: `docs/OPERACION.md`.

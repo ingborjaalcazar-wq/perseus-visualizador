@@ -12,6 +12,40 @@
 (function (global) {
   'use strict';
 
+  /* ---------- Topes de parseo (Paquete E, v1.7.0) ---------- */
+  // Además del tope de 50 MB por archivo del visor: un Excel/LAS
+  // comprimido puede expandir a millones de celdas y colgar la
+  // pestaña. Topes holgados frente a lo ya soportado (Excel de turno
+  // ~130 000 filas × 29 curvas ≈ 3,9 M de celdas; LAS de 200 000
+  // filas en tests): 500 000 filas, 256 columnas/curvas y
+  // 10 000 000 de celdas por archivo (15 M sumando hojas de Excel).
+  // Superarlos es error claro antes de construir los arreglos, nunca
+  // un corte silencioso de datos.
+  const PARSE_LIMITS = {
+    maxRows: 500000,
+    maxColumns: 256,
+    maxCells: 10000000,
+    maxWorkbookCells: 15000000,
+    maxTextChars: 64 * 1024 * 1024,
+  };
+  function fmtNum(n) { return Number(n).toLocaleString('es-MX'); }
+  function checkParseLimits(rows, columns, kind) {
+    const cells = rows * columns;
+    if (columns > PARSE_LIMITS.maxColumns) {
+      throw new Error(kind + ' con ' + fmtNum(columns) + ' columnas/curvas supera el máximo de ' +
+        fmtNum(PARSE_LIMITS.maxColumns) + '. Reduce las curvas del archivo o divídelo; no se cargó.');
+    }
+    if (rows > PARSE_LIMITS.maxRows) {
+      throw new Error(kind + ' con ' + fmtNum(rows) + ' filas supera el máximo de ' +
+        fmtNum(PARSE_LIMITS.maxRows) + ' filas. Divide el archivo por periodos; no se cargó.');
+    }
+    if (cells > PARSE_LIMITS.maxCells) {
+      throw new Error(kind + ' de ' + fmtNum(rows) + ' filas × ' + fmtNum(columns) +
+        ' columnas (' + fmtNum(cells) + ' celdas) supera el máximo de ' +
+        fmtNum(PARSE_LIMITS.maxCells) + ' celdas. Divide el archivo por periodos o curvas; no se cargó.');
+    }
+  }
+
   function escapeHTML(s) {
     if (s == null) return '';
     return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -214,6 +248,9 @@
 
   /* ---------- LAS ---------- */
   function parseLAS(text, onProgress) {
+    if (String(text).length > PARSE_LIMITS.maxTextChars) {
+      throw new Error('LAS de más de 64 MB de texto supera el máximo de parseo. Divide el archivo por periodos; no se cargó.');
+    }
     const lines = String(text).split(/\r\n|\r|\n/);
     const sections = {};
     let current = null;
@@ -250,6 +287,7 @@
     if (curveDefs.length === 0) throw new Error('no se encontró la sección ~CURVE. Un LAS válido trae ~WELL, ~CURVE y ~ASCII (ver Ayuda).');
     const dataLines = (sections.A || []).filter((l) => l.trim().length);
     if (!dataLines.length) throw new Error('la sección ~ASCII no trae filas de datos. Revisa el formato en Ayuda.');
+    checkParseLimits(0, curveDefs.length, 'LAS');
 
     // Fecha y hora en columnas separadas (DATE + TIME o TIME + DATE):
     // se combinan en un solo índice de tiempo y la columna de hora no
@@ -290,9 +328,11 @@
         throw new Error('LAS en modo wrapped (WRAP YES) incompleto: ' + tokens.length +
           ' valores no forman filas completas de ' + nCurves + ' curvas. Revisa el archivo; no se cargó para no mezclar curvas.');
       }
+      checkParseLimits(tokens.length / nCurves, nCurves, 'LAS');
       rowsTokens = [];
       for (let i = 0; i < tokens.length; i += nCurves) rowsTokens.push(tokens.slice(i, i + nCurves));
     } else {
+      checkParseLimits(dataLines.length, nCurves, 'LAS');
       rowsTokens = dataLines.map((l) => l.trim().split(/\s+/));
     }
 
@@ -413,8 +453,23 @@
     // datos), manda la de más filas de datos, no la primera en silencio.
     let best = null;
     let sheetsWithDate = 0;
+    let workbookCells = 0;
     for (const name of wb.SheetNames) {
-      const candidate = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null });
+      // Topes ANTES de expandir la hoja a arreglos: el rango declarado
+      // (!ref) dice filas/columnas sin materializar millones de celdas.
+      const sheet = wb.Sheets[name];
+      if (sheet && sheet['!ref'] && XLSX.utils.decode_range) {
+        const range = XLSX.utils.decode_range(sheet['!ref']);
+        const sheetRows = range.e.r - range.s.r + 1;
+        const sheetCols = range.e.c - range.s.c + 1;
+        checkParseLimits(sheetRows, sheetCols, 'Excel (hoja «' + name + '»)');
+        workbookCells += sheetRows * sheetCols;
+        if (workbookCells > PARSE_LIMITS.maxWorkbookCells) {
+          throw new Error('Excel con ' + fmtNum(workbookCells) + ' celdas sumando hojas supera el máximo de ' +
+            fmtNum(PARSE_LIMITS.maxWorkbookCells) + '. Deja solo la hoja de datos o divide el archivo; no se cargó.');
+        }
+      }
+      const candidate = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: null });
       let headerRowIdx = -1; let dateCol = -1;
       for (let r = 0; r < candidate.length && headerRowIdx === -1; r++) {
         const row = candidate[r] || [];
@@ -539,7 +594,7 @@
     };
   }
 
-  const api = { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, sanitizeTrackEntry, sanitizeCalculatedDefs, csvCell, parseLAS, parseDMYDateTime, parseNaiveDateTime, excelSerialToLocalMs, dedupeMnems, parseTimeReportXLSX, isDateHeader, isTimeHeader };
+  const api = { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, sanitizeTrackEntry, sanitizeCalculatedDefs, csvCell, parseLAS, parseDMYDateTime, parseNaiveDateTime, excelSerialToLocalMs, dedupeMnems, parseTimeReportXLSX, isDateHeader, isTimeHeader, PARSE_LIMITS, checkParseLimits };
   global.PerseusParse = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : globalThis);

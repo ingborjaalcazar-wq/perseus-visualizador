@@ -15,8 +15,8 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "test": "node test/viewer.js && node test/verify.js"
+    "test": "node test/viewer.js && node test/verify.js && node test/operacion.js"
   },
   "type": "commonjs",
-  "version": "1.6.2"
+  "version": "1.7.0"
 }

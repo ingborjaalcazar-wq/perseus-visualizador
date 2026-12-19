@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.6.2';
+      const PERSEUS_VERSION = '1.7.0';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -3784,6 +3784,24 @@
               } catch (_) {
                   if (!confirm('No se pudo confirmar el cierre en el servidor; tu sesión podría seguir activa en esta computadora. ¿Salir de todas formas?')) return;
               }
+              // Limpieza al salir (PC compartida): fuera las plantillas
+              // locales de memoria y la cáscara offline del visor, para
+              // que sin red no se reabra el visor de la sesión anterior.
+              // NO se borra lo guardado por usuario (plantillas locales
+              // las_templates:<usuario> ni autoguardado): es trabajo del
+              // dueño y el siguiente usuario no lo ve, va por su clave.
+              customTemplates = {}; customTemplatesOwner = '';
+              try {
+                  if ('caches' in window) {
+                      const keys = await Promise.race([
+                          caches.keys(),
+                          new Promise((resolve) => setTimeout(() => resolve([]), 1500)),
+                      ]);
+                      await Promise.all(keys
+                          .filter((k) => k.startsWith('perseus-shell-'))
+                          .map((k) => caches.delete(k)));
+                  }
+              } catch (_) { /* salir igual */ }
               location.href = '/';
           });
       })();

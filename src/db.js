@@ -342,6 +342,10 @@ async function close() {
 module.exports = {
   USE_PG,
   sslConfig,
+  // Para los scripts de operación (respaldo/restauración): mismo DDL
+  // que crea el servidor, sin duplicarlo en cada script.
+  DDL_SQLITE,
+  DDL_PG,
   get tlsVerified() { return tlsVerified; },
   init,
   migrate,

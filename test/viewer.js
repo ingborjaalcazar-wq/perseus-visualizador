@@ -945,7 +945,7 @@ console.log('\n-- Paquete 3: version consistente en todos los sitios --');
 {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version;
-  check('version Paquete D 1.6.2 (cierre 1.7.0 en Paquete E)', version === '1.6.2');
+  check('version Paquete E cierre cuarta revision 1.7.0', version === '1.7.0');
   const sites = {
     'public/viewer.html': viewerHtml,
     'public/index.html': indexHtml,
@@ -1188,10 +1188,11 @@ console.log('\n-- Paquete A: P2 cortos --');
     indexJs.includes("template_shared_published:'Plantilla de equipo publicada'")
     && indexJs.includes('detailTxt(ev.detail)'));
   const runbook = fs.readFileSync(path.join(ROOT, 'docs', 'RECUPERACION.md'), 'utf8');
-  check('A runbook corregido: otro admin no restablece admin, respaldo solo cuentas, TLS',
+  check('A/E runbook corregido: otro admin no restablece admin, respaldo completo, TLS verificado o detención',
     runbook.includes('NO puede restablecer la contraseña de una')
-    && runbook.includes('respalda SOLO las cuentas')
-    && runbook.includes('no verifica la identidad del servidor'));
+    && runbook.includes('plantillas personales y de')
+    && runbook.includes('se verifica la identidad de PostgreSQL')
+    && runbook.includes('detiene** en vez de degradar en silencio'));
 }
 
 console.log('\n-- Paquete B (cuarta revisión): visual sin amontonar --');

@@ -308,6 +308,15 @@ $('create-form').addEventListener('submit', async (ev) => {
 
 $('logout-btn').addEventListener('click', async () => {
   try { await api('/api/auth/logout', 'POST'); } catch (_) { /* igual se sale */ }
+  // Limpieza al salir (PC compartida): fuera la cáscara offline del
+  // visor; lo guardado por usuario (plantillas locales/autoguardado)
+  // no se borra, va por clave de cada usuario y otro no lo ve.
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k.startsWith('perseus-shell-')).map((k) => caches.delete(k)));
+    }
+  } catch (_) { /* salir igual */ }
   me = null;
   $('login-form').reset();
   refresh();
