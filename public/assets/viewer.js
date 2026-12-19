@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.6.1';
+      const PERSEUS_VERSION = '1.6.2';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -356,17 +356,45 @@
       let lastStatsRows = [];
       let lastStatsDomain = 'depth';
       function prefsKey() { return currentUsername ? 'perseus_prefs:' + currentUsername.toLowerCase() : null; }
+      // Paquete D: preferencias de turno por usuario en este navegador.
+      // Cortes defecto 06:00/18:00 configurables (no oficiales),
+      // duración mínima de excursión y tira de pozos cerrable.
+      const defaultUserPrefs = () => ({
+        shiftCuts: U.sanitizeShiftCuts(null),
+        excursionMinTimeMin: 0, excursionMinDepthM: 0,
+        wellStripCollapsed: false, includeExcursions: true,
+      });
+      let userPrefs = defaultUserPrefs();
+      function sanitizeUserPrefs(raw) {
+        const src = raw && typeof raw === 'object' ? raw : {};
+        const num = (v, cap) => {
+          const n = Number(v);
+          return isFinite(n) && n > 0 ? Math.min(n, cap) : 0;
+        };
+        return {
+          shiftCuts: U.sanitizeShiftCuts(src.shiftCuts),
+          excursionMinTimeMin: num(src.excursionMinTimeMin, 10080),
+          excursionMinDepthM: num(src.excursionMinDepthM, 100000),
+          wellStripCollapsed: Boolean(src.wellStripCollapsed),
+          includeExcursions: src.includeExcursions !== false,
+        };
+      }
       function loadUserPrefs() {
         const key = prefsKey(); if (!key) return;
         try {
           const raw = JSON.parse(localStorage.getItem(key) || '{}');
           favoriteCurves = U.sanitizeMnemList(raw.favorites, 100);
           recentCurves = U.sanitizeMnemList(raw.recents, 20);
-        } catch (_) { favoriteCurves = []; recentCurves = []; }
+          userPrefs = sanitizeUserPrefs(raw);
+        } catch (_) { favoriteCurves = []; recentCurves = []; userPrefs = defaultUserPrefs(); }
+        renderWellStrip();
       }
       function saveUserPrefs() {
         const key = prefsKey(); if (!key) return;
-        try { localStorage.setItem(key, JSON.stringify({ favorites: favoriteCurves, recents: recentCurves })); } catch (_) {}
+        try {
+          localStorage.setItem(key, JSON.stringify(Object.assign(
+            { favorites: favoriteCurves, recents: recentCurves }, userPrefs)));
+        } catch (_) {}
         if (typeof scheduleWorkspaceSave === 'function') scheduleWorkspaceSave();
       }
       function recordRecent(mnem) {
@@ -386,6 +414,269 @@
         const c = el('lasEventsCount');
         if (c) { const n = allAnnotations().length; c.textContent = n ? '(' + n + ')' : ''; }
       }
+
+      /* ---------- Paquete D: tira de pozos y rangos de turno ----------
+         Chips sobre la gráfica (una fila desplazable, cerrable): pozo,
+         último dato/antigüedad y badge de curvas fuera de umbral en su
+         último valor. Clic activa el pozo sin abrir el árbol. Debajo,
+         rangos de turno en un clic por dominio cargado; cada atajo
+         mueve solo su dominio. */
+      const wellStatusCache = new WeakMap();
+      function wellStatus(w, idx) {
+        const curves = (w.curves || []).filter((c) => c !== w.depth);
+        const sig = curves.map((c) => {
+          const st = (w.curveStyles || {})[c.mnem] || {};
+          return c.mnem + ':' + st.thresholdMin + ':' + st.thresholdMax + ':' +
+            (st.multiplier || 1) + ':' + (st.offset || 0);
+        }).join('|');
+        const cached = wellStatusCache.get(w);
+        if (cached && cached.sig === sig && cached.depthData === (w.depth && w.depth.data) &&
+            cached.refs.length === curves.length &&
+            cached.refs.every((d, i) => d === curves[i].data)) {
+          return cached.status;
+        }
+        const out = [];
+        let thresholdCount = 0;
+        curves.forEach((c) => {
+          const st = (w.curveStyles || {})[c.mnem] || {};
+          const thr = U.sanitizeThresholds(st);
+          if (thr.thresholdMin == null && thr.thresholdMax == null) return;
+          thresholdCount++;
+          const v = lastFiniteValue(w, c);
+          const side = U.thresholdState(v, st);
+          if (side) out.push({ mnem: c.mnem, side, value: v, unit: st.customUnit || c.unit || '' });
+        });
+        let lastIndex = w.fullMax;
+        if (!isFinite(lastIndex) && w.depth && w.depth.data) {
+          const pos = finitePositions(w.depth.data);
+          lastIndex = pos.length ? w.depth.data[pos[pos.length - 1]] : NaN;
+        }
+        const status = {
+          name: wellDisplayName(w, idx), indexIsTime: !!w.indexIsTime,
+          fileName: w.fileName || '', lastIndex, loadedAt: w.loadedAt || null,
+          out, thresholdCount,
+        };
+        wellStatusCache.set(w, { sig, depthData: w.depth && w.depth.data,
+          refs: curves.map((c) => c.data), status });
+        return status;
+      }
+      function wellStatusMeta(st, now) {
+        if (st.indexIsTime) {
+          return isFinite(st.lastIndex)
+            ? indexTickLabel(st.lastIndex, { indexIsTime: true }) + ' · ' + U.formatAge(now - st.lastIndex)
+            : 'sin dato';
+        }
+        return (isFinite(st.lastIndex) ? U.fmtNum(st.lastIndex, 0) + ' m' : 'sin dato') +
+          (st.loadedAt ? ' · cargado ' + U.formatAge(now - st.loadedAt) : '');
+      }
+      function wellSummaryLine(w, idx, now) {
+        const st = wellStatus(w, idx);
+        const last = st.indexIsTime
+          ? 'último dato ' + (isFinite(st.lastIndex)
+              ? U.formatDateTime(st.lastIndex) + ' (' + U.formatAge(now - st.lastIndex) + ')' : '—')
+          : 'fondo ' + (isFinite(st.lastIndex) ? U.fmtNum(st.lastIndex, 1) + ' m' : '—') +
+            (st.loadedAt ? ' · archivo cargado ' + U.formatAge(now - st.loadedAt) : '');
+        const thr = st.out.length
+          ? '⚠ ' + st.out.length + ' curva(s) fuera de umbral en el último valor: ' +
+            st.out.map((o) => o.mnem + ' ' + (o.side === 'alto' ? 'sobre el máximo' : 'bajo el mínimo')).join(', ')
+          : (st.thresholdCount ? 'sin curvas fuera de umbral en el último valor' : 'sin umbrales configurados');
+        return st.name + ' (' + (st.indexIsTime ? 'Tiempo' : 'Profundidad') + '): ' + last + ' · ' + thr;
+      }
+      let wellStripSignature = '';
+      function renderWellStrip() {
+        const strip = el('lasWellStrip');
+        if (!strip) return;
+        if (!lasWells.length) {
+          strip.hidden = true;
+          wellStripSignature = '';
+          return;
+        }
+        strip.hidden = false;
+        const collapsed = Boolean(userPrefs.wellStripCollapsed);
+        strip.classList.toggle('collapsed', collapsed);
+        const label = el('lasWellStripLabel');
+        if (label) label.textContent = collapsed ? 'Pozos (' + lasWells.length + ')' : 'Pozos';
+        const toggle = el('lasWellStripToggle');
+        if (toggle) {
+          toggle.textContent = collapsed ? '▸' : '▾';
+          toggle.setAttribute('aria-expanded', String(!collapsed));
+          toggle.title = collapsed ? 'Mostrar la tira de pozos y los rangos de turno'
+            : 'Ocultar la tira de pozos y los rangos de turno';
+          toggle.setAttribute('aria-label', toggle.title);
+        }
+        if (collapsed) { wellStripSignature = 'collapsed:' + lasWells.length; return; }
+        const now = Date.now();
+        const statuses = lasWells.map((w, i) => wellStatus(w, i));
+        const sig = statuses.map((st, i) => [i, st.name, st.indexIsTime, st.fileName,
+          wellStatusMeta(st, now), st.out.map((o) => o.mnem + o.side).join(','),
+          i === activeDepthIdx, i === activeTimeIdx].join(':')).join('|') +
+          '#' + userPrefs.shiftCuts.a + userPrefs.shiftCuts.b +
+          '#' + (stateTime ? stateTime.fullMax : '') + '#' + (stateDepth ? stateDepth.fullMax : '') +
+          '#' + reviewMarkSignature();
+        if (sig === wellStripSignature) return;
+        wellStripSignature = sig;
+        const chips = el('lasWellChips');
+        if (chips) {
+          const scrollLeft = chips.scrollLeft;
+          chips.innerHTML = statuses.map((st, i) => {
+            const active = st.indexIsTime ? i === activeTimeIdx : i === activeDepthIdx;
+            const badge = st.out.length
+              ? '<span class="las-well-chip-badge">⚠ ' + st.out.length + ' fuera</span>' : '';
+            const title = st.name + ' · ' + (st.indexIsTime ? 'Tiempo' : 'Profundidad') +
+              (st.fileName ? ' · ' + st.fileName : '') + ' · ' + wellStatusMeta(st, now) +
+              (st.out.length ? ' · Fuera de umbral: ' + st.out.map((o) =>
+                o.mnem + ' ' + (o.side === 'alto' ? 'sobre el máximo' : 'bajo el mínimo')).join(', ')
+                : (st.thresholdCount ? ' · Sin curvas fuera de umbral' : ' · Sin umbrales configurados')) +
+              (active ? ' · Pozo activo' : ' · Pulsa para activarlo');
+            return '<button type="button" class="las-well-chip' + (active ? ' is-active' : '') +
+              '" data-well-idx="' + i + '" aria-pressed="' + active + '" title="' + escapeHTML(title) + '">' +
+              '<span class="las-well-chip-name">' + escapeHTML(st.name) + '</span>' +
+              '<span class="las-well-chip-domain">' + (st.indexIsTime ? 'Tiempo' : 'Prof.') + '</span>' +
+              '<span class="las-well-chip-meta">' + escapeHTML(wellStatusMeta(st, now)) + '</span>' +
+              badge + '</button>';
+          }).join('');
+          chips.scrollLeft = scrollLeft;
+          chips.querySelectorAll('[data-well-idx]').forEach((btn) =>
+            btn.addEventListener('click', () => switchWell(Number(btn.dataset.wellIdx))));
+        }
+        renderRangeShortcuts();
+      }
+      // Clave de marca de revisión de un pozo (homónimos con sufijo de
+      // orden, igual que buildReviewSnapshot).
+      function wellReviewKey(w, idx) {
+        const base = (w.indexIsTime ? 'time' : 'depth') + '|' + wellDisplayName(w, idx) + '|' + (w.fileName || '');
+        let occurrence = 0;
+        for (let i = 0; i <= idx && i < lasWells.length; i++) {
+          const o = lasWells[i];
+          const ob = (o.indexIsTime ? 'time' : 'depth') + '|' + wellDisplayName(o, i) + '|' + (o.fileName || '');
+          if (ob === base) occurrence++;
+        }
+        return occurrence > 1 ? base + '|' + occurrence : base;
+      }
+      function reviewMarkForWell(idx) {
+        const mark = loadReviewMark();
+        if (!mark || !lasWells[idx]) return null;
+        const entry = mark.wells[wellReviewKey(lasWells[idx], idx)];
+        return entry ? { at: mark.at, entry } : null;
+      }
+      function reviewMarkSignature() {
+        const t = activeTimeIdx >= 0 ? reviewMarkForWell(activeTimeIdx) : null;
+        const d = activeDepthIdx >= 0 ? reviewMarkForWell(activeDepthIdx) : null;
+        return (t ? t.entry.fullMax : '') + '/' + (d ? d.entry.fullMax : '');
+      }
+      function setQuickRange(domain, top, bottom) {
+        const state = getState(domain);
+        if (!state) return;
+        const lo = Math.max(state.fullMin, Math.min(top, bottom));
+        const hi = Math.min(state.fullMax, Math.max(top, bottom));
+        if (!(hi > lo)) {
+          showNotice('Ese rango no tiene datos en ' + (domain === 'time' ? 'Tiempo' : 'Profundidad') +
+            ' (datos: ' + fullIndexLabel(state.fullMin, state) + ' a ' + fullIndexLabel(state.fullMax, state) + ').');
+          return;
+        }
+        state.rangeTop = lo;
+        state.rangeBottom = hi;
+        activeDomain = domain;
+        const tInput = el(domain === 'depth' ? 'lasTopInputDepth' : 'lasTopInputTime');
+        const bInput = el(domain === 'depth' ? 'lasBottomInputDepth' : 'lasBottomInputTime');
+        if (tInput) tInput.value = indexInputValue(lo, state);
+        if (bInput) bInput.value = indexInputValue(hi, state);
+        updateCanvases(domain);
+        updateFooterStatus();
+        scheduleWorkspaceSave();
+      }
+      function renderRangeShortcuts() {
+        const box = el('lasRangeShortcuts');
+        if (!box) return;
+        const cuts = userPrefs.shiftCuts;
+        const parts = [];
+        if (stateTime) {
+          parts.push('<span class="las-range-group-label">Tiempo</span>');
+          [1, 6, 12, 24].forEach((h) => parts.push(
+            '<button type="button" class="las-range-shortcut" data-range-kind="hours" data-hours="' + h +
+            '" title="Últimas ' + h + ' h hasta el último dato (' + escapeHTML(fullIndexLabel(stateTime.fullMax, stateTime)) + ')">' + h + ' h</button>'));
+          parts.push('<span class="las-range-sep" aria-hidden="true"></span>');
+          ['a', 'b'].forEach((which) => {
+            const win = U.shiftWindow(stateTime.fullMax, cuts, which);
+            parts.push('<button type="button" class="las-range-shortcut" data-range-kind="shift" data-shift="' + which +
+              '" title="Turno ' + win.label + ' según tus cortes (recortado a los datos; el turno que contiene el último dato o el más reciente de ese tipo)">Turno ' + win.label + '</button>');
+          });
+          parts.push('<button type="button" class="las-range-shortcut" data-range-kind="cuts" ' +
+            'title="Configurar tus cortes de turno (defecto 06:00/18:00, no oficiales)">Cortes…</button>');
+          if (activeTimeIdx >= 0 && reviewMarkForWell(activeTimeIdx)) {
+            parts.push('<button type="button" class="las-range-shortcut" data-range-kind="review" data-domain="time" ' +
+              'title="Desde el último dato de tu marca de revisión hasta el último dato actual">Desde mi revisión</button>');
+          }
+        }
+        if (stateDepth) {
+          if (parts.length) parts.push('<span class="las-range-sep" aria-hidden="true"></span>');
+          parts.push('<span class="las-range-group-label">Profundidad</span>');
+          [100, 500, 1000].forEach((m) => parts.push(
+            '<button type="button" class="las-range-shortcut" data-range-kind="meters" data-meters="' + m +
+            '" title="Últimos ' + m + ' m hasta el fondo (' + escapeHTML(U.fmtNum(stateDepth.fullMax, 1)) + ' m)">Últimos ' + m + ' m</button>'));
+          if (activeDepthIdx >= 0 && reviewMarkForWell(activeDepthIdx)) {
+            parts.push('<button type="button" class="las-range-shortcut" data-range-kind="review" data-domain="depth" ' +
+              'title="Desde el fondo de tu marca de revisión hasta el fondo actual">Desde mi revisión</button>');
+          }
+        }
+        box.innerHTML = parts.join('');
+      }
+      if (el('lasWellStripToggle')) el('lasWellStripToggle').addEventListener('click', () => {
+        userPrefs.wellStripCollapsed = !userPrefs.wellStripCollapsed;
+        saveUserPrefs();
+        wellStripSignature = '';
+        renderWellStrip();
+        redrawAfterPanelChange();
+      });
+      if (el('lasRangeShortcuts')) el('lasRangeShortcuts').addEventListener('click', (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-range-kind]') : null;
+        if (!btn) return;
+        const kind = btn.dataset.rangeKind;
+        if (kind === 'hours' && stateTime) {
+          const r = U.rangeEndingAt(stateTime.fullMin, stateTime.fullMax, Number(btn.dataset.hours) * 3600000);
+          setQuickRange('time', r.top, r.bottom);
+        } else if (kind === 'meters' && stateDepth) {
+          const r = U.rangeEndingAt(stateDepth.fullMin, stateDepth.fullMax, Number(btn.dataset.meters));
+          setQuickRange('depth', r.top, r.bottom);
+        } else if (kind === 'shift' && stateTime) {
+          const win = U.shiftWindow(stateTime.fullMax, userPrefs.shiftCuts, btn.dataset.shift);
+          if (win) setQuickRange('time', win.start, win.end);
+        } else if (kind === 'cuts') {
+          el('lasCutA').value = userPrefs.shiftCuts.a;
+          el('lasCutB').value = userPrefs.shiftCuts.b;
+          el('lasShiftCutsMsg').textContent = '';
+          openModal('lasShiftCutsModal');
+        } else if (kind === 'review') {
+          const domain = btn.dataset.domain;
+          const state = getState(domain);
+          const idx = domain === 'time' ? activeTimeIdx : activeDepthIdx;
+          const mark = reviewMarkForWell(idx);
+          if (!state || !mark) return;
+          if (!(mark.entry.fullMax < state.fullMax)) {
+            showNotice('Sin datos nuevos desde tu revisión en «' + wellDisplayName(state, idx) +
+              '»: el último dato sigue en ' + fullIndexLabel(state.fullMax, state) + '.');
+            return;
+          }
+          setQuickRange(domain, mark.entry.fullMax, state.fullMax);
+        }
+      });
+      if (el('lasShiftCutsSaveBtn')) el('lasShiftCutsSaveBtn').addEventListener('click', () => {
+        const a = el('lasCutA').value;
+        const b = el('lasCutB').value;
+        if (!a || !b || a === b) {
+          el('lasShiftCutsMsg').textContent = 'Elige dos cortes distintos (p. ej. 06:00 y 18:00).';
+          return;
+        }
+        userPrefs.shiftCuts = U.sanitizeShiftCuts({ a, b });
+        saveUserPrefs();
+        closeModal('lasShiftCutsModal');
+        wellStripSignature = '';
+        renderWellStrip();
+        showNotice('Cortes de turno guardados: ' + userPrefs.shiftCuts.a + ' y ' + userPrefs.shiftCuts.b +
+          ' (tus cortes, no oficiales).');
+      });
+      // Antigüedad de chips sin tocar la gráfica.
+      setInterval(() => { if (lasWells.length) renderWellStrip(); }, 30000);
 
       let hoverWrapRef = { depth: null, time: null };
       let trackWraps = { depth: [], time: [] };
@@ -750,6 +1041,10 @@
       }
       function closeModal(id) {
           const m = el(id); if (!m) return;
+          // Cerrar el lote (×, Esc o fuera) cancela sin aplicar nada.
+          if (id === 'lasBatchModal' && batchModalResolve) {
+            const resolve = batchModalResolve; batchModalResolve = null; resolve(null);
+          }
           m.style.display = 'none';
           if (modalReturnFocus && modalReturnFocus.focus) modalReturnFocus.focus();
       }
@@ -1177,6 +1472,131 @@
         return { parsed: null, usedFallback: true, needReread: false };
       }
 
+      /* Paquete D: lote de pozos con UNA sola confirmación resumen.
+         Se parsea todo primero (cancelar = no se aplica nada), se
+         empareja cada archivo con su pozo cargado por la identidad
+         existente (nombre WELL o nombre de archivo, mismo dominio) y
+         el usuario confirma el lote entero: actualizar (conserva
+         pistas/anotaciones/umbrales/vista), cargar separado o
+         descartar, archivo por archivo, sin confirm() por archivo.
+         Sin coincidencia exacta puede asignarlo a mano a un pozo del
+         mismo dominio (Excel renombrado del turno). */
+      let batchModalResolve = null;
+      function batchDiffNote(entry, targetIdx) {
+        const well = lasWells[targetIdx];
+        if (!well) return '';
+        const diff = U.diffWellUpdate(
+          { indexData: well.depth.data,
+            mnems: well.curves.filter((c) => c !== well.depth && !c.calculated).map((c) => c.mnem) },
+          { indexData: entry.parsed.depth.data,
+            mnems: entry.parsed.curves.filter((c) => c !== entry.parsed.depth).map((c) => c.mnem) });
+        const rangeTxt = entry.parsed.indexIsTime
+          ? U.formatDateTime(diff.newMin) + ' a ' + U.formatDateTime(diff.newMax)
+          : U.fmtNum(diff.newMin, 1) + ' a ' + U.fmtNum(diff.newMax, 1) + ' m';
+        return 'Filas ' + diff.oldRows.toLocaleString('es-MX') + ' → ' +
+          diff.newRows.toLocaleString('es-MX') + ' · rango nuevo ' + rangeTxt +
+          (diff.addedMnems.length ? ' · curvas nuevas: ' + diff.addedMnems.slice(0, 8).join(', ') : ' · sin curvas nuevas') +
+          (diff.removedMnems.length ? ' · ya no vienen: ' + diff.removedMnems.slice(0, 8).join(', ') : '') + '.';
+      }
+      function confirmBatchPlan(entries, plan) {
+        return new Promise((resolve) => {
+          batchModalResolve = resolve;
+          const body = el('lasBatchBody');
+          const msg = el('lasBatchMsg');
+          msg.textContent = '';
+          el('lasBatchIntro').textContent = entries.length === 1
+            ? 'Este archivo coincide con el pozo ya cargado. Elige actualizarlo conservando pistas, anotaciones, umbrales y vista, cargarlo separado para Comparar o descartarlo. Nada se aplica hasta pulsar «Aplicar lote».'
+            : 'Una sola confirmación para los ' + entries.length + ' archivos del lote. Actualizar conserva pistas, anotaciones, umbrales y vista del pozo; cargar separado lo deja listo para Comparar; descartar no lo carga. Nada se aplica hasta pulsar «Aplicar lote».';
+          body.innerHTML = entries.map((entry, i) => {
+            const p = plan[i];
+            const parsed = entry.parsed;
+            const range = U.indexRangeOf(parsed.depth.data);
+            const rangeTxt = parsed.indexIsTime
+              ? U.formatDateTime(range.min) + ' a ' + U.formatDateTime(range.max)
+              : U.fmtNum(range.min, 1) + ' a ' + U.fmtNum(range.max, 1) + ' m';
+            const wellName = (parsed.wellInfo && parsed.wellInfo.WELL) || '';
+            const options = lasWells.map((w, wi) => {
+              if (!!w.indexIsTime !== !!parsed.indexIsTime) return '';
+              const selected = p.action === 'update' && p.targetIdx === wi ? ' selected' : '';
+              return '<option value="update:' + wi + '"' + selected + '>Actualizar «' +
+                escapeHTML(wellDisplayName(w, wi)) + '» (' +
+                (w.indexIsTime ? 'Tiempo' : 'Profundidad') +
+                (w.fileName ? ' · ' + escapeHTML(w.fileName) : '') + ')</option>';
+            }).join('') +
+              '<option value="new"' + (p.action === 'new' ? ' selected' : '') + '>Cargar como pozo separado</option>' +
+              '<option value="discard"' + (p.action === 'discard' ? ' selected' : '') + '>Descartar (no cargar)</option>';
+            return '<div class="las-batch-row" data-batch-row="' + i + '">' +
+              '<div><div class="las-batch-file">' + escapeHTML(entry.file.name) + '</div>' +
+              '<div class="las-batch-meta">' + (parsed.indexIsTime ? 'Tiempo' : 'Profundidad') +
+              (wellName ? ' · pozo «' + escapeHTML(wellName) + '»' : '') + ' · ' +
+              range.totalRows.toLocaleString('es-MX') + ' filas · ' + escapeHTML(rangeTxt) +
+              ' · ' + parsed.curves.length + ' curvas</div></div>' +
+              '<select class="pxv-input" data-batch-select="' + i + '" aria-label="Qué hacer con ' +
+              escapeHTML(entry.file.name) + '">' + options + '</select>' +
+              '<div class="las-batch-note" data-batch-note="' + i + '"></div></div>';
+          }).join('');
+          const selects = Array.from(body.querySelectorAll('[data-batch-select]'));
+          const refreshNotes = () => {
+            const chosenTargets = selects.map((sel) =>
+              sel.value.startsWith('update:') ? Number(sel.value.slice(7)) : -1);
+            selects.forEach((sel, i) => {
+              const p = plan[i];
+              const note = body.querySelector('[data-batch-note="' + i + '"]');
+              let text = '';
+              let warn = false;
+              if (p.reason === 'match') {
+                text = 'Coincide con el pozo ya cargado «' +
+                  wellDisplayName(lasWells[p.targetIdx], p.targetIdx) + '» por nombre de pozo o de archivo. ';
+              } else if (p.reason === 'multiple') {
+                text = 'Coincide con ' + p.candidates.length + ' pozos cargados; se preseleccionó «' +
+                  wellDisplayName(lasWells[p.targetIdx], p.targetIdx) + '». Revisa que sea el correcto. ';
+                warn = true;
+              } else if (p.reason === 'duplicate-target') {
+                text = 'Otro archivo del lote ya actualiza «' +
+                  wellDisplayName(lasWells[p.targetIdx], p.targetIdx) +
+                  '» por defecto; este nace descartado para no pisarlo. ';
+                warn = true;
+              } else if (p.reason === 'duplicate-in-batch') {
+                text = 'Duplica a «' + entries[p.duplicateOf].file.name +
+                  '» dentro de este lote; nace descartado. Cárgalo separado solo si quieres compararlo. ';
+                warn = true;
+              } else if (lasWells.some((w) => !!w.indexIsTime === !!entries[i].parsed.indexIsTime)) {
+                text = 'Sin coincidencia exacta con un pozo cargado: asígnalo a un pozo del mismo dominio, cárgalo separado o descártalo. ';
+              } else {
+                text = 'No hay ningún pozo cargado de este dominio para actualizar: cárgalo separado o descártalo. ';
+              }
+              if (chosenTargets[i] >= 0) {
+                text += batchDiffNote(entries[i], chosenTargets[i]);
+                if (chosenTargets.filter((t) => t === chosenTargets[i]).length > 1) {
+                  text += ' ⚠ Otro archivo del lote también actualiza este pozo: cambia uno antes de aplicar.';
+                  warn = true;
+                }
+              }
+              note.textContent = text;
+              note.classList.toggle('is-warn', warn);
+            });
+          };
+          selects.forEach((sel) => sel.addEventListener('change', refreshNotes));
+          refreshNotes();
+          el('lasBatchApplyBtn').onclick = () => {
+            const choices = selects.map((sel) => sel.value.startsWith('update:')
+              ? { action: 'update', targetIdx: Number(sel.value.slice(7)) }
+              : { action: sel.value, targetIdx: -1 });
+            const targets = choices.filter((c) => c.action === 'update').map((c) => c.targetIdx);
+            if (new Set(targets).size !== targets.length) {
+              msg.textContent = 'Dos archivos actualizan el mismo pozo. Cambia uno a otro pozo, a carga separada o a descartar; no se aplicó nada.';
+              return;
+            }
+            const done = batchModalResolve;
+            batchModalResolve = null;
+            closeModal('lasBatchModal');
+            if (done) done(choices);
+          };
+          el('lasBatchCancelBtn').onclick = () => closeModal('lasBatchModal');
+          openModal('lasBatchModal');
+        });
+      }
+
       async function handleFiles(fileList, opts) {
         const updateIdx = opts && Number.isInteger(opts.updateIdx) ? opts.updateIdx : -1;
         let files = Array.from(fileList || []);
@@ -1210,17 +1630,47 @@
         if (cancelBtn) cancelBtn.addEventListener('click', onCancel);
         let fallbackNoted = false;
         let loadedAny = false;
+        const loadedDomains = new Set();
+        const mergeCheckbox = el('lasMergeCheckbox');
+        const mergeMode = updateIdx < 0 && Boolean(mergeCheckbox && mergeCheckbox.checked);
         // Primer minuto: favoritas/plantilla de equipo/habitual deben
         // estar cargadas antes de decidir la vista inicial.
         if (!serverTemplatesLoaded) { try { await loadServerTemplates(); } catch (_) { /* locales siguen */ } }
         try { await loadTemplatePrefs(); } catch (_) { /* sin prefs: no aplicar sola */ }
-        const loadedDomains = new Set();
-        try {
-          for (let currentIndex = 0; currentIndex < files.length; currentIndex++) {
-            if (cancelState.cancelled) {
-              summary.push('Carga cancelada por el usuario; se omitieron ' + (files.length - currentIndex) + ' archivo(s).');
-              break;
+        const entries = []; // {file, parsed, qualityLines} en staging
+        let parseCancelled = false;
+        const applyEntry = (entry, action, targetIdx) => {
+          const { file: f, parsed } = entry;
+          if (action === 'discard') {
+            summary.push(f.name + ': descartado en la confirmación del lote; no se cargó.');
+            return false;
+          }
+          summary.push.apply(summary, entry.qualityLines);
+          if (action === 'update') {
+            const upd = replaceWellData(targetIdx, parsed, f.name, true);
+            summary.push.apply(summary, upd.lines);
+            if (!upd.applied) return false;
+          } else {
+            const applied = applyParsed(parsed, f.name);
+            summary.push(f.name + ': cargado como pozo separado (' + parsed.curves.length + ' curvas).' +
+              (lasWells.length > 1 ? ' Usa «Comparar» en el explorador para superponerlo sin fusionar.' : ''));
+            if (applied && applied.quick) summary.push(applied.quick);
+            if (applied && applied.overflowMnems && applied.overflowMnems.length) {
+              summary.push('Aviso: ' + applied.overflowMnems.length + ' curva(s) no entraron en las pistas iniciales (máximo 8 pistas × 10): ' +
+                applied.overflowMnems.slice(0, 12).join(', ') + (applied.overflowMnems.length > 12 ? '…' : '') +
+                '. Están en el explorador; quita alguna de una pista y pulsa «+ Añadir».');
             }
+          }
+          loadedAny = true;
+          loadedDomains.add(parsed.indexIsTime ? 'time' : 'depth');
+          recordRecentFile(f.name, parsed);
+          return true;
+        };
+        try {
+          // Fase 1: parsear todo a staging. Cancelar aquí no aplica
+          // ningún archivo del lote (antes quedaba aplicado lo previo).
+          for (let currentIndex = 0; currentIndex < files.length; currentIndex++) {
+            if (cancelState.cancelled) { parseCancelled = true; break; }
             const f = files[currentIndex];
             if (f.size > MAX_FILE_BYTES) {
               summary.push(f.name + ': omitido, supera el máximo de 50 MB.');
@@ -1266,85 +1716,110 @@
               if (!parsed.depth || !parsed.depth.data || !parsed.depth.data.length) {
                 throw new Error('el archivo no trae filas de datos. Revisa el formato en Ayuda.');
               }
-              // El parte de calidad nunca tumba una carga ya parseada:
-              // si fallara, se avisa y el pozo queda cargado igual.
               let qualityLines = [];
               try { qualityLines = U.qualityReport(parsed, f.name).lines; }
               catch (qErr) { qualityLines = ['Calidad (' + f.name + '): no se pudo generar el parte (' + qErr.message + '); el archivo sí se cargó.']; }
-              summary.push.apply(summary, qualityLines);
-              loadedAny = true;
-              loadedDomains.add(parsed.indexIsTime ? 'time' : 'depth');
-              recordRecentFile(f.name, parsed);
-              const mergeCheckbox = el('lasMergeCheckbox');
-              const targetIdx = parsed.indexIsTime ? activeTimeIdx : activeDepthIdx;
-              // Actualizar pozo: reemplaza datos conservando vista.
-              // Gesto explícito («Actualizar…») o archivo que coincide
-              // con un pozo ya cargado (se pregunta; cancelar = pozo
-              // separado para Comparar). Nunca fusiona por defecto.
-              let updateTarget = -1;
-              let updatePreConfirmed = false;
-              if (updateIdx >= 0 && lasWells[updateIdx]) {
-                if (!!lasWells[updateIdx].indexIsTime !== !!parsed.indexIsTime) {
-                  summary.push(f.name + ': no actualiza «' + wellDisplayName(lasWells[updateIdx], updateIdx) +
-                    '» porque el dominio no coincide (' + (parsed.indexIsTime ? 'Tiempo' : 'Profundidad') +
-                    ' contra ' + (lasWells[updateIdx].indexIsTime ? 'Tiempo' : 'Profundidad') + '); no se cargó.');
-                  continue;
-                }
-                updateTarget = updateIdx;
-              } else if (!(mergeCheckbox && mergeCheckbox.checked)) {
-                const parsedName = (parsed.wellInfo && parsed.wellInfo.WELL) || '';
-                const matches = lasWells.map((w, i) => ({ w, i })).filter(({ w }) =>
-                  !!w.indexIsTime === !!parsed.indexIsTime &&
-                  ((parsedName && w.wellInfo && w.wellInfo.WELL === parsedName) || (f.name && w.fileName === f.name)));
-                if (matches.length) {
-                  const chosen = matches.find(({ i }) => i === targetIdx) || matches[0];
-                  if (confirm('«' + f.name + '» coincide con el pozo ya cargado «' + wellDisplayName(chosen.w, chosen.i) +
-                    '».\n\nAceptar: actualizarlo con este archivo conservando pistas, anotaciones, umbrales y vista.' +
-                    '\nCancelar: cargarlo como pozo separado para Comparar.')) {
-                    updateTarget = chosen.i;
-                    updatePreConfirmed = true;
-                  }
-                }
-              }
-              if (updateTarget >= 0) {
-                const upd = replaceWellData(updateTarget, parsed, f.name, updatePreConfirmed);
-                summary.push.apply(summary, upd.lines);
-                // Actualizar no dispara la plantilla habitual: la vista conservada manda.
-              } else if (mergeCheckbox && mergeCheckbox.checked && targetIdx >= 0 && lasWells[targetIdx]) {
-                const currentWellName = wellDisplayName(lasWells[targetIdx], targetIdx);
-                loadingStatus.textContent = 'Fusionando e interpolando sobre el índice activo…';
-                const renamed = await mergeParsedIntoActive(parsed, f.name, targetIdx, {
-                  isCancelled: () => cancelState.cancelled,
-                  onProgress: (frac, mnem) => {
-                    const pct = Math.min(99, Math.round(frac * 100));
-                    loadingBar.style.width = pct + '%';
-                    loadingStatus.textContent = 'Fusionando ' + mnem + '… ' + pct + '% (Cancelar carga detiene la fusión sin dejar curvas a medias)';
-                  },
-                });
-                summary.push(f.name + ': fusionado en el pozo activo ' + currentWellName + ' interpolando sobre su índice' +
-                  (renamed && renamed.length ? '; curvas renombradas por duplicado: ' + renamed.join(', ') : '') + '.');
-              } else {
-                if (mergeCheckbox && mergeCheckbox.checked && targetIdx < 0) {
-                  summary.push(f.name + ': «Fusionar» estaba marcado pero no hay pozo activo en ese dominio; se cargó como pozo nuevo.');
-                }
-                const applied = applyParsed(parsed, f.name);
-                summary.push(f.name + ': cargado como pozo separado (' + parsed.curves.length + ' curvas).' +
-                  (lasWells.length > 1 ? ' Usa «Comparar» en el explorador para superponerlo sin fusionar.' : ''));
-                if (applied && applied.quick) summary.push(applied.quick);
-                if (applied && applied.overflowMnems && applied.overflowMnems.length) {
-                  summary.push('Aviso: ' + applied.overflowMnems.length + ' curva(s) no entraron en las pistas iniciales (máximo 8 pistas × 10): ' +
-                    applied.overflowMnems.slice(0, 12).join(', ') + (applied.overflowMnems.length > 12 ? '…' : '') +
-                    '. Están en el explorador; quita alguna de una pista y pulsa «+ Añadir».');
-                }
-              }
+              entries.push({ file: f, parsed, qualityLines });
             } catch (err) {
-              if (err.message === 'cancelado') {
-                summary.push(f.name + ': carga cancelada.');
-                if (currentIndex + 1 < files.length) summary.push('Se omitieron ' + (files.length - currentIndex - 1) + ' archivo(s) restantes.');
-                break;
-              }
+              if (err.message === 'cancelado') { parseCancelled = true; break; }
               console.error(err);
               summary.push(f.name + ': no se pudo cargar. ' + err.message);
+            }
+          }
+          if (parseCancelled) {
+            summary.push('Carga cancelada; no se aplicó ningún archivo del lote.');
+          } else if (entries.length) {
+            loadingModal.style.display = 'none';
+            if (updateIdx >= 0) {
+              // Gesto explícito «Actualizar…»: un archivo, con su
+              // confirmación de diferencias de siempre.
+              const entry = entries[0];
+              if (!lasWells[updateIdx]) {
+                summary.push(entry.file.name + ': el pozo a actualizar ya no está cargado; no se cargó.');
+              } else if (!!lasWells[updateIdx].indexIsTime !== !!entry.parsed.indexIsTime) {
+                summary.push(entry.file.name + ': no actualiza «' + wellDisplayName(lasWells[updateIdx], updateIdx) +
+                  '» porque el dominio no coincide (' + (entry.parsed.indexIsTime ? 'Tiempo' : 'Profundidad') +
+                  ' contra ' + (lasWells[updateIdx].indexIsTime ? 'Tiempo' : 'Profundidad') + '); no se cargó.');
+              } else {
+                summary.push.apply(summary, entry.qualityLines);
+                const upd = replaceWellData(updateIdx, entry.parsed, entry.file.name, false);
+                summary.push.apply(summary, upd.lines);
+                if (upd.applied) {
+                  loadedAny = true;
+                  loadedDomains.add(entry.parsed.indexIsTime ? 'time' : 'depth');
+                  recordRecentFile(entry.file.name, entry.parsed);
+                }
+              }
+            } else if (mergeMode) {
+              // Fusionar es un gesto explícito distinto: se aplica en
+              // orden sobre el pozo activo, como antes.
+              for (const entry of entries) {
+                if (cancelState.cancelled) {
+                  summary.push('Fusión cancelada; los archivos ya fusionados quedan aplicados y el resto se omitió.');
+                  break;
+                }
+                const targetIdx = entry.parsed.indexIsTime ? activeTimeIdx : activeDepthIdx;
+                if (targetIdx >= 0 && lasWells[targetIdx]) {
+                  const currentWellName = wellDisplayName(lasWells[targetIdx], targetIdx);
+                  loadingModal.style.display = 'flex';
+                  loadingTitle.textContent = 'Fusionando archivo';
+                  loadingFileName.textContent = entry.file.name;
+                  loadingStatus.textContent = 'Fusionando e interpolando sobre el índice activo…';
+                  try {
+                    const renamed = await mergeParsedIntoActive(entry.parsed, entry.file.name, targetIdx, {
+                      isCancelled: () => cancelState.cancelled,
+                      onProgress: (frac, mnem) => {
+                        const pct = Math.min(99, Math.round(frac * 100));
+                        loadingBar.style.width = pct + '%';
+                        loadingStatus.textContent = 'Fusionando ' + mnem + '… ' + pct + '% (Cancelar carga detiene la fusión sin dejar curvas a medias)';
+                      },
+                    });
+                    summary.push.apply(summary, entry.qualityLines);
+                    summary.push(entry.file.name + ': fusionado en el pozo activo ' + currentWellName + ' interpolando sobre su índice' +
+                      (renamed && renamed.length ? '; curvas renombradas por duplicado: ' + renamed.join(', ') : '') + '.');
+                    loadedAny = true;
+                    loadedDomains.add(entry.parsed.indexIsTime ? 'time' : 'depth');
+                    recordRecentFile(entry.file.name, entry.parsed);
+                  } catch (err) {
+                    if (err.message === 'cancelado') {
+                      summary.push(entry.file.name + ': fusión cancelada sin dejar curvas a medias; el resto del lote se omitió.');
+                      break;
+                    }
+                    throw err;
+                  }
+                } else {
+                  summary.push(entry.file.name + ': «Fusionar» estaba marcado pero no hay pozo activo en ese dominio; se cargó como pozo nuevo.');
+                  applyEntry(entry, 'new', -1);
+                }
+              }
+            } else {
+              const plan = U.matchBatchPlan(
+                entries.map((e) => ({ fileName: e.file.name,
+                  wellName: (e.parsed.wellInfo && e.parsed.wellInfo.WELL) || '',
+                  indexIsTime: !!e.parsed.indexIsTime })),
+                lasWells.map((w, i) => ({ wellName: (w.wellInfo && w.wellInfo.WELL) || '',
+                  fileName: w.fileName || '', indexIsTime: !!w.indexIsTime })),
+                { time: activeTimeIdx, depth: activeDepthIdx });
+              const needsConfirm = lasWells.length > 0 &&
+                (entries.length > 1 || plan.some((p) => p.candidates.length));
+              if (needsConfirm) {
+                const preActive = { depth: activeDepthIdx, time: activeTimeIdx, domain: activeDomain };
+                const choices = await confirmBatchPlan(entries, plan);
+                if (!choices) {
+                  summary.push('Lote cancelado en la confirmación resumen; no se aplicó ningún archivo.');
+                } else {
+                  choices.forEach((choice, i) => applyEntry(entries[i], choice.action, choice.targetIdx));
+                  // Actualizar el turno no debe cambiar el pozo que
+                  // estabas mirando: se restaura el activo previo.
+                  if (preActive.depth >= 0 && lasWells[preActive.depth]) switchWell(preActive.depth);
+                  if (preActive.time >= 0 && lasWells[preActive.time]) switchWell(preActive.time);
+                  activeDomain = preActive.domain;
+                  wellStripSignature = '';
+                  renderWellStrip();
+                }
+              } else {
+                entries.forEach((entry) => applyEntry(entry, 'new', -1));
+              }
             }
           }
         } finally {
@@ -1356,8 +1831,6 @@
           updateFooterStatus(); refreshDataAge(); followLatestIfEnabled();
           scheduleWorkspaceSave();
           if (loadedAny) {
-            // Plantilla de una restauración solo-configuración: se
-            // aplica al primer archivo de su dominio, como se prometió.
             if (pendingConfigTemplate && loadedDomains.has(pendingConfigTemplate.domain)) {
               const pending = pendingConfigTemplate; pendingConfigTemplate = null;
               applyTemplateData(pending.data, pending.ref);
@@ -1367,7 +1840,6 @@
           }
         }
       }
-      if (fileInput) fileInput.addEventListener('change', e => handleFiles(e.target.files));
       if (el('lasUpdateFileInput')) el('lasUpdateFileInput').addEventListener('change', (e) => {
         const idx = pendingUpdateIdx;
         pendingUpdateIdx = -1;
@@ -1719,13 +2191,90 @@
       });
       if (el('lasPrintNowBtn')) el('lasPrintNowBtn').addEventListener('click', () => window.print());
 
-      // Paquete de turno en un clic: PNG + texto copiable + WhatsApp.
-      function shiftPackageData(domain, rangeMode) {
+      // Paquete de turno en un clic: PNG + texto copiable + compartir.
+      // Paquete D: tiempo+profundidad en una imagen/texto si ambos
+      // dominios están cargados, una línea por pozo cargado,
+      // excursiones de umbral incluibles y Web Share imagen+texto
+      // con respaldo copiar texto + descargar PNG + wa.me.
+      function excursionMinDuration(domain) {
+        return domain === 'time'
+          ? userPrefs.excursionMinTimeMin * 60000
+          : userPrefs.excursionMinDepthM;
+      }
+      const excursionsCache = new WeakMap();
+      function excursionsForEntries(state, domain, range) {
+        const minDuration = excursionMinDuration(domain);
+        const entries = visibleEntries(state, domain);
+        // Caché (como estadísticas Paquete C): abrir/copiar/compartir
+        // el paquete o reabrir umbrales no reescanea series grandes.
+        const cacheKey = [domain, range.top, range.bottom, minDuration,
+          entries.map((r) => r.key + ':' + r.style.thresholdMin + ':' + r.style.thresholdMax +
+            ':' + (r.style.multiplier || 1) + ':' + (r.style.offset || 0) + ':' + alignOffsetOf(r)).join('|')].join('#');
+        const cached = excursionsCache.get(state);
+        if (cached && cached.key === cacheKey && cached.refs.length === entries.length &&
+            cached.refs.every((d, i) => d === entries[i].curve.data)) {
+          return cached.result;
+        }
+        const at = (v) => state.indexIsTime ? U.formatDateTime(v) : U.fmtNum(v, 1) + ' m';
+        const lines = [];
+        const rows = [];
+        const byKey = {};
+        let anyThreshold = false;
+        let truncated = false;
+        entries.forEach((r) => {
+          const thr = U.sanitizeThresholds(r.style);
+          if (thr.thresholdMin == null && thr.thresholdMax == null) return;
+          anyThreshold = true;
+          const unit = r.style.customUnit || r.curve.unit || '';
+          const res = U.thresholdExcursions(r.indexData, r.curve.data, {
+            rangeTop: range.top, rangeBottom: range.bottom,
+            thresholdMin: thr.thresholdMin, thresholdMax: thr.thresholdMax,
+            multiplier: r.style.multiplier || 1, offset: r.style.offset || 0,
+            alignOffset: alignOffsetOf(r), minDuration, limit: 100,
+          });
+          lines.push(r.label + (unit ? ' (' + unit + ')' : '') + ': ' + res.filteredTotal +
+            ' excursión(es)' + (minDuration ? ' de al menos ' + U.formatIndexDuration(minDuration, state.indexIsTime) : '') +
+            ', tiempo total fuera ' + U.formatIndexDuration(res.filteredDuration, state.indexIsTime) +
+            (res.total !== res.filteredTotal
+              ? ' (' + res.total + ' sin filtro, ' + U.formatIndexDuration(res.totalDuration, state.indexIsTime) + ' en total)'
+              : '') + '.');
+          res.episodes.slice(0, 10).forEach((e) => {
+            lines.push('  ' + r.label + ' ' + (e.side === 'alto' ? 'sobre el máximo' : 'bajo el mínimo') +
+              ' ' + at(e.start) + '–' + at(e.end) + ' · ' +
+              U.formatIndexDuration(e.duration, state.indexIsTime) +
+              ' · máx desvío ' + U.fmtNum(e.maxDeviation) + (unit ? ' ' + unit : '') +
+              ' (extremo ' + U.fmtNum(e.extreme) + (unit ? ' ' + unit : '') + ' en ' + at(e.extremeAt) + ')' +
+              (U.excursionFlagsText(e) ? ' · ' + U.excursionFlagsText(e) : ''));
+          });
+          if (res.filteredTotal > 10) {
+            lines.push('  ' + r.label + ': … y ' + (res.filteredTotal - 10) +
+              ' excursión(es) más (ver Cruces y excursiones en el visor).');
+          }
+          byKey[r.key] = res;
+          if (res.filteredTotal > res.episodes.length) truncated = true;
+          res.episodes.forEach((e) => rows.push(Object.assign({}, e, { label: r.label, unit })));
+        });
+        const result = {
+          lines: anyThreshold ? lines : [],
+          rows, byKey, truncated,
+          anyThreshold,
+          note: minDuration
+            ? 'duración mínima ' + U.formatIndexDuration(minDuration, state.indexIsTime)
+            : 'sin duración mínima',
+        };
+        excursionsCache.set(state, { key: cacheKey,
+          refs: entries.map((r) => r.curve.data), result });
+        return result;
+      }
+      function shiftSection(domain, rangeMode, includeExcursions, allowSelectionFallback) {
         const state = exportDomainState(domain);
         if (!state) return null;
         const hasSelection = Boolean(state.selection && state.selection.start !== state.selection.end);
-        if (rangeMode === 'selection' && !hasSelection) return { error: 'No hay selección medida en ese dominio: arrastra sobre una pista o elige rango visible.' };
-        const range = rangeForExport(state, rangeMode === 'selection' ? 'selection' : 'visible');
+        if (rangeMode === 'selection' && !hasSelection && !allowSelectionFallback) {
+          return { error: 'No hay selección medida en ese dominio: arrastra sobre una pista o elige rango visible.' };
+        }
+        const effectiveMode = rangeMode === 'selection' && hasSelection ? 'selection' : 'visible';
+        const range = rangeForExport(state, effectiveMode);
         const events = U.sanitizeAnnotations(state.annotations || [])
           .filter((a) => a.val >= range.top && a.val <= range.bottom)
           .map((a) => (a.domain === 'time' ? U.formatDateTime(a.val) : U.fmtNum(a.val, 1) + ' m') +
@@ -1736,16 +2285,39 @@
             mean: st.mean, min: st.min, max: st.max, n: st.n,
             note: alignNote(r, state) || (r.style.smoothing ? 'suavizada en vista; estadística sobre datos reales' : '') };
         });
+        const exc = includeExcursions ? excursionsForEntries(state, domain, range) : null;
+        return {
+          state, domain, rangeMode: effectiveMode,
+          section: {
+            wellName: wellDisplayName(state, domain === 'time' ? activeTimeIdx : activeDepthIdx),
+            fileName: state.fileName, indexIsTime: state.indexIsTime,
+            rangeTop: range.top, rangeBottom: range.bottom,
+            rangeLabel: effectiveMode === 'selection' ? 'selección medida'
+              : (rangeMode === 'selection' ? 'rango visible (sin selección en este dominio)' : 'rango visible'),
+            events, stats,
+            excursions: exc ? exc.lines : undefined,
+            excursionNote: exc ? exc.note : undefined,
+          },
+        };
+      }
+      function shiftPackageData(domain, rangeMode) {
+        const includeExcursions = !el('lasShiftExcursions') || el('lasShiftExcursions').checked;
+        const domains = domain === 'both' ? ['time', 'depth'] : [domain];
+        if (domain === 'both' && (!stateTime || !stateDepth)) {
+          return { error: 'Ambos dominios requiere un pozo de tiempo y uno de profundidad cargados y activos.' };
+        }
+        const parts = domains.map((d) => shiftSection(d, rangeMode, includeExcursions, domain === 'both'));
+        if (parts.some((part) => !part)) return null;
+        const failed = parts.find((part) => part.error);
+        if (failed) return failed;
+        const now = Date.now();
         const text = U.shiftPackageText({
-          wellName: wellDisplayName(state, domain === 'time' ? activeTimeIdx : activeDepthIdx),
-          fileName: state.fileName, indexIsTime: state.indexIsTime,
-          rangeTop: range.top, rangeBottom: range.bottom,
-          rangeLabel: rangeMode === 'selection' ? 'selección medida' : 'rango visible',
-          generatedAt: U.formatDateTime(Date.now()), username: currentUsername,
-          events, stats,
+          sections: parts.map((part) => part.section),
+          wellsSummary: lasWells.map((w, i) => wellSummaryLine(w, i, now)),
+          generatedAt: U.formatDateTime(now), username: currentUsername,
           notes: [dataAgeText()].filter(Boolean),
         });
-        return { state, domain, rangeMode, text };
+        return { state: parts[0].state, domain, rangeMode, text, parts };
       }
       function refreshShiftPackage() {
         const domain = el('lasShiftDomain').value;
@@ -1763,26 +2335,66 @@
         el('lasShiftWhatsApp').href = U.whatsappShareUrl(data.text);
         return data;
       }
+      // Imagen multi-dominio: tiempo arriba y profundidad abajo, cada
+      // una con su encabezado/leyenda, en un solo PNG.
+      function composeMultiReportCanvas(rangeMode) {
+        const outs = ['time', 'depth'].map((domain) => {
+          const state = exportDomainState(domain);
+          const hasSelection = Boolean(state && state.selection && state.selection.start !== state.selection.end);
+          return composeReportCanvas(domain, rangeMode === 'selection' && hasSelection ? 'selection' : 'visible');
+        });
+        if (outs.some((o) => !o)) return null;
+        const W = Math.max(outs[0].canvas.width, outs[1].canvas.width);
+        const gap = 24;
+        const canvas = document.createElement('canvas');
+        canvas.width = W;
+        canvas.height = outs[0].canvas.height + gap + outs[1].canvas.height;
+        const ctx = canvas.getContext('2d');
+        const light = document.documentElement.dataset.theme === 'light';
+        ctx.fillStyle = light ? '#ffffff' : '#0a0a0a';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(outs[0].canvas, 0, 0);
+        ctx.drawImage(outs[1].canvas, 0, outs[0].canvas.height + gap);
+        return { canvas, state: outs[0].state, domain: 'both' };
+      }
       function shiftCanvasBlob() {
         const data = refreshShiftPackage();
         if (!data) return Promise.resolve(null);
-        const out = composeReportCanvas(data.domain, data.rangeMode);
+        const out = data.domain === 'both'
+          ? composeMultiReportCanvas(data.rangeMode)
+          : composeReportCanvas(data.domain, data.rangeMode);
         if (!out) { el('lasShiftMsg').textContent = 'No se pudo generar la imagen del tramo.'; return Promise.resolve(null); }
-        return new Promise((resolve) => out.canvas.toBlob(resolve, 'image/png'));
+        return new Promise((resolve) => out.canvas.toBlob(resolve, 'image/png'))
+          .then((blob) => blob ? { blob, data } : null);
+      }
+      function shiftFilename(data) {
+        if (data.domain === 'both') {
+          return U.safeFilename(wellDisplayName(stateTime, activeTimeIdx) + '-' +
+            wellDisplayName(stateDepth, activeDepthIdx) + '-turno-ambos', 'perseus-turno-ambos') + '.png';
+        }
+        return U.safeFilename(wellDisplayName(data.state, 0) + '-' + data.domain + '-turno', 'perseus-turno') + '.png';
       }
       if (el('lasShiftBtn')) el('lasShiftBtn').addEventListener('click', () => {
         if (!stateDepth && !stateTime) { showNotice('Carga datos primero para el paquete de turno.'); return; }
         const sel = el('lasShiftDomain');
         sel.querySelector('option[value="depth"]').disabled = !stateDepth;
         sel.querySelector('option[value="time"]').disabled = !stateTime;
-        sel.value = preferredDomain();
-        const st = exportDomainState(sel.value);
-        el('lasShiftRange').value = st && st.selection && st.selection.start !== st.selection.end ? 'selection' : 'visible';
+        sel.querySelector('option[value="both"]').disabled = !(stateDepth && stateTime);
+        sel.value = stateDepth && stateTime ? 'both' : preferredDomain();
+        const anySelection = [stateDepth, stateTime].some((st) =>
+          st && st.selection && st.selection.start !== st.selection.end);
+        el('lasShiftRange').value = anySelection ? 'selection' : 'visible';
+        if (el('lasShiftExcursions')) el('lasShiftExcursions').checked = userPrefs.includeExcursions;
         refreshShiftPackage();
         openModal('lasShiftModal');
       });
       ['lasShiftDomain', 'lasShiftRange'].forEach((id) => {
         if (el(id)) el(id).addEventListener('change', refreshShiftPackage);
+      });
+      if (el('lasShiftExcursions')) el('lasShiftExcursions').addEventListener('change', (e) => {
+        userPrefs.includeExcursions = Boolean(e.target.checked);
+        saveUserPrefs();
+        refreshShiftPackage();
       });
       if (el('lasShiftCopyTextBtn')) el('lasShiftCopyTextBtn').addEventListener('click', async () => {
         const data = refreshShiftPackage();
@@ -1797,28 +2409,65 @@
         }
       });
       if (el('lasShiftDownloadBtn')) el('lasShiftDownloadBtn').addEventListener('click', async () => {
-        const blob = await shiftCanvasBlob();
-        if (!blob) return;
-        const domain = el('lasShiftDomain').value;
-        const state = exportDomainState(domain);
-        downloadBlob(blob, U.safeFilename(wellDisplayName(state, 0) + '-' + domain + '-turno', 'perseus-turno') + '.png');
+        const out = await shiftCanvasBlob();
+        if (!out) return;
+        downloadBlob(out.blob, shiftFilename(out.data));
         el('lasShiftMsg').textContent = 'PNG del paquete descargado.';
       });
       if (el('lasShiftCopyImageBtn')) el('lasShiftCopyImageBtn').addEventListener('click', async () => {
-        const blob = await shiftCanvasBlob();
-        if (!blob) return;
+        const out = await shiftCanvasBlob();
+        if (!out) return;
         try {
           if (!navigator.clipboard || !navigator.clipboard.write || typeof ClipboardItem === 'undefined') {
             throw new Error('sin-portapapeles-imagen');
           }
-          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': out.blob })]);
           el('lasShiftMsg').textContent = 'Imagen copiada al portapapeles: pégala en el chat o reporte.';
         } catch (_) {
-          const domain = el('lasShiftDomain').value;
-          const state = exportDomainState(domain);
-          downloadBlob(blob, U.safeFilename(wellDisplayName(state, 0) + '-' + domain + '-turno', 'perseus-turno') + '.png');
+          downloadBlob(out.blob, shiftFilename(out.data));
           el('lasShiftMsg').textContent = 'Este navegador no permite copiar la imagen: se descargó el PNG para adjuntarlo.';
         }
+      });
+      // Web Share imagen+texto (WhatsApp en tablet/celular cuando el
+      // navegador lo permite). Respaldo actual si no: copiar texto +
+      // descargar PNG + enlace wa.me con el texto. Nada automático:
+      // el usuario elige destino en el menú del sistema.
+      if (el('lasShiftShareBtn')) el('lasShiftShareBtn').addEventListener('click', async () => {
+        const out = await shiftCanvasBlob();
+        if (!out) return;
+        const { blob, data } = out;
+        const msg = el('lasShiftMsg');
+        // Texto copiado por si la app destino ignora el texto compartido.
+        let copied = false;
+        try { await navigator.clipboard.writeText(data.text); copied = true; } catch (_) {}
+        const file = typeof File !== 'undefined'
+          ? new File([blob], shiftFilename(data), { type: 'image/png' }) : null;
+        const shareData = file ? { files: [file], text: data.text, title: 'Perseus — Paquete de turno' } : null;
+        const canShareFiles = Boolean(shareData && navigator.share &&
+          (!navigator.canShare || navigator.canShare(shareData)));
+        if (canShareFiles) {
+          try {
+            await navigator.share(shareData);
+            msg.textContent = 'Compartido desde el menú del navegador.' +
+              (copied ? ' El texto también quedó copiado por si la app no lo incluyó.' : '');
+            return;
+          } catch (err) {
+            if (err && err.name === 'AbortError') {
+              msg.textContent = 'Compartir cancelado; no se envió nada.' +
+                (copied ? ' El texto quedó copiado.' : '');
+              return;
+            }
+            // Otro fallo: cae al respaldo de abajo.
+          }
+        }
+        downloadBlob(blob, shiftFilename(data));
+        if (!copied) {
+          const ta = el('lasShiftText');
+          ta.focus(); ta.select();
+        }
+        msg.textContent = 'Este navegador no permite compartir imagen+texto: ' +
+          (copied ? 'texto copiado' : 'texto seleccionado para copiar con Ctrl+C') +
+          ' y PNG descargado. Abre WhatsApp con el botón de abajo y adjunta el PNG.';
       });
 
       // Cruces de umbral, extremos y marca de revisión local por usuario.
@@ -1858,20 +2507,35 @@
         });
         return { at: new Date().toISOString(), wells };
       }
+      let reviewMarkCache = { key: null, raw: null, value: null };
       function loadReviewMark() {
         const key = reviewKey();
         if (!key) return null;
         try {
-          const raw = JSON.parse(localStorage.getItem(key) || 'null');
-          return raw && raw.at && raw.wells ? raw : null;
+          const rawText = localStorage.getItem(key);
+          if (reviewMarkCache.key === key && reviewMarkCache.raw === rawText) {
+            return reviewMarkCache.value;
+          }
+          const raw = JSON.parse(rawText || 'null');
+          const value = raw && raw.at && raw.wells ? raw : null;
+          reviewMarkCache = { key, raw: rawText, value };
+          return value;
         } catch (_) { return null; }
       }
+      let lastExcursionExport = null; // {domain, rows, lines, range, state}
       function renderThresholdPanel() {
         const domain = el('lasThresholdDomain').value;
         const scope = el('lasThresholdScope').value;
         const state = exportDomainState(domain);
         const list = el('lasThresholdList');
         const msg = el('lasThresholdMsg');
+        // Duración mínima de excursión de este dominio (persistida).
+        const minInput = el('lasExcursionMin');
+        if (minInput && document.activeElement !== minInput) {
+          minInput.value = domain === 'time' ? userPrefs.excursionMinTimeMin : userPrefs.excursionMinDepthM;
+        }
+        if (el('lasExcursionMinUnit')) el('lasExcursionMinUnit').textContent = domain === 'time' ? 'min' : 'm';
+        lastExcursionExport = null;
         // Qué cambió desde la última revisión (marca local por usuario).
         const mark = loadReviewMark();
         const reviewBox = el('lasReviewBox');
@@ -1905,6 +2569,10 @@
           list.innerHTML = '<p class="pxv-help-note">Ninguna curva visible tiene umbral en este dominio. Pon umbral mín/máx en la configuración de pista (engrane) y vuelve aquí. El umbral es referencia visual, no alarma certificada.</p>';
           return;
         }
+        const excursionData = excursionsForEntries(state, domain, range);
+        lastExcursionExport = { domain, rows: excursionData.rows,
+          lines: excursionData.lines, range, state, note: excursionData.note,
+          truncated: excursionData.truncated };
         list.innerHTML = withThreshold.map((r, ri) => {
           const thr = U.sanitizeThresholds(r.style);
           const opts = { rangeTop: range.top, rangeBottom: range.bottom,
@@ -1913,24 +2581,45 @@
             alignOffset: alignOffsetOf(r), limit: 100 };
           const crossings = U.thresholdCrossings(r.indexData, r.curve.data, opts);
           const extremes = U.extremesInRange(r.indexData, r.curve.data, opts);
+          const exc = excursionData.byKey[r.key] || U.thresholdExcursions(r.indexData, r.curve.data,
+            Object.assign({}, opts, { minDuration: excursionMinDuration(domain) }));
           const unit = r.style.customUnit || r.curve.unit || '';
           const thrTxt = [thr.thresholdMin != null ? 'mín ' + U.fmtNum(thr.thresholdMin) : '',
             thr.thresholdMax != null ? 'máx ' + U.fmtNum(thr.thresholdMax) : ''].filter(Boolean).join(' · ');
           return '<div class="las-threshold-curve"><div class="las-threshold-head"><b>' + escapeHTML(r.label) +
             (unit ? ' (' + escapeHTML(unit) + ')' : '') + '</b><span>Umbral ' + escapeHTML(thrTxt) +
             (alignOffsetOf(r) ? ' · ' + escapeHTML(alignNote(r, state)) : '') + '</span></div>' +
-            '<div class="pxv-help-note">' + (crossings.total || crossings.length) + ' cruce(s) en el rango; tras un hueco de datos no se inventa el cruce.</div>' +
+            '<div class="pxv-help-note"><b>' + exc.filteredTotal + ' excursión(es)</b>' +
+            (exc.minDuration ? ' de al menos ' + U.formatIndexDuration(exc.minDuration, state.indexIsTime) : '') +
+            ' · tiempo total fuera <b>' + U.formatIndexDuration(exc.filteredDuration, state.indexIsTime) + '</b>' +
+            (exc.total !== exc.filteredTotal
+              ? ' (' + exc.total + ' sin filtro, ' + U.formatIndexDuration(exc.totalDuration, state.indexIsTime) + ' en total)'
+              : '') +
+            ' · ' + (crossings.total || crossings.length) + ' cruce(s); tras un hueco de datos no se inventa el cruce ni se prolonga el episodio.</div>' +
+            (exc.episodes.length
+              ? '<ul class="las-excursion-list">' + exc.episodes.slice(0, 20).map((e) =>
+                  '<li><button type="button" class="las-crossing-btn" data-thr-go="' + e.start + '">' +
+                  escapeHTML(at(e.start)) + '–' + escapeHTML(at(e.end)) + '</button> ' +
+                  (e.side === 'alto' ? 'sobre el máximo' : 'bajo el mínimo') + ' · ' +
+                  U.formatIndexDuration(e.duration, state.indexIsTime) +
+                  ' · máx desvío ' + U.fmtNum(e.maxDeviation) + (unit ? ' ' + escapeHTML(unit) : '') +
+                  ' (extremo ' + U.fmtNum(e.extreme) + (unit ? ' ' + escapeHTML(unit) : '') +
+                  ' en ' + escapeHTML(at(e.extremeAt)) + ')' +
+                  (U.excursionFlagsText(e) ? ' · ' + escapeHTML(U.excursionFlagsText(e)) : '') + '</li>').join('') + '</ul>' +
+                (exc.filteredTotal > 20 ? '<p class="pxv-help-note">… y ' + (exc.filteredTotal - 20) + ' excursión(es) más en el rango (total ' + exc.filteredTotal + ').</p>' : '')
+              : '<p class="pxv-help-note">Sin excursiones' + (exc.minDuration ? ' de esa duración mínima' : '') + ' en el rango elegido.</p>') +
             '<div class="las-threshold-actions">' +
             (crossings.length ? '<button type="button" class="las-demo-btn" data-thr-go="' + crossings[0].x + '">Ir al primer cruce (' + escapeHTML(at(crossings[0].x)) + ')</button>' : '') +
             (extremes.n ? '<button type="button" class="las-demo-btn" data-thr-go="' + extremes.maxAt + '">Ir al máximo ' + U.fmtNum(extremes.max) + ' (' + escapeHTML(at(extremes.maxAt)) + ')</button>' +
               '<button type="button" class="las-demo-btn" data-thr-go="' + extremes.minAt + '">Ir al mínimo ' + U.fmtNum(extremes.min) + ' (' + escapeHTML(at(extremes.minAt)) + ')</button>' : '') +
             '</div>' +
             (crossings.length
-              ? '<ul class="las-crossing-list">' + crossings.slice(0, 20).map((c) =>
+              ? '<details><summary class="pxv-help-note">Ver cruces (' + (crossings.total || crossings.length) + ')</summary>' +
+                '<ul class="las-crossing-list">' + crossings.slice(0, 20).map((c) =>
                   '<li><button type="button" class="las-crossing-btn" data-thr-go="' + c.x + '">' +
                   escapeHTML(at(c.x)) + '</button> ' + escapeHTML(c.direction) + ' (' + U.fmtNum(c.level) +
                   (unit ? ' ' + escapeHTML(unit) : '') + '): ' + U.fmtNum(c.from) + ' → ' + U.fmtNum(c.to) + '</li>').join('') + '</ul>' +
-                ((crossings.total || crossings.length) > 20 ? '<p class="pxv-help-note">… y ' + ((crossings.total || crossings.length) - 20) + ' cruce(s) más en el rango (total ' + (crossings.total || crossings.length) + ').</p>' : '')
+                ((crossings.total || crossings.length) > 20 ? '<p class="pxv-help-note">… y ' + ((crossings.total || crossings.length) - 20) + ' cruce(s) más en el rango (total ' + (crossings.total || crossings.length) + ').</p>' : '') + '</details>'
               : '<p class="pxv-help-note">Sin cruces en el rango elegido.</p>') +
             '</div>';
         }).join('');
@@ -1940,7 +2629,7 @@
         }));
       }
       if (el('lasThresholdBtn')) el('lasThresholdBtn').addEventListener('click', () => {
-        if (!stateDepth && !stateTime) { showNotice('Carga datos primero para ver cruces de umbral.'); return; }
+        if (!stateDepth && !stateTime) { showNotice('Carga datos primero para ver cruces y excursiones de umbral.'); return; }
         const sel = el('lasThresholdDomain');
         sel.querySelector('option[value="depth"]').disabled = !stateDepth;
         sel.querySelector('option[value="time"]').disabled = !stateTime;
@@ -1953,12 +2642,61 @@
       ['lasThresholdDomain', 'lasThresholdScope'].forEach((id) => {
         if (el(id)) el(id).addEventListener('change', renderThresholdPanel);
       });
+      if (el('lasExcursionMin')) el('lasExcursionMin').addEventListener('change', (e) => {
+        const domain = el('lasThresholdDomain').value;
+        const value = Number(e.target.value);
+        if (!isFinite(value) || value < 0) {
+          el('lasThresholdMsg').textContent = 'Duración mínima inválida: usa 0 o un número positivo.';
+          e.target.value = domain === 'time' ? userPrefs.excursionMinTimeMin : userPrefs.excursionMinDepthM;
+          return;
+        }
+        if (domain === 'time') userPrefs.excursionMinTimeMin = Math.min(value, 10080);
+        else userPrefs.excursionMinDepthM = Math.min(value, 100000);
+        saveUserPrefs();
+        renderThresholdPanel();
+      });
+      if (el('lasExcursionsCopyBtn')) el('lasExcursionsCopyBtn').addEventListener('click', async () => {
+        renderThresholdPanel();
+        const data = lastExcursionExport;
+        if (!data || !data.lines.length) {
+          el('lasThresholdMsg').textContent = 'No hay excursiones que copiar en este dominio y rango.';
+          return;
+        }
+        const at = (v) => data.state.indexIsTime ? U.formatDateTime(v) : U.fmtNum(v, 1) + ' m';
+        const text = ['PERSEUS — Excursiones de umbral',
+          'Pozo: ' + wellDisplayName(data.state, data.domain === 'time' ? activeTimeIdx : activeDepthIdx) +
+            ' · ' + (data.state.indexIsTime ? 'Tiempo' : 'Profundidad') +
+            ' · Rango: ' + at(data.range.top) + ' a ' + at(data.range.bottom) +
+            ' (' + data.note + ')',
+          ''].concat(data.lines.map((l) => '- ' + l)).join('\n');
+        try {
+          await navigator.clipboard.writeText(text);
+          el('lasThresholdMsg').textContent = 'Excursiones copiadas para pegar en el reporte o chat.';
+        } catch (_) {
+          el('lasThresholdMsg').textContent = 'El navegador no dejó copiar solo; usa «CSV excursiones» o el paquete de turno.';
+        }
+      });
+      if (el('lasExcursionsCsvBtn')) el('lasExcursionsCsvBtn').addEventListener('click', () => {
+        renderThresholdPanel();
+        const data = lastExcursionExport;
+        if (!data || !data.rows.length) {
+          el('lasThresholdMsg').textContent = 'No hay excursiones que exportar en este dominio y rango.';
+          return;
+        }
+        const csv = U.excursionsCsv(data.rows, data.state.indexIsTime);
+        downloadBlob(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' }),
+          U.safeFilename(wellDisplayName(data.state, 0) + '-' + data.domain + '-excursiones', 'perseus-excursiones') + '.csv');
+        el('lasThresholdMsg').textContent = 'CSV de excursiones descargado (' + data.rows.length + ' episodio(s)' +
+          (data.truncated ? '; alguna curva superó 100 episodios y el CSV trae los primeros 100 por curva' : '') + ').';
+      });
       if (el('lasReviewMarkBtn')) el('lasReviewMarkBtn').addEventListener('click', () => {
         const key = reviewKey();
         if (!key) { showNotice('Espera a que cargue tu sesión para marcar la revisión.'); return; }
         try {
           localStorage.setItem(key, JSON.stringify(buildReviewSnapshot()));
-          showNotice('Revisión marcada: al volver, «Cruces de umbral y revisión» mostrará qué cambió.');
+          showNotice('Revisión marcada: al volver, «Cruces y excursiones de umbral» mostrará qué cambió y tendrás el atajo «Desde mi revisión».');
+          wellStripSignature = '';
+          renderWellStrip();
           renderThresholdPanel();
         } catch (_) {
           showNotice('No se pudo guardar la marca de revisión en este navegador.');
@@ -2920,7 +3658,7 @@
       function updateFooterStatus() {
           const f = el('lasFooterStatus');
           if (!f) return;
-          if (!lasWells.length) { f.textContent = 'Sin datos cargados.'; return; }
+          if (!lasWells.length) { f.textContent = 'Sin datos cargados.'; renderWellStrip(); return; }
           const parts = [lasWells.length + (lasWells.length === 1 ? ' pozo cargado' : ' pozos cargados')];
           [['Profundidad', stateDepth], ['Tiempo', stateTime]].forEach(([label, st]) => {
               if (st && (st.rangeTop > st.fullMin || st.rangeBottom < st.fullMax)) {
@@ -2930,6 +3668,7 @@
           });
           f.textContent = parts.join(' · ');
           f.title = f.textContent;
+          renderWellStrip();
       }
       (function initSessionBar() {
           const banner = el('lasSessionBanner');
@@ -3467,6 +4206,8 @@
         renderTracks(d);
         renderCurveList();
         renderBoxCards();
+        wellStripSignature = '';
+        renderWellStrip();
         scheduleWorkspaceSave();
         const missingTxt = missingOwn.length
           ? ' Curvas de la plantilla ausentes en este pozo (omitidas): ' +
@@ -3698,7 +4439,7 @@
             if (!state.curveStyles[r.key]) state.curveStyles[r.key] = {};
             state.curveStyles[r.key].alignOffset = U.sanitizeAlignOffset(raw, state.indexIsTime);
          });
-         closeModal('lasConfigModal'); renderCurveList(); renderTracks(domain); renderBoxCards(); scheduleWorkspaceSave();
+         closeModal('lasConfigModal'); renderCurveList(); renderTracks(domain); renderBoxCards(); wellStripSignature = ''; renderWellStrip(); scheduleWorkspaceSave();
       }
 
       if(el('lasBoxConfigBtn')) el('lasBoxConfigBtn').addEventListener('click', () => {

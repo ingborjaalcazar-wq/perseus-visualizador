@@ -506,7 +506,7 @@ console.log('\n-- Paquete 1: P1 fusionar / borrar pozo --');
 check('P1-2 fusionar NO viene marcado', !viewerHtml.includes('id="lasMergeCheckbox" checked')
   && viewerHtml.includes('Fusionar en el pozo activo'));
 check('P1-2 fusionar solo en pozo activo, sin buscar homónimo',
-  viewerJs.includes('await mergeParsedIntoActive(parsed, f.name, targetIdx, {')
+  viewerJs.includes('await mergeParsedIntoActive(entry.parsed, entry.file.name, targetIdx, {')
   && !viewerJs.includes('realTargetIdx'));
 check('P1-7 borrar pozo en explorador con confirmación', viewerJs.includes('function deleteWell(idx)')
   && viewerJs.includes('las-delete-well-btn') && viewerJs.includes('Borrar pozo'));
@@ -945,7 +945,7 @@ console.log('\n-- Paquete 3: version consistente en todos los sitios --');
 {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version;
-  check('version Paquete C 1.6.1 (cierre 1.7.0 en Paquete E)', version === '1.6.1');
+  check('version Paquete D 1.6.2 (cierre 1.7.0 en Paquete E)', version === '1.6.2');
   const sites = {
     'public/viewer.html': viewerHtml,
     'public/index.html': indexHtml,
@@ -1403,6 +1403,163 @@ console.log('\n-- Paquete C (cuarta revisión): rendimiento con datos grandes --
     && viewerJs.includes('registro único anterior a Paquete C')
     && viewerJs.includes('wsDeleteAll(key)'));
 }
+
+console.log('\n-- Paquete D (cuarta revisión): turno 7 pozos --');
+{
+  // 1) Emparejado de lote: identidad existente, activo preferido,
+  // sin inventar coincidencias y sin pisarse entre archivos.
+  const wellsD = [
+    { wellName: 'ESAH 24', fileName: 'esah24.xlsx', indexIsTime: true },
+    { wellName: 'TENTOK 6', fileName: 'tentok6.xlsx', indexIsTime: true },
+    { wellName: 'ESAH 24', fileName: 'esah24.las', indexIsTime: false },
+    { wellName: 'HOMONIMO', fileName: 'h1.xlsx', indexIsTime: true },
+    { wellName: 'HOMONIMO', fileName: 'h2.xlsx', indexIsTime: true },
+  ];
+  const planD = U.matchBatchPlan([
+    { fileName: 'esah24-turno.xlsx', wellName: 'ESAH 24', indexIsTime: true },
+    { fileName: 'tentok6.xlsx', wellName: '', indexIsTime: true },
+    { fileName: 'renombrado.xlsx', wellName: '', indexIsTime: true },
+    { fileName: 'esah24-otra.xlsx', wellName: 'ESAH 24', indexIsTime: true },
+    { fileName: 'renombrado.xlsx', wellName: '', indexIsTime: true },
+    { fileName: 'h.xlsx', wellName: 'HOMONIMO', indexIsTime: true },
+    { fileName: 'esah24.las', wellName: 'ESAH 24', indexIsTime: false },
+  ], wellsD, { time: 4, depth: 2 });
+  check('D lote empareja por WELL y por archivo en su dominio',
+    planD[0].action === 'update' && planD[0].targetIdx === 0
+    && planD[1].action === 'update' && planD[1].targetIdx === 1
+    && planD[6].action === 'update' && planD[6].targetIdx === 2);
+  check('D lote sin coincidencia exacta no inventa: carga separada por defecto',
+    planD[2].action === 'new' && planD[2].reason === 'unmatched' && planD[2].candidates.length === 0);
+  check('D lote dos archivos contra el mismo pozo: el segundo nace descartado',
+    planD[3].action === 'discard' && planD[3].reason === 'duplicate-target' && planD[3].targetIdx === 0);
+  check('D lote duplicado dentro del lote nace descartado',
+    planD[4].action === 'discard' && planD[4].reason === 'duplicate-in-batch' && planD[4].duplicateOf === 2);
+  check('D lote homónimos: preselecciona el activo y avisa múltiple',
+    planD[5].action === 'update' && planD[5].targetIdx === 4 && planD[5].reason === 'multiple'
+    && planD[5].candidates.join() === '3,4');
+  check('D lote UI: una confirmación resumen sin confirm por archivo',
+    viewerHtml.includes('id="lasBatchModal"') && viewerHtml.includes('Aplicar lote')
+    && viewerJs.includes('function confirmBatchPlan(entries, plan)')
+    && viewerJs.includes('U.matchBatchPlan(')
+    && viewerJs.includes('Lote cancelado en la confirmación resumen; no se aplicó ningún archivo.')
+    && viewerJs.includes('Carga cancelada; no se aplicó ningún archivo del lote.')
+    && viewerJs.includes('Dos archivos actualizan el mismo pozo')
+    && !viewerJs.includes("confirm('«' + f.name"));
+  // 2) Tira de pozos y 3) rangos de turno.
+  check('D tira de pozos: chips, badge, cerrable y scroll horizontal',
+    viewerHtml.includes('id="lasWellStrip"') && viewerHtml.includes('id="lasWellChips"')
+    && viewerJs.includes('function renderWellStrip()') && viewerJs.includes('las-well-chip-badge')
+    && viewerJs.includes('wellStripCollapsed') && viewerCss.includes('.las-well-chips {')
+    && viewerCss.includes('overflow-x:auto') && viewerCss.includes('.las-well-strip.collapsed'));
+  const cutsD = U.sanitizeShiftCuts(null);
+  check('D cortes defecto 06:00/18:00 y saneado',
+    cutsD.a === '06:00' && cutsD.b === '18:00'
+    && U.sanitizeShiftCuts({ a: '05:30', b: '17:30' }).aMin === 330
+    && U.sanitizeShiftCuts({ a: '06:00', b: '06:00' }).b === '18:00'
+    && U.sanitizeShiftCuts({ a: 'basura', b: '25:00' }).a === '06:00');
+  const refDay = new Date(2026, 11, 19, 14, 0).getTime();
+  const winDay = U.shiftWindow(refDay, cutsD, 'a');
+  const winPrevNight = U.shiftWindow(refDay, cutsD, 'b');
+  const refNight = new Date(2026, 11, 19, 2, 0).getTime();
+  const winNight = U.shiftWindow(refNight, cutsD, 'b');
+  const winPrevDay = U.shiftWindow(refNight, cutsD, 'a');
+  check('D turno día/noche contiene el último dato o el más reciente',
+    new Date(winDay.start).getHours() === 6 && new Date(winDay.end).getHours() === 18
+    && new Date(winPrevNight.start).getDate() === 18 && new Date(winPrevNight.end).getDate() === 19
+    && new Date(winNight.start).getDate() === 18 && new Date(winNight.end).getHours() === 6
+    && new Date(winPrevDay.start).getDate() === 18 && new Date(winPrevDay.end).getHours() === 18
+    && winDay.label === '06:00–18:00' && winNight.label === '18:00–06:00');
+  const cutsCustom = U.sanitizeShiftCuts({ a: '05:30', b: '17:30' });
+  const winCustom = U.shiftWindow(refDay, cutsCustom, 'a');
+  check('D cortes configurables mueven la ventana',
+    new Date(winCustom.start).getHours() === 5 && new Date(winCustom.start).getMinutes() === 30
+    && new Date(winCustom.end).getHours() === 17 && winCustom.label === '05:30–17:30');
+  check('D rangos últimos recortados a datos',
+    U.rangeEndingAt(1000, 1600, 1000).top === 1000
+    && U.rangeEndingAt(1000, 5000, 500).top === 4500
+    && U.rangeEndingAt(0, 10 * 3600000, 6 * 3600000).top === 4 * 3600000);
+  check('D rangos UI: 1/6/12/24 h, turno, metros, revisión, cortes persistidos',
+    viewerJs.includes('[1, 6, 12, 24]') && viewerJs.includes('[100, 500, 1000]')
+    && viewerJs.includes("data-range-kind=\"shift\"") && viewerJs.includes('Desde mi revisión')
+    && viewerHtml.includes('id="lasShiftCutsModal"') && viewerJs.includes('userPrefs.shiftCuts')
+    && viewerJs.includes('no oficiales'));
+  // 4) Excursiones sin huecos inventados.
+  const exc1 = U.thresholdExcursions([0, 1, 2, 3, 4], [0, 10, 12, 0, 0],
+    { rangeTop: 0, rangeBottom: 4, thresholdMax: 5 });
+  check('D excursión inicio/fin interpolados, duración y máximo desvío',
+    exc1.total === 1 && exc1.episodes[0].start === 0.5 && exc1.episodes[0].end === 2 + 7 / 12
+    && Math.abs(exc1.episodes[0].duration - (2 + 7 / 12 - 0.5)) < 1e-9
+    && exc1.episodes[0].maxDeviation === 7 && exc1.episodes[0].extreme === 12
+    && exc1.totalDuration === exc1.episodes[0].duration);
+  const excGap = U.thresholdExcursions([0, 1, 2, 3, 4, 5], [0, 10, NaN, NaN, 10, 0],
+    { rangeTop: 0, rangeBottom: 5, thresholdMax: 5 });
+  check('D excursión tras hueco de nulos no se prolonga ni se inventa',
+    excGap.total === 2 && excGap.episodes[0].end === 1 && excGap.episodes[0].endedByGap
+    && excGap.episodes[1].start === 4 && excGap.episodes[1].startedAfterGap
+    && excGap.totalDuration === 1);
+  const H = 3600000;
+  const excJump = U.thresholdExcursions([0, H, 2 * H, 26 * H, 27 * H], [0, 10, 10, 10, 0],
+    { rangeTop: 0, rangeBottom: 27 * H, thresholdMax: 5 });
+  check('D excursión tras salto de 1 día se parte en dos episodios',
+    excJump.total === 2 && excJump.episodes[0].end === 2 * H
+    && excJump.episodes[1].start === 26 * H && excJump.episodes[1].startedAfterGap);
+  const excJumpSide = U.thresholdExcursions([0, 1, 2, 3], [10, -10, 0, 0],
+    { rangeTop: 0, rangeBottom: 3, thresholdMin: -5, thresholdMax: 5 });
+  check('D excursión salto alto a bajo: dos episodios con banda entre ellos',
+    excJumpSide.total === 2 && excJumpSide.episodes[0].side === 'alto'
+    && excJumpSide.episodes[0].end === 0.25 && excJumpSide.episodes[1].side === 'bajo'
+    && excJumpSide.episodes[1].start === 0.75 && excJumpSide.episodes[1].clippedStart === false);
+  const excClip = U.thresholdExcursions([0, 1, 2, 3, 4], [10, 10, 10, 10, 10],
+    { rangeTop: 1, rangeBottom: 3, thresholdMax: 5 });
+  check('D excursión recortada al rango se marca y dura lo conocido',
+    excClip.total === 1 && excClip.episodes[0].start === 1 && excClip.episodes[0].end === 3
+    && excClip.episodes[0].clippedStart && excClip.episodes[0].clippedEnd
+    && U.excursionFlagsText(excClip.episodes[0]).includes('ya fuera al inicio'));
+  const excFilter = U.thresholdExcursions([0, 1, 2, 3, 4, 5, 6], [0, 10, 0, 10, 10, 10, 0],
+    { rangeTop: 0, rangeBottom: 6, thresholdMax: 5, minDuration: 1.5 });
+  check('D excursión filtro de duración mínima con totales exactos',
+    excFilter.total === 2 && excFilter.filteredTotal === 1
+    && excFilter.filteredDuration === 3 && excFilter.totalDuration === 4);
+  const excCsv = U.excursionsCsv([Object.assign({}, exc1.episodes[0], { label: 'ROP', unit: 'm/h' })], false);
+  check('D excursiones CSV exportable con desvío y notas',
+    excCsv.includes('"ROP"') && excCsv.includes('Sobre el máximo') && excCsv.includes('"7.00"'));
+  check('D excursiones UI: filtro persistido, copiar, CSV y paquete',
+    viewerHtml.includes('id="lasExcursionMin"') && viewerHtml.includes('id="lasExcursionsCopyBtn"')
+    && viewerHtml.includes('id="lasExcursionsCsvBtn"') && viewerHtml.includes('id="lasShiftExcursions"')
+    && viewerJs.includes('excursionMinTimeMin') && viewerJs.includes('U.thresholdExcursions(')
+    && viewerJs.includes('tiempo total fuera'));
+  // 5) Web Share con respaldo y 6) paquete multi-dominio.
+  check('D Web Share imagen+texto con respaldo copiar+PNG+wa.me',
+    viewerHtml.includes('id="lasShiftShareBtn"') && viewerJs.includes('navigator.canShare(shareData)')
+    && viewerJs.includes('await navigator.share(shareData)')
+    && viewerJs.includes("err.name === 'AbortError'")
+    && viewerJs.includes('Este navegador no permite compartir imagen+texto')
+    && viewerJs.includes('U.whatsappShareUrl(data.text)'));
+  const multiText = U.shiftPackageText({
+    generatedAt: '19/12/2026 14:00:00', username: 'prueba',
+    wellsSummary: ['ESAH 24 (Tiempo): último dato 19/12/2026 13:30:00 (hace 30 min) · sin curvas fuera de umbral en el último valor',
+      'ESAH 24 (Profundidad): fondo 3,000.0 m · ⚠ 1 curva(s) fuera de umbral en el último valor: TORQ sobre el máximo'],
+    sections: [
+      { wellName: 'ESAH 24', fileName: 'esah.xlsx', indexIsTime: true, rangeTop: 0, rangeBottom: H,
+        rangeLabel: 'rango visible', events: [], stats: [], excursions: ['ROP: 1 excursión(es), tiempo total fuera 35 min.'],
+        excursionNote: 'sin duración mínima' },
+      { wellName: 'ESAH 24', fileName: 'esah.las', indexIsTime: false, rangeTop: 2000, rangeBottom: 3000,
+        rangeLabel: 'rango visible', events: [], stats: [] },
+    ],
+  });
+  check('D paquete multi-dominio: secciones, resumen de pozos y excursiones',
+    multiText.includes('Pozos cargados (2):') && multiText.includes('== Tiempo: ESAH 24 ==')
+    && multiText.includes('== Profundidad: ESAH 24 ==')
+    && multiText.includes('Excursiones de umbral en el rango (sin duración mínima):')
+    && multiText.includes('Imagen PNG con tiempo y profundidad'));
+  check('D paquete UI: ambos dominios por defecto e imagen apilada',
+    viewerHtml.includes('value="both"') && viewerJs.includes('function composeMultiReportCanvas')
+    && viewerJs.includes("sel.value = stateDepth && stateTime ? 'both' : preferredDomain()")
+    && viewerJs.includes('wellsSummary: lasWells.map'));
+  check('D sin push/WITSML/tiempo real nuevo',
+    !viewerJs.includes('WITSML') && !viewerJs.includes('Notification.requestPermission'));
+}
+
 
 console.log('\n-- PostgreSQL (migración/auditoría) --');
 if (process.env.PERSEUS_TEST_DATABASE_URL) {

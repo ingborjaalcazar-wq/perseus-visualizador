@@ -1,5 +1,57 @@
 # Cambios
 
+## 1.6.2 — Cuarta revisión, Paquete D: turno 7 pozos (19 dic 2026)
+
+- **Actualizar lote en un gesto**: soltar/elegir varios archivos con
+  pozos ya cargados parsea todo primero y abre UNA sola confirmación
+  resumen que empareja cada archivo con su pozo (identidad existente:
+  nombre WELL o nombre de archivo, mismo dominio; prefiere el activo).
+  Por archivo se elige actualizar (conserva pistas, anotaciones,
+  umbrales y vista, con filas/rango/curvas del cambio), cargar
+  separado o descartar; sin coincidencia exacta se puede asignar a
+  mano a un pozo del mismo dominio (Excel renombrado). Dos archivos
+  contra el mismo pozo o duplicados dentro del lote nacen descartados
+  y aplicar con destino repetido se bloquea con aviso. Sin
+  `confirm()` por archivo; cancelar el parseo o la confirmación no
+  aplica nada del lote, y el pozo activo previo se restaura al
+  terminar. Un solo archivo que coincide usa la misma confirmación;
+  «Actualizar…» explícito conserva su confirmación de diferencias y
+  «Fusionar» marcado sigue fusionando en orden sobre el activo.
+- **Tira de pozos cargados**: chips sobre la gráfica en una fila
+  desplazable (cerrable, preferencia por usuario) con pozo, dominio,
+  último dato/antigüedad (fondo y carga en profundidad) y badge de
+  curvas fuera de umbral en su último valor; clic activa el pozo sin
+  abrir el árbol. Ambos temas, tablet/celular con objetivos táctiles.
+- **Rangos de turno en un clic** junto a la tira, por dominio
+  cargado y sin mover el otro: últimas 1/6/12/24 h hasta el último
+  dato, turno según cortes configurables por usuario (defecto
+  06:00/18:00, guardados por usuario, sin asumirlos oficiales; el
+  turno que contiene el último dato o el más reciente de ese tipo,
+  recortado a los datos), últimos 100/500/1.000 m y «Desde mi
+  revisión» cuando hay marca para el pozo activo.
+- **Excursiones de umbral**: episodios fuera de banda con inicio/fin,
+  duración, máximo desvío (con extremo y dónde) y tiempo total
+  fuera, con duración mínima configurable por usuario y dominio.
+  Tras un hueco de datos no se inventa el cruce ni se prolonga el
+  episodio (misma regla del Paquete A); episodios ya fuera al inicio
+  o que siguen fuera se marcan y su duración es el mínimo conocido.
+  Exportables con «Copiar excursiones»/CSV e incluibles en el
+  paquete de turno; los cruces quedan desplegables debajo.
+- **Compartir imagen+texto**: «Compartir imagen+texto» usa Web Share
+  con el PNG y el texto donde el navegador lo permite (p. ej.
+  WhatsApp en tablet/celular), con el texto también copiado por si
+  la app lo ignora; si no, respaldo actual: copiar texto, descargar
+  PNG y enlace `wa.me` con el texto. Nada se envía automáticamente.
+- **Paquete multi-dominio y resumen de pozos**: con tiempo y
+  profundidad activos, el paquete por defecto trae ambos en una sola
+  imagen (tiempo arriba, profundidad abajo) y un solo texto por
+  secciones; el texto incluye siempre una línea por pozo cargado
+  (último dato, antigüedad y fuera de umbral) y las excursiones si
+  están incluidas.
+
+Sin aplicar: Paquete E (operación/respaldo completo, cierre 1.7.0).
+Sin push/WITSML/tiempo real.
+
 ## 1.6.1 — Cuarta revisión, Paquete C: rendimiento con datos grandes (19 dic 2026)
 
 - **Diezmado sin objetos y recortado al rango visible**: ya no se

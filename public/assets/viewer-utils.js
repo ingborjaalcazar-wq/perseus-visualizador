@@ -1552,37 +1552,326 @@
     if (hrs < 48) return 'hace ' + hrs + ' h ' + (min % 60) + ' min';
     return 'hace ' + Math.floor(hrs / 24) + ' d ' + (hrs % 24) + ' h';
   }
+  /* ---------- Paquete D: turno 7 pozos ---------- */
+  // Emparejado de lote: misma identidad que la actualización individual
+  // (mismo dominio y nombre de pozo WELL o nombre de archivo exactos;
+  // Excel no trae WELL, así que manda el archivo). No inventa
+  // coincidencias: sin identidad exacta queda «sin emparejar» y el
+  // visor ofrece asignarlo a mano, cargarlo separado o descartarlo.
+  // Dos archivos contra el mismo pozo no se pisan en silencio: el
+  // segundo nace descartado por defecto y el usuario decide.
+  function matchBatchPlan(files, wells, activeIdx) {
+    const claimed = new Set();
+    const seen = [];
+    return (files || []).map((f, fileIndex) => {
+      const isTime = !!(f && f.indexIsTime);
+      const candidates = [];
+      (wells || []).forEach((w, wi) => {
+        if (!w || !!w.indexIsTime !== isTime) return;
+        const byName = f.wellName && w.wellName && f.wellName === w.wellName;
+        const byFile = f.fileName && w.fileName && f.fileName === w.fileName;
+        if (byName || byFile) candidates.push(wi);
+      });
+      const active = activeIdx ? (isTime ? activeIdx.time : activeIdx.depth) : -1;
+      const duplicateOf = seen.findIndex((g) => !!g.indexIsTime === isTime &&
+        ((f.wellName && g.wellName && f.wellName === g.wellName) ||
+         (f.fileName && g.fileName && f.fileName === g.fileName)));
+      seen.push(f || {});
+      if (candidates.length) {
+        const free = candidates.filter((wi) => !claimed.has(wi));
+        const targetIdx = free.includes(active) ? active
+          : (free.length ? free[0] : (candidates.includes(active) ? active : candidates[0]));
+        if (free.length) {
+          claimed.add(targetIdx);
+          return { fileIndex, candidates, targetIdx, action: 'update',
+            reason: candidates.length > 1 ? 'multiple' : 'match', duplicateOf };
+        }
+        return { fileIndex, candidates, targetIdx, action: 'discard',
+          reason: 'duplicate-target', duplicateOf };
+      }
+      if (duplicateOf >= 0) {
+        return { fileIndex, candidates, targetIdx: -1, action: 'discard',
+          reason: 'duplicate-in-batch', duplicateOf };
+      }
+      return { fileIndex, candidates, targetIdx: -1, action: 'new',
+        reason: 'unmatched', duplicateOf };
+    });
+  }
+  // Cortes de turno configurables por usuario (defecto 06:00/18:00,
+  // sin afirmar que sean los oficiales de ningún reporte).
+  function parseCutMinutes(v, fallback) {
+    if (typeof v === 'number' && isFinite(v)) {
+      const m = Math.round(v);
+      return m >= 0 && m < 1440 ? m : fallback;
+    }
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(v == null ? '' : v).trim());
+    if (!m) return fallback;
+    const mins = Number(m[1]) * 60 + Number(m[2]);
+    return Number(m[1]) <= 23 && Number(m[2]) <= 59 ? mins : fallback;
+  }
+  function cutLabel(mins) { return pad(Math.floor(mins / 60)) + ':' + pad(mins % 60); }
+  function sanitizeShiftCuts(input) {
+    const src = input && typeof input === 'object' ? input : {};
+    let aMin = parseCutMinutes(src.a != null ? src.a : src.aMin, 360);
+    let bMin = parseCutMinutes(src.b != null ? src.b : src.bMin, 1080);
+    if (aMin === bMin) { aMin = 360; bMin = 1080; }
+    return { aMin, bMin, a: cutLabel(aMin), b: cutLabel(bMin) };
+  }
+  // Ventana de turno (corte A→B o B→A) que contiene la referencia o,
+  // si la referencia cae en el otro turno, la más reciente ya
+  // iniciada de ese tipo: «turno día» de noche muestra el día que
+  // acaba de cerrar, no uno futuro vacío.
+  function shiftWindow(refMs, cutsInput, which) {
+    const cuts = sanitizeShiftCuts(cutsInput);
+    const startMin = which === 'b' ? cuts.bMin : cuts.aMin;
+    const endMin = which === 'b' ? cuts.aMin : cuts.bMin;
+    const durationMin = (endMin - startMin + 1440) % 1440;
+    const ref = new Date(refMs);
+    if (isNaN(ref.getTime())) return null;
+    const start = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(),
+      Math.floor(startMin / 60), startMin % 60, 0, 0);
+    if (start.getTime() > refMs) start.setDate(start.getDate() - 1);
+    const end = new Date(start.getTime());
+    end.setMinutes(end.getMinutes() + durationMin);
+    return { start: start.getTime(), end: end.getTime(), startMin, endMin,
+      label: cutLabel(startMin) + '–' + cutLabel(endMin) };
+  }
+  function rangeEndingAt(fullMin, fullMax, span) {
+    const s = Math.max(0, Number(span) || 0);
+    return { top: Math.max(fullMin, fullMax - s), bottom: fullMax };
+  }
+  function formatIndexDuration(value, indexIsTime) {
+    if (!isFinite(value)) return '—';
+    if (!indexIsTime) return fmtNum(value, 1) + ' m';
+    const sec = Math.round(value / 1000);
+    if (sec < 60) return sec + ' s';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return min + ' min' + (sec % 60 ? ' ' + (sec % 60) + ' s' : '');
+    const hrs = Math.floor(min / 60);
+    if (hrs < 48) return hrs + ' h' + (min % 60 ? ' ' + (min % 60) + ' min' : '');
+    return Math.floor(hrs / 24) + ' d' + (hrs % 24 ? ' ' + (hrs % 24) + ' h' : '');
+  }
+  // Excursiones de umbral: episodios fuera de banda con inicio/fin,
+  // duración, máximo desvío y tiempo total fuera. Respeta el arreglo
+  // de cruces (Paquete A): tras un hueco (nulos o salto >20× paso
+  // mediano) el episodio se cierra en la última muestra conocida y
+  // el siguiente abre en su primera muestra; nunca se interpola un
+  // cruce en el vacío. Inicio/fin interpolados solo entre muestras
+  // consecutivas sin hueco. Si el episodio ya venía fuera al inicio
+  // del rango o sigue fuera al final, se marca y la duración es el
+  // mínimo conocido, no una duración inventada.
+  function thresholdExcursions(indexData, values, opts) {
+    const o = opts || {};
+    const lo = Math.min(o.rangeTop, o.rangeBottom);
+    const hi = Math.max(o.rangeTop, o.rangeBottom);
+    const thr = sanitizeThresholds(o);
+    const mult = isFinite(Number(o.multiplier)) ? Number(o.multiplier) : 1;
+    const off = isFinite(Number(o.offset)) ? Number(o.offset) : 0;
+    const align = isFinite(Number(o.alignOffset)) ? Number(o.alignOffset) : 0;
+    const minDuration = Math.max(0, Number(o.minDuration) || 0);
+    const limit = Math.max(1, Math.min(500, Math.floor(Number(o.limit) || 100)));
+    const empty = { episodes: [], total: 0, totalDuration: 0,
+      filteredTotal: 0, filteredDuration: 0, minDuration };
+    if (thr.thresholdMin == null && thr.thresholdMax == null) return empty;
+    const pairs = [];
+    const n = Math.min((indexData || []).length, (values || []).length);
+    for (let i = 0; i < n; i++) {
+      const x = indexData[i] + align;
+      const raw = values[i];
+      if (!isFinite(x) || raw == null || !isFinite(raw)) continue;
+      pairs.push({ x, v: raw * mult + off, i });
+    }
+    if (!pairs.length) return empty;
+    pairs.sort((a, b) => a.x - b.x || a.i - b.i);
+    const steps = [];
+    for (let i = 1; i < pairs.length; i++) {
+      const d = pairs[i].x - pairs[i - 1].x;
+      if (d > 0) steps.push(d);
+    }
+    steps.sort((a, b) => a - b);
+    const medianStep = steps.length ? percentile(steps, 50) : NaN;
+    const maxGap = isFinite(Number(o.maxGap)) && Number(o.maxGap) > 0
+      ? Number(o.maxGap)
+      : (isFinite(medianStep) && medianStep > 0 ? medianStep * 20 : Infinity);
+    const stateOf = (v) => (thr.thresholdMax != null && v > thr.thresholdMax) ? 'alto'
+      : (thr.thresholdMin != null && v < thr.thresholdMin) ? 'bajo' : 'dentro';
+    const levelOf = (side) => side === 'alto' ? thr.thresholdMax : thr.thresholdMin;
+    const crossX = (a, b, level) => {
+      if (level == null || b.v === a.v) return b.x;
+      const t = (level - a.v) / (b.v - a.v);
+      return isFinite(t) && t >= 0 && t <= 1 ? a.x + t * (b.x - a.x) : b.x;
+    };
+    const all = [];
+    let current = null;
+    const open = (side, start, flags) => {
+      current = Object.assign({ side, start, end: start, duration: 0,
+        maxDeviation: 0, extreme: NaN, extremeAt: NaN, samples: 0,
+        clippedStart: false, clippedEnd: false, startedAfterGap: false,
+        endedByGap: false, openEnded: false }, flags || {});
+    };
+    const close = (end, flags) => {
+      if (!current) return;
+      current.end = Math.max(current.start, Math.min(end, hi));
+      current.duration = current.end - current.start;
+      Object.assign(current, flags || {});
+      all.push(current);
+      current = null;
+    };
+    const touch = (b) => {
+      if (!current) return;
+      current.samples++;
+      const dev = current.side === 'alto' ? b.v - thr.thresholdMax : thr.thresholdMin - b.v;
+      if (!isFinite(current.extreme) || dev > current.maxDeviation) {
+        current.maxDeviation = dev;
+        current.extreme = b.v;
+        current.extremeAt = b.x;
+      }
+    };
+    let prev = null;
+    for (let k = 0; k < pairs.length; k++) {
+      const b = pairs[k];
+      const sb = stateOf(b.v);
+      const gap = Boolean(prev && (Math.abs(b.i - prev.i) > 1 || b.x - prev.x > maxGap));
+      if (b.x > hi) {
+        if (current) {
+          if (gap) close(Math.min(prev.x, hi), { endedByGap: true });
+          else if (sb !== current.side) {
+            const cx = crossX(prev, b, levelOf(current.side));
+            if (cx <= hi) close(cx, {});
+            else close(hi, { clippedEnd: true });
+          } else close(hi, { clippedEnd: true });
+        }
+        prev = b;
+        break;
+      }
+      if (b.x < lo) { prev = b; continue; }
+      if (current && gap) close(prev.x, { endedByGap: true });
+      if (sb === 'dentro') {
+        if (current) close(crossX(prev, b, levelOf(current.side)), {});
+      } else if (current && current.side !== sb) {
+        // Salto directo alto↔bajo sin hueco: cierra en su nivel y
+        // abre el otro en el suyo; el tramo dentro de banda no cuenta.
+        close(crossX(prev, b, levelOf(current.side)), {});
+        open(sb, Math.max(lo, crossX(prev, b, levelOf(sb))), {});
+        touch(b);
+      } else if (!current) {
+        if (prev && !gap && stateOf(prev.v) !== sb) {
+          const cx = crossX(prev, b, levelOf(sb));
+          open(sb, Math.max(lo, cx), { clippedStart: cx < lo });
+        } else if (prev && !gap && stateOf(prev.v) === sb) {
+          // Ya venía fuera antes del rango: inicio recortado, marcado.
+          open(sb, lo, { clippedStart: true });
+        } else {
+          open(sb, b.x, { startedAfterGap: gap, clippedStart: !prev });
+        }
+        touch(b);
+      } else {
+        touch(b);
+      }
+      prev = b;
+    }
+    if (current) {
+      // Sigue fuera en la última muestra del rango/datos: fin mínimo
+      // conocido, marcado; no se prolonga hasta el borde del rango.
+      close(Math.min(prev ? prev.x : hi, hi), { openEnded: true });
+    }
+    const filtered = all.filter((e) => e.duration >= minDuration - 1e-9);
+    return {
+      episodes: filtered.slice(0, limit),
+      total: all.length,
+      totalDuration: all.reduce((acc, e) => acc + e.duration, 0),
+      filteredTotal: filtered.length,
+      filteredDuration: filtered.reduce((acc, e) => acc + e.duration, 0),
+      minDuration,
+    };
+  }
+  function excursionFlagsText(e) {
+    const flags = [];
+    if (e.clippedStart) flags.push('ya fuera al inicio');
+    if (e.startedAfterGap) flags.push('inicio tras hueco de datos');
+    if (e.endedByGap) flags.push('fin por hueco de datos');
+    if (e.clippedEnd) flags.push('sigue fuera al fin del rango');
+    if (e.openEnded) flags.push('sigue fuera en el último dato');
+    return flags.join('; ');
+  }
+  function excursionsCsv(rows, indexIsTime) {
+    const at = (v) => indexIsTime ? formatDateTime(v) : fmtNum(v, 2);
+    const lines = [[indexIsTime ? 'Inicio' : 'Inicio (m)', indexIsTime ? 'Fin' : 'Fin (m)',
+      'Curva', 'Unidad', 'Lado', indexIsTime ? 'Duración' : 'Duración (m)',
+      'Máximo desvío', 'Extremo', indexIsTime ? 'Hora del extremo' : 'Prof. del extremo (m)',
+      'Muestras fuera', 'Notas'].map(csvCell).join(',')];
+    (rows || []).forEach((r) => {
+      lines.push([at(r.start), at(r.end), r.label || '', r.unit || '',
+        r.side === 'alto' ? 'Sobre el máximo' : 'Bajo el mínimo',
+        indexIsTime ? formatIndexDuration(r.duration, true) : fmtNum(r.duration, 2),
+        fmtNum(r.maxDeviation), fmtNum(r.extreme), at(r.extremeAt),
+        r.samples, excursionFlagsText(r)].map(csvCell).join(','));
+    });
+    return lines.join('\n') + '\n';
+  }
   // Texto del paquete de turno: solo datos ya calculados por el visor.
+  // Acepta una sección (histórico) o sections[] para tiempo +
+  // profundidad en un solo texto, más wellsSummary (una línea por
+  // pozo cargado) y excursions por sección.
   function shiftPackageText(input) {
     const inp = input || {};
+    const sections = Array.isArray(inp.sections) && inp.sections.length ? inp.sections : [inp];
+    const multi = sections.length > 1;
     const lines = [];
     lines.push('PERSEUS — Paquete de turno');
-    lines.push('Pozo: ' + (safeStr(inp.wellName, 120) || 'Pozo') +
-      (inp.fileName ? ' · Archivo: ' + safeStr(inp.fileName, 160) : ''));
-    lines.push('Dominio: ' + (inp.indexIsTime ? 'Tiempo' : 'Profundidad') +
-      ' · Rango: ' + (inp.indexIsTime
-        ? formatDateTime(inp.rangeTop) + ' a ' + formatDateTime(inp.rangeBottom)
-        : fmtNum(inp.rangeTop, 1) + ' m a ' + fmtNum(inp.rangeBottom, 1) + ' m') +
-      (inp.rangeLabel ? ' (' + inp.rangeLabel + ')' : ''));
     if (inp.generatedAt) lines.push('Generado: ' + inp.generatedAt + (inp.username ? ' · Usuario: ' + safeStr(inp.username, 80) : ''));
-    const events = inp.events || [];
-    lines.push('');
-    lines.push('Eventos en el rango (' + events.length + '):');
-    if (!events.length) lines.push('- Sin eventos anotados en el rango.');
-    events.slice(0, 20).forEach((e) => lines.push('- ' + e));
-    if (events.length > 20) lines.push('- … y ' + (events.length - 20) + ' más (ver Eventos en el visor).');
-    const stats = inp.stats || [];
-    lines.push('');
-    lines.push('Estadísticas de curvas visibles en el rango:');
-    if (!stats.length) lines.push('- Sin curvas visibles.');
-    stats.forEach((s) => {
-      lines.push('- ' + s.label + (s.unit ? ' (' + s.unit + ')' : '') +
-        ': prom ' + fmtNum(s.mean) + ' · mín ' + fmtNum(s.min) + ' · máx ' + fmtNum(s.max) +
-        ' · n ' + s.n + (s.note ? ' · ' + s.note : ''));
+    const wellsSummary = inp.wellsSummary || [];
+    if (wellsSummary.length) {
+      lines.push('');
+      lines.push('Pozos cargados (' + wellsSummary.length + '):');
+      wellsSummary.forEach((l) => lines.push('- ' + l));
+    }
+    sections.forEach((sec) => {
+      if (multi) {
+        lines.push('');
+        lines.push('== ' + (sec.indexIsTime ? 'Tiempo' : 'Profundidad') + ': ' +
+          (safeStr(sec.wellName, 120) || 'Pozo') + ' ==');
+      }
+      lines.push('Pozo: ' + (safeStr(sec.wellName, 120) || 'Pozo') +
+        (sec.fileName ? ' · Archivo: ' + safeStr(sec.fileName, 160) : ''));
+      lines.push('Dominio: ' + (sec.indexIsTime ? 'Tiempo' : 'Profundidad') +
+        ' · Rango: ' + (sec.indexIsTime
+          ? formatDateTime(sec.rangeTop) + ' a ' + formatDateTime(sec.rangeBottom)
+          : fmtNum(sec.rangeTop, 1) + ' m a ' + fmtNum(sec.rangeBottom, 1) + ' m') +
+        (sec.rangeLabel ? ' (' + sec.rangeLabel + ')' : ''));
+      if (!multi && inp.generatedAt && sec === inp) {
+        // Histórico: «Generado» ya va arriba; no se repite.
+      }
+      const events = sec.events || [];
+      lines.push('');
+      lines.push('Eventos en el rango (' + events.length + '):');
+      if (!events.length) lines.push('- Sin eventos anotados en el rango.');
+      events.slice(0, 20).forEach((e) => lines.push('- ' + e));
+      if (events.length > 20) lines.push('- … y ' + (events.length - 20) + ' más (ver Eventos en el visor).');
+      if (Array.isArray(sec.excursions)) {
+        lines.push('');
+        lines.push('Excursiones de umbral en el rango' +
+          (sec.excursionNote ? ' (' + sec.excursionNote + ')' : '') + ':');
+        if (!sec.excursions.length) lines.push('- Sin excursiones de umbral en el rango.');
+        sec.excursions.slice(0, 30).forEach((e) => lines.push('- ' + e));
+        if (sec.excursions.length > 30) lines.push('- … y ' + (sec.excursions.length - 30) + ' más (ver Cruces y excursiones en el visor).');
+      }
+      const stats = sec.stats || [];
+      lines.push('');
+      lines.push('Estadísticas de curvas visibles en el rango:');
+      if (!stats.length) lines.push('- Sin curvas visibles.');
+      stats.forEach((s) => {
+        lines.push('- ' + s.label + (s.unit ? ' (' + s.unit + ')' : '') +
+          ': prom ' + fmtNum(s.mean) + ' · mín ' + fmtNum(s.min) + ' · máx ' + fmtNum(s.max) +
+          ' · n ' + s.n + (s.note ? ' · ' + s.note : ''));
+      });
+      (sec.notes || []).forEach((note) => lines.push(note));
     });
     (inp.notes || []).forEach((note) => lines.push(note));
     lines.push('');
-    lines.push('Imagen PNG del tramo generada en Perseus (adjúntala al mensaje si la compartes).');
+    lines.push(multi
+      ? 'Imagen PNG con tiempo y profundidad generada en Perseus (adjúntala al mensaje si la compartes).'
+      : 'Imagen PNG del tramo generada en Perseus (adjúntala al mensaje si la compartes).');
     return lines.join('\n');
   }
   function whatsappShareUrl(text) {
@@ -1658,6 +1947,8 @@
     colorToHex, presetScaleAdjustment, exportTemplateEntries,
     sanitizeAlignOffset, indexRangeOf, diffWellUpdate, quickViewPlan,
     thresholdCrossings, extremesInRange, formatAge, shiftPackageText,
+    matchBatchPlan, sanitizeShiftCuts, shiftWindow, rangeEndingAt,
+    formatIndexDuration, thresholdExcursions, excursionFlagsText, excursionsCsv,
     whatsappShareUrl, reviewChanges, createUndoStack,
   };
   global.PerseusUtils = api;
