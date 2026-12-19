@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.7.0';
+      const PERSEUS_VERSION = '1.7.1';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -1840,6 +1840,10 @@
           }
         }
       }
+      // REGRESIÓN v1.7.0: el refactor de lote (Paquete D) borró este
+      // listener y el botón «Cargar archivos» abría el selector pero
+      // elegir archivos no hacía nada. No quitar: es la carga principal.
+      if (fileInput) fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
       if (el('lasUpdateFileInput')) el('lasUpdateFileInput').addEventListener('change', (e) => {
         const idx = pendingUpdateIdx;
         pendingUpdateIdx = -1;

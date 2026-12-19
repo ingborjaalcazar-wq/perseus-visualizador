@@ -945,7 +945,10 @@ console.log('\n-- Paquete 3: version consistente en todos los sitios --');
 {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version;
-  check('version Paquete E cierre cuarta revision 1.7.0', version === '1.7.0');
+  check('version regresion carga 1.7.1', version === '1.7.1');
+  check('REGRESION v1.7.0: boton Cargar archivos conectado a handleFiles',
+    /fileInput\.addEventListener\('change', \(e\) => handleFiles\(e\.target\.files\)\)/.test(viewerJs)
+    && viewerHtml.includes('id="lasFileInput"'));
   const sites = {
     'public/viewer.html': viewerHtml,
     'public/index.html': indexHtml,

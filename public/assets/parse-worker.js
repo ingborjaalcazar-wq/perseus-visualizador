@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const VERSION = '1.7.0';
+const VERSION = '1.7.1';
 importScripts('/assets/parse-core.js?v=' + VERSION);
 
 let sheetJsLoaded = false;

@@ -1,5 +1,13 @@
 # Cambios
 
+## 1.7.1 — Regresión: cargar archivos (19 dic 2026)
+
+- El refactor de lote del Paquete D (v1.6.2) borró sin querer el
+  listener `change` del input principal: «Cargar archivos» abría el
+  selector pero elegir archivos no hacía nada (arrastrar y soltar y
+  Actualizar pozo sí funcionaban). Listener restaurado y regresión
+  en tests para que no vuelva a pasar.
+
 ## 1.7.0 — Cuarta revisión, Paquete E: operación (19 dic 2026)
 
 Cierre de la cuarta revisión (A datos que no engañan y B visual en
