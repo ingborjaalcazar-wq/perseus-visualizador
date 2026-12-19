@@ -16,10 +16,17 @@ function fmtDate(v) {
   const d = new Date(v);
   return isNaN(d) ? '—' : d.toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' });
 }
+function syncThemeBtn() {
+  const light = document.documentElement.dataset.theme === 'light';
+  $('theme-btn').textContent = light ? 'Tema oscuro' : 'Tema claro';
+  $('theme-btn').setAttribute('aria-label', light ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro');
+}
+syncThemeBtn();
 $('theme-btn').addEventListener('click', () => {
   const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem('perseus_theme', next); } catch (_) {}
+  syncThemeBtn();
 });
 $('li-show').addEventListener('change', (e) => { $('li-pass').type = e.target.checked ? 'text' : 'password'; });
 $('cu-show').addEventListener('change', (e) => { $('cu-pass').type = e.target.checked ? 'text' : 'password'; });
@@ -52,13 +59,13 @@ function render(status) {
   $('setup-card').classList.toggle('hidden', !status.setupNeeded);
   $('login-card').classList.toggle('hidden', status.setupNeeded || status.loggedIn);
   $('app-card').classList.toggle('hidden', !status.loggedIn);
-  $('admin-card').classList.toggle('hidden', !status.loggedIn || !status.user || status.user.role !== 'admin');
+  $('admin-card').classList.toggle('hidden', !status.loggedIn || !status.user || status.user.role !== 'admin' || Boolean(status.user.must_change_password));
   if (status.loggedIn && status.user) {
     me = status.user;
     $('must-change').classList.toggle('hidden', !status.user.must_change_password);
     $('open-viewer').disabled = Boolean(status.user.must_change_password);
     $('welcome').textContent = 'Hola, ' + (status.user.display_name || status.user.username);
-    if (status.user.role === 'admin') loadUsers();
+    if (status.user.role === 'admin' && !status.user.must_change_password) loadUsers();
   }
 }
 
@@ -97,12 +104,16 @@ async function loadAudit() {
     const labels = { login_ok:'Inicio de sesión', login_failed:'Inicio fallido', logout:'Cierre de sesión',
       user_created:'Usuario creado', user_deactivated:'Usuario desactivado', user_activated:'Usuario reactivado',
       password_reset:'Contraseña restablecida', password_changed:'Contraseña cambiada',
-      user_promoted_admin:'Promovido a administrador', user_demoted_admin:'Degradado a usuario', setup_admin:'Administrador inicial creado' };
+      user_promoted_admin:'Promovido a administrador', user_demoted_admin:'Degradado a usuario', setup_admin:'Administrador inicial creado',
+      template_shared_published:'Plantilla de equipo publicada', template_shared_updated:'Plantilla de equipo actualizada',
+      template_shared_deleted:'Plantilla de equipo eliminada' };
+    const detailTxt = (d) => d ? ' · ' + String(d).replace(/\(depth\)$/, '(Profundidad)').replace(/\(time\)$/, '(Tiempo)').replace(/^rol admin$/, 'rol: administrador').replace(/^rol user$/, 'rol: usuario') : '';
     for (const ev of data.events) {
       const li = document.createElement('li');
       li.textContent = fmtDate(ev.created_at) + ' · ' + (labels[ev.action] || ev.action) +
         (ev.actor_username ? ' · por ' + ev.actor_username : '') +
         (ev.target_username ? ' · sobre ' + ev.target_username : '') +
+        detailTxt(ev.detail) +
         (ev.ip ? ' · IP ' + ev.ip : '');
       ul.appendChild(li);
     }
@@ -122,13 +133,13 @@ function renderUsers() {
     const tr = document.createElement('tr');
     const isMe = me && u.id === me.id;
     tr.innerHTML =
-      '<td>' + esc(u.username) + '</td>' +
-      '<td>' + esc(u.display_name) + '</td>' +
-      '<td><span class="badge' + (u.role === 'admin' ? ' admin' : '') + '">' + (u.role === 'admin' ? 'Administrador' : 'Usuario') + '</span></td>' +
-      '<td>' + (u.active ? 'Activo' : '<span class="badge off">Inactivo</span>') + (u.must_change_password ? ' <span class="badge">Debe cambiar contraseña</span>' : '') + '</td>' +
-      '<td>' + esc(fmtDate(u.created_at)) + '</td>' +
-      '<td>' + esc(fmtDate(u.last_login_at)) + '</td>' +
-      '<td></td>';
+      '<td data-label="Usuario">' + esc(u.username) + '</td>' +
+      '<td data-label="Nombre">' + esc(u.display_name) + '</td>' +
+      '<td data-label="Rol"><span class="badge' + (u.role === 'admin' ? ' admin' : '') + '">' + (u.role === 'admin' ? 'Administrador' : 'Usuario') + '</span></td>' +
+      '<td data-label="Estado">' + (u.active ? 'Activo' : '<span class="badge off">Inactivo</span>') + (u.must_change_password ? ' <span class="badge">Debe cambiar contraseña</span>' : '') + '</td>' +
+      '<td data-label="Alta">' + esc(fmtDate(u.created_at)) + '</td>' +
+      '<td data-label="Último acceso">' + esc(fmtDate(u.last_login_at)) + '</td>' +
+      '<td data-label="Acciones"></td>';
     const td = tr.lastElementChild;
     const mkBtn = (text, cls, fn) => {
       const b = document.createElement('button');

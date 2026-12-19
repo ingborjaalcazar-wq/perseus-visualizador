@@ -1,14 +1,25 @@
 /* Registro del service worker de Perseus (Fase D) y aviso de nueva
  * versión. La cáscara offline la maneja /sw.js; aquí solo se registra y,
- * si hay una versión esperando, se ofrece recargar sin quedarse pegado. */
+ * si hay una versión esperando, se ofrece recargar sin quedarse pegado.
+ * Al recargar por versión nueva se fuerza antes el autoguardado del
+ * visor (window.__perseusFlushAutosave) para no perder el último
+ * cambio; en la primera instalación no se recarga. */
 (function () {
   'use strict';
   if (!('serviceWorker' in navigator)) return;
   let reloading = false;
+  let hadController = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) { hadController = true; return; } // primera instalación
     if (reloading) return;
     reloading = true;
-    window.location.reload();
+    const flush = typeof window.__perseusFlushAutosave === 'function'
+      ? Promise.race([
+          Promise.resolve().then(() => window.__perseusFlushAutosave()).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 3000)),
+        ])
+      : Promise.resolve();
+    flush.then(() => window.location.reload());
   });
   function showUpdateBanner(worker) {
     if (document.getElementById('perseus-update-banner')) return;
@@ -27,7 +38,9 @@
     close.textContent = 'Después';
     close.addEventListener('click', () => bar.remove());
     bar.append(text, btn, close);
-    document.body.appendChild(bar);
+    // En el visor va en la pila inferior (resumen/aviso/banner se
+    // apilan sin taparse); en acceso, al cuerpo como antes.
+    (document.getElementById('lasBottomStack') || document.body).appendChild(bar);
   }
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').then((reg) => {

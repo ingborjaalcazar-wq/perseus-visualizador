@@ -947,3 +947,207 @@ body.measure-mode .las-track-canvas-wrap, body.measure-mode .las-depth-canvas-wr
 @media (max-width:720px) {
   .las-summary-panel { left:8px; right:8px; width:auto; bottom:76px; }
 }
+
+/* ===== Paquete B (cuarta revisión): visual sin amontonar =====
+   Cabecera +3px, táctil sin encimar, menú por pozo, tope a
+   favoritas, pila inferior sin solapes, medición 640px, tablet con
+   paneles cajón y P2 visuales. Sin funciones nuevas. */
+
+/* Splash respeta el tema claro */
+html[data-theme="light"] .las-splash { background:#eef0f4; color:#8a4b0f; }
+html[data-theme="light"] .las-splash-prompt { color:#475569; opacity:1; }
+
+/* Barra en una fila a todo ancho: acciones desplazables con pista
+   visual (desvanecido + barra) solo si hay acciones fuera de vista.
+   Los menús van fijos para que el overflow no los recorte. */
+.las-topbar { flex-wrap:nowrap; }
+.las-actions { flex:0 1 auto; min-width:0; flex-wrap:nowrap; overflow-x:auto; overflow-y:hidden;
+  scrollbar-width:thin; scrollbar-color:var(--line) transparent; padding-bottom:2px; }
+.las-actions::-webkit-scrollbar { height:6px; }
+.las-actions::-webkit-scrollbar-track { background:transparent; }
+.las-actions::-webkit-scrollbar-thumb { background:var(--line); border-radius:3px; }
+.las-actions::-webkit-scrollbar-thumb:hover { background:var(--accent); }
+.las-actions.has-overflow { -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 30px),transparent);
+  mask-image:linear-gradient(90deg,#000 calc(100% - 30px),transparent); }
+.las-actions > * { flex-shrink:0; }
+.las-menu { position:fixed; }
+.las-menu-item { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+@media (max-width:1240px) {
+  .las-actions { order:initial; flex-basis:auto; margin-left:auto; }
+  .las-user-bar { margin-left:0; }
+}
+@media (max-width:1020px) {
+  .las-central-title { order:initial; flex:0 1 150px; text-align:left; }
+  .las-actions { flex:1 1 auto; margin-left:0; }
+}
+@media (max-width:720px) {
+  .las-central-title { flex-basis:64px; }
+  .las-user-link { padding:6px 7px; }
+}
+
+/* Explorador: buscador fijo, un solo scroll principal (el árbol),
+   secciones que se encogen con su propio tope, favoritas con tope. */
+.las-sidebar { overflow:hidden; }
+.las-search-box { position:sticky; top:0; z-index:6; flex-shrink:0; }
+.las-curve-list { flex:1 1 auto; min-height:140px; overscroll-behavior:contain; }
+.las-sidebar:has(.las-collapsible:not(.collapsed-section)) .las-curve-list { min-height:120px; }
+.las-collapsible:not(.collapsed-section) { flex:0 1 auto; min-height:0; display:flex; flex-direction:column; }
+.las-section-body { max-height:min(300px,36dvh); min-height:0; overscroll-behavior:contain; }
+.las-quick-section { max-height:112px; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain;
+  scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+.las-quick-section::-webkit-scrollbar { width:8px; }
+.las-quick-section::-webkit-scrollbar-thumb { background:var(--line); border-radius:4px; }
+.las-quick-more { color:var(--text-dim); font-weight:400; text-transform:none; letter-spacing:0; }
+
+/* Fila de curva: estrella en su columna (40px), descripción alineada
+   bajo el nombre (swatch 22 + hueco 6 = 28px). */
+#las-app .las-curve-row { grid-template-columns:40px minmax(0,1fr) auto; }
+.las-curve-desc-row { padding-left:28px; }
+
+/* Árbol: triángulo que rota y menú «⋯» por pozo/archivo. */
+.las-file-toggle { display:inline-block; flex-shrink:0; transition:transform .15s ease; }
+.is-expanded > .las-file-toggle { transform:rotate(90deg); }
+.las-tree-job-header { position:relative; }
+.las-job-name { flex:1; min-width:0; }
+.las-job-count { flex-shrink:0; color:var(--text-dim); }
+.las-well-menu-wrap { position:relative; flex-shrink:0; margin-left:auto; }
+.las-well-menu-btn { width:36px; height:36px; min-height:36px; display:inline-flex; align-items:center; justify-content:center;
+  background:transparent; border:1px solid var(--line); border-radius:7px; color:var(--text-dim);
+  font-size:18px; line-height:1; cursor:pointer; padding:0; }
+.las-well-menu-btn:hover, .las-well-menu-btn[aria-expanded="true"] { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); }
+.las-well-menu { display:none; position:absolute; right:0; top:calc(100% + 4px); z-index:90; min-width:190px;
+  flex-direction:column; gap:2px; padding:6px; background:var(--panel); border:1px solid var(--line);
+  border-radius:10px; box-shadow:0 14px 32px rgba(0,0,0,.45); }
+.las-well-menu-wrap.open .las-well-menu { display:flex; }
+.las-well-menu-wrap.open-up .las-well-menu { top:auto; bottom:calc(100% + 4px); }
+.las-well-menu-item { display:flex; align-items:center; width:100%; text-align:left; background:transparent;
+  border:none; color:var(--text); font-size:13px; padding:9px 10px; border-radius:7px; cursor:pointer; min-height:40px; }
+.las-well-menu-item:hover, .las-well-menu-item:focus-visible { background:var(--accent-soft); color:var(--accent); }
+.las-well-menu-item.las-delete-well-btn { color:var(--bad,#e0555a); }
+.las-well-menu-item.las-delete-well-btn:hover { background:rgba(224,85,90,.12); color:var(--bad,#e0555a); }
+
+/* Cabecera de pista: título sin invadir, nombre mínimo ~48px,
+   escalas/valor con tope y ellipsis, desplegable bajo el título. */
+.las-track-header .pxv-j-21 .las-track-grip { flex:1; min-width:0; }
+.las-track-header .pxv-j-24 { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.las-track-header .pxv-j-25 { flex-shrink:0; align-items:center; }
+#las-app .las-th-line { grid-template-columns:auto minmax(48px,1fr) auto auto 28px; }
+#las-app .las-th-scale { max-width:54px; overflow:hidden; text-overflow:ellipsis; }
+#las-app .las-th-live-val.pxv-j-29 { max-width:52px; }
+#las-app .las-th-lines.expanded { top:29px; }
+.las-track-resizer { width:10px; right:-5px; }
+
+/* Pila inferior única: resumen, aviso y banner de actualización se
+   apilan en columna y nunca se tapan entre sí. */
+.las-bottom-stack { position:fixed; left:12px; right:12px; bottom:56px; z-index:10002;
+  display:flex; flex-direction:column; gap:10px; pointer-events:none; }
+.las-bottom-stack > * { pointer-events:auto; }
+.las-summary-panel { position:static; left:auto; bottom:auto; }
+.las-notice { position:static; transform:none; align-self:flex-end; max-width:min(520px,94vw); }
+.las-bottom-stack .perseus-update-banner { position:static; transform:none; align-self:center; bottom:auto; }
+@media (max-width:720px) {
+  .las-bottom-stack { left:8px; right:8px; bottom:76px; }
+  .las-summary-panel { width:auto; }
+  .las-notice { align-self:stretch; max-width:none; }
+}
+
+/* Banner de sesión superpuesto: no empuja el cuerpo ni salta la gráfica. */
+.las-session-banner { position:fixed; top:10px; left:50%; transform:translateX(-50%);
+  width:min(780px,94vw); z-index:9990; border:1px solid var(--accent); border-radius:10px;
+  box-shadow:0 12px 32px rgba(0,0,0,.45); }
+
+/* Pie de altura fija, con fecha y hora, sin salto al envolver. */
+.las-footer { height:34px; flex-wrap:nowrap; overflow:hidden; gap:14px; }
+#lasFooterStatus { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#lasCurrentTime, #lasVersion { flex-shrink:0; white-space:nowrap; }
+@media (max-width:720px) {
+  #lasVersion { display:none; }
+  #lasCurrentTime { display:block; }
+}
+
+/* Medición a 640px: la tabla (580px) y «Pendiente» caben sin scroll
+   horizontal permanente. Tooltip entero alcanzable en ventana baja. */
+.las-selection-tooltip { width:min(640px,94vw); max-width:min(640px,94vw); }
+.las-tooltip { max-height:min(85dvh,520px); overflow:hidden; }
+
+/* Monitor estable: cabecera con alto reservado, tarjeta fija y aviso
+   de umbral en una línea (no crece ni salta). */
+.las-box-live { height:54px; min-height:54px; overflow:hidden; align-content:flex-start; }
+.las-box-live span { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.las-box-card { height:108px; min-height:108px; }
+.las-threshold-badge { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+.las-box-card-range { overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+.las-monitor-search { padding:10px 16px 0; }
+#lasMonitorSearch { width:100%; }
+
+/* Configuración: decimales visibles; alineación fuera de la tabla. */
+.las-config-table { min-width:1120px; }
+#lasConfigModal .las-config-table input[type="number"] { width:96px; }
+#lasConfigModal .las-config-table input[type="text"] { width:88px; }
+.las-align-box { margin-top:12px; }
+
+/* Ayuda legible: ancho de lectura y secciones. */
+#lasHelpModal .las-modal { width:min(680px,96vw); }
+.las-help-body { max-width:72ch; width:100%; margin:0 auto; }
+.las-help-body h3 { margin:18px 0 6px; font-size:15px; color:var(--accent); }
+.las-help-body h3:first-child { margin-top:0; }
+.las-help-body p { margin:0 0 10px; line-height:1.6; }
+
+/* Presentación: cabecera según contenido (1 curva sin aire), rejilla
+   más perceptible en proyector y Monitor solo si estaba abierto. */
+body.presentation .las-track-header { height:auto; }
+body.presentation #las-app { --grid-minor:#3a3a3a; --grid-major:#4a4a4a; }
+html[data-theme="light"] body.presentation #las-app { --grid-minor:#c3ccd9; --grid-major:#9fb0c3; }
+body.presentation .las-box:not(.collapsed) { display:flex !important; width:300px; min-width:300px;
+  visibility:visible; border-left:1px solid var(--line); }
+body.presentation .las-box.collapsed { display:none !important; }
+body.presentation .las-box-card { height:124px; min-height:124px; }
+
+/* Táctil: filas de cabecera de 36px (× y engrane dentro de su fila,
+   sin invadir vecinas ni título) y resizer visible y agarrable. */
+@media (pointer:coarse) {
+  #las-app .las-track-header .pxv-j-21 { height:36px; min-height:36px; }
+  #las-app .las-track-header .las-icon-btn { width:36px; height:36px; min-width:36px; min-height:36px; }
+  #las-app .las-track-header .las-icon-btn svg { width:18px; height:18px; }
+  #las-app .las-th-expand { height:36px; min-height:36px; padding:0 10px; }
+  #las-app .las-th-line { height:36px; min-height:36px; grid-template-columns:auto minmax(48px,1fr) auto auto 36px; }
+  #las-app .las-th-remove { width:36px; height:36px; min-width:36px; min-height:36px; }
+  #las-app .las-th-lines.expanded { top:41px; }
+  .las-well-menu-btn { width:40px; height:40px; min-height:40px; }
+  .las-panel-close-btn, .las-pane-close-btn { width:40px; height:40px; min-height:40px; }
+  .las-track-resizer { width:20px; right:-10px; touch-action:none;
+    background:linear-gradient(90deg,transparent 8px,var(--accent-soft) 8px,var(--accent-soft) 12px,transparent 12px); }
+  .is-horizontal .las-track-resizer { width:100%; height:20px; right:0; bottom:-10px;
+    background:linear-gradient(180deg,transparent 8px,var(--accent-soft) 8px,var(--accent-soft) 12px,transparent 12px); }
+}
+
+/* Tablet/celular en vertical: explorador y monitor como cajones
+   superpuestos cerrables; la gráfica ocupa todo el alto disponible. */
+@media (max-width:1020px) {
+  .las-body { position:relative; flex-direction:row; overflow:hidden; }
+  .las-view-container { flex:1 1 auto; min-width:0; min-height:0; }
+  .las-sidebar { position:absolute; top:0; bottom:0; left:0; z-index:70;
+    width:min(340px,88vw); max-height:none; flex:none;
+    box-shadow:12px 0 32px rgba(0,0,0,.45);
+    transform:translateX(0); transition:transform .25s ease, visibility .25s ease; }
+  .las-sidebar.collapsed { width:min(340px,88vw) !important; min-width:0 !important;
+    max-height:none; transform:translateX(-105%); visibility:hidden; opacity:1;
+    border-right:1px solid var(--line); }
+  .las-box { position:absolute; top:0; bottom:0; right:0; z-index:70;
+    width:min(320px,88vw); max-height:none; flex:none;
+    box-shadow:-12px 0 32px rgba(0,0,0,.45);
+    transform:translateX(0); transition:transform .25s ease, visibility .25s ease; }
+  .las-box.collapsed { width:min(320px,88vw) !important; min-width:0 !important;
+    max-height:none; transform:translateX(105%); visibility:hidden; opacity:1;
+    border-left:1px solid var(--line); }
+  .las-curve-list { min-height:120px; }
+  body.presentation .las-body { flex-direction:row; }
+  body.presentation .las-box:not(.collapsed) { width:min(300px,88vw); min-width:0; max-height:none; }
+}
+
+/* Paquete de turno en celular: botones en rejilla, sin envolver raro. */
+@media (max-width:720px) {
+  #lasShiftModal .las-modal-footer { display:grid; grid-template-columns:1fr 1fr; }
+  #lasShiftModal .las-modal-footer > * { width:100%; justify-content:center; text-align:center; min-height:44px; }
+  #lasShiftModal .las-modal-footer > :last-child { grid-column:1 / -1; }
+}

@@ -120,6 +120,30 @@ router.post('/auth/change-password', authLimiter, auth.requireAuth, asyncHandler
   res.json({ ok: true, message: 'Contraseña actualizada. Las demás sesiones se cerraron.' });
 }));
 
+// Contraseña temporal: la API también la bloquea, no solo /viewer.
+// Hasta cambiarla solo sirven /status, /auth/logout y
+// /auth/change-password (definidos arriba); todo lo demás —admin,
+// plantillas, recientes, prefs, errores de cliente, actividad—
+// responde 403. Sin esto, un segundo admin con temporal podía usar
+// /api/admin/* sin cambiarla y la UI prometía un cambio forzado falso.
+router.use((req, res, next) => {
+  if (req.user && (req.user.must_change_password === 1 || req.user.must_change_password === true)) {
+    return res.status(403).json({
+      error: 'Debes cambiar tu contraseña temporal antes de continuar.',
+      mustChangePassword: true,
+    });
+  }
+  next();
+});
+
+// Actividad real en el visor: renueva la ventana de inactividad
+// (loadUser toca last_seen como máximo cada 15 min). El chequeo
+// automático de /status NO renueva; esto solo se llama con uso real
+// (puntero/teclado/rueda) o presentación de sala visible.
+router.post('/auth/activity', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json({ ok: true, sessionExpiresAt: req.sessionExpiresAt || null });
+}));
+
 router.get('/me', auth.requireAuth, asyncHandler(async (req, res) => {
   const row = await db.get(
     'SELECT id, username, display_name, role, active, must_change_password, created_at, last_login_at FROM perseus_users WHERE id = ?',

@@ -266,6 +266,25 @@ async function main() {
     check('ana aún no abre el visor hasta cambiar la temporal', r.status === 302);
     r = await req(BASE, 'POST', '/api/admin/users', { username: 'x', displayName: 'X', password: 'xxxx1234' });
     check('crear usuario sin sesión -> 401', r.status === 401);
+    // Paquete A: con contraseña temporal la API entera se bloquea,
+    // no solo /viewer; solo status/cambio/logout siguen vivos.
+    r = await req(BASE, 'GET', '/api/status', null, anaCookie);
+    check('A temporal: /api/status sigue vivo y avisa cambio forzado',
+      r.status === 200 && r.json.user.must_change_password === true);
+    for (const [method, url, body] of [
+      ['GET', '/api/templates', null],
+      ['POST', '/api/templates', { name: 'X', data: { domain: 'depth', tracks: [['ROP']] } }],
+      ['GET', '/api/recents', null],
+      ['POST', '/api/recents', { fileName: 'p.las', wellName: 'P', domain: 'depth', curveCount: 1 }],
+      ['GET', '/api/prefs', null],
+      ['GET', '/api/me', null],
+      ['POST', '/api/client-errors', { message: 'x' }],
+      ['POST', '/api/auth/activity', {}],
+    ]) {
+      r = await req(BASE, method, url, body, anaCookie);
+      check('A temporal bloquea ' + method + ' ' + url + ' -> 403',
+        r.status === 403 && r.json.mustChangePassword === true);
+    }
 
     console.log('\n-- Cambio de contraseña propia --');
     r = await req(BASE, 'POST', '/api/auth/change-password', { currentPassword: 'malactual', newPassword: 'anaNueva12', confirm: 'anaNueva12' }, anaCookie);
@@ -320,6 +339,16 @@ async function main() {
     r = await req(BASE, 'POST', '/api/admin/users', { username: 'segundo', displayName: 'Segundo Admin', password: 'segundo123', role: 'admin' }, adminCookie2);
     check('admin crea segundo administrador -> 200 rol admin', r.status === 200 && r.json.user.role === 'admin');
     const segundoId = r.json.user.id;
+    r = await req(BASE, 'POST', '/api/auth/login', { username: 'segundo', password: 'segundo123' });
+    const segundoCookie = sessionCookie(r);
+    check('A segundo admin entra con temporal', r.status === 200 && r.json.user.must_change_password === true);
+    r = await req(BASE, 'GET', '/api/admin/users', null, segundoCookie);
+    check('A segundo admin con temporal NO usa /api/admin/* -> 403',
+      r.status === 403 && r.json.mustChangePassword === true);
+    r = await req(BASE, 'POST', '/api/admin/users', { username: 'y', displayName: 'Y', password: 'yyyy1234' }, segundoCookie);
+    check('A segundo admin con temporal no crea usuarios -> 403', r.status === 403);
+    r = await req(BASE, 'POST', '/api/auth/logout', {}, segundoCookie);
+    check('A temporal: logout sigue permitido -> 200', r.status === 200);
     r = await req(BASE, 'POST', `/api/admin/users/${adminId}/role`, { role: 'user' }, adminCookie2);
     check('no degradarse a sí mismo -> 400', r.status === 400);
     r = await req(BASE, 'POST', `/api/admin/users/${segundoId}/role`, { role: 'user' }, adminCookie2);
@@ -392,6 +421,12 @@ async function main() {
     check('habitual de equipo guardada', r.json.prefs.autoApplyTemplate === true && r.json.prefs.habitualName === 'Equipo oficial');
     r = await req(BASE, 'GET', '/api/prefs', null, adminCookie2);
     check('prefs de otro usuario no se mezclan', r.json.prefs.autoApplyTemplate === false && !r.json.prefs.habitualName);
+    r = await req(BASE, 'POST', '/api/auth/activity', {}, opCookie2);
+    check('A actividad real en visor renueva sesión -> 200 con expiración',
+      r.status === 200 && typeof r.json.sessionExpiresAt === 'string'
+      && new Date(r.json.sessionExpiresAt).getTime() > Date.now());
+    r = await req(BASE, 'POST', '/api/auth/activity', {});
+    check('A actividad sin sesión -> 401', r.status === 401);
     await req(BASE, 'POST', '/api/recents', { fileName: 'POZO1.LAS', wellName: 'pozo-1', domain: 'depth', curveCount: 14 }, opCookie2);
     r = await req(BASE, 'GET', '/api/recents', null, opCookie2);
     check('reciente no duplica por mayúsculas', r.json.recents.length === 1 && r.json.recents[0].curve_count === 14);

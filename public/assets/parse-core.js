@@ -41,11 +41,11 @@
   // plantilla no viaja wellIdx: se resuelve por identidad al aplicar.
   function sanitizeTrackEntry(entry) {
     if (typeof entry === 'string') {
-      const m = entry.slice(0, 64).trim();
+      const m = entry.slice(0, 200).trim();
       return m || null;
     }
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-    const mnem = safeStr(entry.mnem, 64).trim();
+    const mnem = safeStr(entry.mnem, 200).trim();
     if (!mnem) return null;
     if (!entry.compare) return mnem;
     return { mnem, compare: true, wellName: safeStr(entry.wellName, 120), fileName: safeStr(entry.fileName, 160) };
@@ -56,12 +56,19 @@
     list.slice(0, 50).forEach((d) => {
       if (!d || typeof d !== 'object' || Array.isArray(d)) return;
       const mnem = safeStr(d.mnem, 64).trim();
-      const formula = safeStr(d.formula, 500).trim();
+      const formula = safeStr(d.formula, 1000).trim();
+      // Variables: mnem reales de Excel/LAS pueden traer espacios, guion
+      // o dígito inicial; en la fórmula se referencian entre corchetes
+      // ([PRESION DE BOMBA (psi)]). El nombre de la calculada sigue
+      // siendo identificador simple.
       const vars = Array.isArray(d.vars)
-        ? d.vars.filter((v) => typeof v === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)).slice(0, 20)
+        ? d.vars.filter((v) => typeof v === 'string' && v.trim().length >= 1 && v.length <= 200
+            && !/[\[\]\r\n]/.test(v)).map((v) => v.trim()).slice(0, 20)
         : [];
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(mnem) || !formula || !vars.length || vars.includes(mnem)) return;
-      if (/[^A-Za-z0-9_+\-*/^().\s]/.test(formula)) return;
+      // Fuera de los corchetes solo aritmética; dentro va el mnem exacto.
+      const fueraCorchetes = formula.replace(/\[[^\[\]]+\]/g, ' VAR ');
+      if (/[\[\]]/.test(fueraCorchetes) || /[^A-Za-z0-9_+\-*/^().\s]/.test(fueraCorchetes)) return;
       out.push({ mnem, formula, vars, unit: safeStr(d.unit, 32) });
     });
     return out;
@@ -69,22 +76,22 @@
   function sanitizeTemplate(tpl) {
     if (!tpl || typeof tpl !== 'object' || Array.isArray(tpl)) return null;
     const tracks = Array.isArray(tpl.tracks)
-      ? tpl.tracks.slice(0, 24).map((tr) => (Array.isArray(tr) ? tr.map(sanitizeTrackEntry).filter(Boolean).slice(0, 40) : []))
+      ? tpl.tracks.slice(0, 8).map((tr) => (Array.isArray(tr) ? tr.map(sanitizeTrackEntry).filter(Boolean).slice(0, 10) : []))
       : [];
     const colors = {};
     if (tpl.colors && typeof tpl.colors === 'object' && !Array.isArray(tpl.colors)) {
-      Object.keys(tpl.colors).slice(0, 200).forEach((k) => { colors[String(k).slice(0, 200)] = validColor(tpl.colors[k]); });
+      Object.keys(tpl.colors).slice(0, 200).forEach((k) => { colors[String(k).slice(0, 400)] = validColor(tpl.colors[k]); });
     }
     const curveScales = {};
     if (tpl.curveScales && typeof tpl.curveScales === 'object' && !Array.isArray(tpl.curveScales)) {
-      Object.keys(tpl.curveScales).slice(0, 200).forEach((k) => { curveScales[String(k).slice(0, 200)] = validScale(tpl.curveScales[k]); });
+      Object.keys(tpl.curveScales).slice(0, 200).forEach((k) => { curveScales[String(k).slice(0, 400)] = validScale(tpl.curveScales[k]); });
     }
     const curveStyles = {};
     if (tpl.curveStyles && typeof tpl.curveStyles === 'object' && !Array.isArray(tpl.curveStyles)) {
       Object.keys(tpl.curveStyles).slice(0, 200).forEach((k) => {
         const s = tpl.curveStyles[k];
         if (!s || typeof s !== 'object' || Array.isArray(s)) return;
-        curveStyles[String(k).slice(0, 200)] = {
+        curveStyles[String(k).slice(0, 400)] = {
           visible: s.visible !== false,
           lineType: s.lineType === 'dashed' ? 'dashed' : 'solid',
           lineWidth: safeNum(s.lineWidth, 1.5, 0.5, 5),
@@ -106,12 +113,12 @@
     return {
       domain: tpl.domain === 'time' ? 'time' : 'depth',
       tracks,
-      trackWidths: Array.isArray(tpl.trackWidths) ? tpl.trackWidths.slice(0, 24).map((w) => safeNum(w, 240, 60, 800)) : [],
-      trackNames: Array.isArray(tpl.trackNames) ? tpl.trackNames.slice(0, 24).map((n) => safeStr(n, 120)) : [],
+      trackWidths: Array.isArray(tpl.trackWidths) ? tpl.trackWidths.slice(0, 8).map((w) => safeNum(w, 240, 60, 800)) : [],
+      trackNames: Array.isArray(tpl.trackNames) ? tpl.trackNames.slice(0, 8).map((n) => safeStr(n, 120)) : [],
       colors,
       curveScales,
       curveStyles,
-      monitorCurves: Array.isArray(tpl.monitorCurves) ? tpl.monitorCurves.filter((x) => typeof x === 'string').map((x) => x.slice(0, 64)).slice(0, 100) : [],
+      monitorCurves: Array.isArray(tpl.monitorCurves) ? tpl.monitorCurves.filter((x) => typeof x === 'string').map((x) => x.slice(0, 200)).slice(0, 24) : [],
       calculatedDefs: sanitizeCalculatedDefs(tpl.calculatedDefs),
     };
   }
@@ -143,18 +150,34 @@
   // Fecha/hora ingenua (sin zona) = hora local, igual venga en texto
   // (dd/mm/aaaa hh:mm, ISO) o como serie de Excel. Con zona explícita
   // (Z o ±hh:mm) se respeta la zona indicada.
+  // Componentes de calendario válidos de verdad: 31/02 o 25:00 NO se
+  // desplazan en silencio al día/mes siguiente; devuelven NaN y el
+  // llamador los cuenta como fecha inválida (hueco avisado).
+  function validDateParts(y, mo, d, h, mi, sec) {
+    if (!(mo >= 1 && mo <= 12 && h >= 0 && h <= 23 && mi >= 0 && mi <= 59 && sec >= 0 && sec <= 59)) return false;
+    const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+    return d >= 1 && d <= days;
+  }
   function parseNaiveDateTime(str) {
     const t = String(str == null ? '' : str).trim();
     if (!t) return NaN;
     let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?)?(Z|[+-]\d{2}:?\d{2})?$/);
     if (m) {
+      if (!validDateParts(+m[1], +m[2], +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0))) return NaN;
       if (m[8]) { const d = Date.parse(t.replace(' ', 'T')); return isNaN(d) ? NaN : d; }
       return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0), m[7] ? +m[7].padEnd(3, '0') : 0).getTime();
     }
-    m = t.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
-    if (m) return new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)).getTime();
+    m = t.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?)?$/);
+    if (m) {
+      if (!validDateParts(+m[3], +m[2], +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0))) return NaN;
+      return new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0), m[7] ? +m[7].padEnd(3, '0') : 0).getTime();
+    }
     m = t.match(/^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?$/);
-    if (m) return new Date(1970, 0, 1, +m[1], +m[2], +(m[3] || 0), m[4] ? +m[4].padEnd(3, '0') : 0).getTime();
+    if (m) {
+      if (!validDateParts(1970, 1, 1, +m[1], +m[2], +(m[3] || 0))) return NaN;
+      return new Date(1970, 0, 1, +m[1], +m[2], +(m[3] || 0), m[4] ? +m[4].padEnd(3, '0') : 0).getTime();
+    }
     return NaN;
   }
   // Serie de Excel (días desde 1899-12-30, hora ingenua) -> ms locales:
@@ -244,10 +267,25 @@
     // en las líneas siguientes, así que se agrupa el flujo completo de
     // tokens de nCurves en nCurves; si sobran tokens, es error claro,
     // nunca curvas mezcladas en silencio.
+    const DATE_TOKEN = /^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})$/;
+    const TIME_TOKEN = /^\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
     let rowsTokens;
     if (wrapped) {
-      const tokens = [];
+      let tokens = [];
       dataLines.forEach((l) => { l.trim().split(/\s+/).forEach((t) => { if (t) tokens.push(t); }); });
+      // Índice fecha con hora separada por espacio (dd/mm/aaaa hh:mm:ss):
+      // en wrapped cada fila trae un token de más; se unen fecha+hora
+      // antes de agrupar para no desplazar todas las curvas.
+      if (!dateTimePair && isDateMnem(mnemUp(0))) {
+        const merged = [];
+        for (let i = 0; i < tokens.length; i++) {
+          if (DATE_TOKEN.test(tokens[i]) && TIME_TOKEN.test(tokens[i + 1] || '')) {
+            merged.push(tokens[i] + ' ' + tokens[i + 1]); i++;
+            qualityHints.dateTimeCombined = true;
+          } else merged.push(tokens[i]);
+        }
+        tokens = merged;
+      }
       if (tokens.length % nCurves !== 0) {
         throw new Error('LAS en modo wrapped (WRAP YES) incompleto: ' + tokens.length +
           ' valores no forman filas completas de ' + nCurves + ' curvas. Revisa el archivo; no se cargó para no mezclar curvas.');
@@ -268,8 +306,8 @@
       // («2026-12-01 06:00:00 10 …»): los dos primeros tokens son un
       // solo instante, no índice + primera curva.
       if (!wrapped && !dateTimePair && parts.length === nCurves + 1
-        && /^\d{4}-\d{1,2}-\d{1,2}$/.test(parts[0]) && /^\d{1,2}:\d{2}/.test(parts[1])) {
-        parts = [parts[0] + 'T' + parts[1]].concat(parts.slice(2));
+        && DATE_TOKEN.test(parts[0]) && TIME_TOKEN.test(parts[1])) {
+        parts = [parts[0] + ' ' + parts[1]].concat(parts.slice(2));
         qualityHints.dateTimeCombined = true;
       }
       if (parts.length < nCurves) incompleteRows++;
@@ -284,8 +322,8 @@
           let combined = str;
           if (dateTimePair) {
             const timeStr = parts[dateTimePair.timeIdx] || '';
-            combined = /^\d{4}-\d{1,2}-\d{1,2}$/.test(str) && /^\d{1,2}:\d{2}/.test(timeStr)
-              ? str + 'T' + timeStr : str;
+            combined = DATE_TOKEN.test(str) && TIME_TOKEN.test(timeStr)
+              ? str + ' ' + timeStr : str;
           }
           const d = parseNaiveDateTime(combined);
           if (!isNaN(d)) { v = d; isTimeIndex = true; }
@@ -334,32 +372,94 @@
     const v = parseNaiveDateTime(str);
     return v;
   }
+  // Encabezado de fecha/hora tolerante: DATE, FECHA, Fecha/Hora,
+  // DATETIME (local), Fecha y hora, Timestamp… y TIME/HORA separados.
+  function normalizeHeader(cell) {
+    return String(cell == null ? '' : cell)
+      .replace(/\([^()]*\)\s*$/, '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
+  }
+  const DATE_HEADERS = ['DATE', 'FECHA', 'DATETIME', 'DATE TIME', 'FECHA HORA',
+    'FECHA Y HORA', 'FECHA HORA LOCAL', 'DATETIME LOCAL', 'TIMESTAMP',
+    'MARCA DE TIEMPO', 'DIA HORA'];
+  const TIME_HEADERS = ['TIME', 'HORA', 'HOUR', 'HORA LOCAL', 'TIME LOCAL'];
+  function isDateHeader(cell) { return DATE_HEADERS.includes(normalizeHeader(cell)); }
+  function isTimeHeader(cell) { return TIME_HEADERS.includes(normalizeHeader(cell)); }
+  // Hora del día en ms desde celda TIME: serie de Excel (fracción del
+  // día), Date, o texto hh:mm[:ss]. Inválida -> NaN (avisada, no
+  // desplazada a medianoche ni al día siguiente).
+  function excelTimeOfDayMs(cell) {
+    if (cell instanceof Date) {
+      return ((cell.getUTCHours() * 60 + cell.getUTCMinutes()) * 60 + cell.getUTCSeconds()) * 1000
+        + cell.getUTCMilliseconds();
+    }
+    if (typeof cell === 'number' && isFinite(cell)) {
+      const frac = cell - Math.floor(cell);
+      return Math.round(frac * 86400000) % 86400000;
+    }
+    const t = String(cell == null ? '' : cell).trim();
+    const ms = parseNaiveDateTime(t);
+    if (!isFinite(ms)) return NaN;
+    const d = new Date(ms);
+    return ((d.getHours() * 60 + d.getMinutes()) * 60 + d.getSeconds()) * 1000 + d.getMilliseconds();
+  }
   function parseTimeReportXLSX(arrayBuffer, XLSX, onProgress) {
     if (!XLSX) throw new Error('la librería de Excel aún no cargó; espera unos segundos y reintenta.');
     if (onProgress) onProgress({ phase: 'leyendo-excel' });
     const wb = XLSX.read(arrayBuffer instanceof ArrayBuffer ? new Uint8Array(arrayBuffer) : arrayBuffer, { type: 'array', cellDates: false });
-    // DATE puede venir en otra hoja o no ser la primera columna: se
-    // busca la primera fila con una celda DATE/FECHA y esa columna es
-    // el índice; el resto son curvas.
-    let rows = null; let headerRowIdx = -1; let dateCol = -1; let sheetName = '';
+    // DATE puede venir en otra hoja o no ser la primera columna. Si
+    // varias hojas traen DATE (p. ej. una hoja resumen delante de los
+    // datos), manda la de más filas de datos, no la primera en silencio.
+    let best = null;
+    let sheetsWithDate = 0;
     for (const name of wb.SheetNames) {
       const candidate = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null });
+      let headerRowIdx = -1; let dateCol = -1;
       for (let r = 0; r < candidate.length && headerRowIdx === -1; r++) {
         const row = candidate[r] || [];
         for (let c = 0; c < row.length; c++) {
-          if (row[c] != null && ['DATE', 'FECHA', 'DATETIME', 'FECHA_HORA'].includes(String(row[c]).trim().toUpperCase())) {
-            rows = candidate; headerRowIdx = r; dateCol = c; sheetName = name; break;
-          }
+          if (row[c] != null && isDateHeader(row[c])) { headerRowIdx = r; dateCol = c; break; }
         }
       }
-      if (headerRowIdx !== -1) break;
+      if (headerRowIdx === -1) continue;
+      sheetsWithDate++;
+      let dataCount = 0;
+      for (let r = headerRowIdx + 1; r < candidate.length; r++) {
+        const row = candidate[r];
+        if (row && row[dateCol] != null && String(row[dateCol]).trim().length) dataCount++;
+      }
+      const curveCols = (candidate[headerRowIdx] || []).length - 1;
+      if (!best || dataCount > best.dataCount
+        || (dataCount === best.dataCount && curveCols > best.curveCols)) {
+        best = { rows: candidate, headerRowIdx, dateCol, sheetName: name, dataCount, curveCols };
+      }
     }
-    if (headerRowIdx === -1) throw new Error('falta la columna DATE. Excel esperado: una columna DATE con dd/mm/aaaa hh:mm (o serie de Excel) y una columna por curva (ver Ayuda).');
+    if (!best) throw new Error('falta la columna DATE. Excel esperado: una columna DATE (o Fecha/Hora) con dd/mm/aaaa hh:mm (o serie de Excel), o DATE y TIME separados, y una columna por curva (ver Ayuda).');
+    const { rows, headerRowIdx, dateCol, sheetName } = best;
     const headerRow = rows[headerRowIdx];
+    // DATE y TIME en columnas separadas: se combinan en un solo índice
+    // y TIME no queda como curva fantasma todo-nulos.
+    let timeCol = -1;
+    headerRow.forEach((cell, i) => {
+      if (i !== dateCol && timeCol === -1 && cell != null && isTimeHeader(cell)) timeCol = i;
+    });
+    if (timeCol >= 0) {
+      // Si DATE ya trae hora (no medianoche), una columna HORA/TIME es
+      // una curva más, no la hora del índice: no se consume.
+      const dateHasTime = rows.slice(headerRowIdx + 1).some((row) => {
+        const v = row && row[dateCol];
+        if (v instanceof Date) return v.getUTCHours() || v.getUTCMinutes() || v.getUTCSeconds();
+        if (typeof v === 'number') return Math.abs(v - Math.floor(v)) > 1e-9;
+        const m = String(v == null ? '' : v).match(/[T ](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+        return Boolean(m && (+m[1] || +m[2] || +(m[3] || 0)));
+      });
+      if (dateHasTime) timeCol = -1;
+    }
     let emptyHeaders = 0;
     const colDefs = [];
     headerRow.forEach((cell, i) => {
-      if (i === dateCol) return;
+      if (i === dateCol || i === timeCol) return;
       const s = String(cell == null ? '' : cell).trim();
       if (!s) emptyHeaders++;
       const m = s.match(/^(.*)\(([^()]*)\)\s*$/);
@@ -377,18 +477,30 @@
       if (onProgress && r > 0 && r % 20000 === 0) onProgress({ phase: 'parseando', rows: r, totalRows: n });
       const row = dataRows[r];
       const rawDate = row[dateCol];
+      let baseMs;
       if (rawDate instanceof Date) {
         // Componentes ingenuos de la celda, en hora local.
-        timeArr[r] = new Date(rawDate.getUTCFullYear(), rawDate.getUTCMonth(), rawDate.getUTCDate(),
+        baseMs = new Date(rawDate.getUTCFullYear(), rawDate.getUTCMonth(), rawDate.getUTCDate(),
           rawDate.getUTCHours(), rawDate.getUTCMinutes(), rawDate.getUTCSeconds()).getTime();
       } else if (typeof rawDate === 'number' && rawDate > 20000 && rawDate < 90000) {
         // Serie de Excel = hora ingenua: misma hora local que si
         // viniera en texto, sin desplazamiento por zona horaria.
         excelNumericDates++;
-        timeArr[r] = excelSerialToLocalMs(rawDate);
+        baseMs = excelSerialToLocalMs(rawDate);
       } else {
-        timeArr[r] = parseNaiveDateTime(rawDate);
+        baseMs = parseNaiveDateTime(rawDate);
       }
+      if (timeCol >= 0 && isFinite(baseMs)) {
+        // La fecha manda en el día; la hora sale de la columna TIME.
+        const tod = excelTimeOfDayMs(row[timeCol]);
+        if (isFinite(tod)) {
+          const d = new Date(baseMs);
+          baseMs = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() + tod;
+        } else {
+          baseMs = NaN; // hora inválida: hueco avisado, no medianoche
+        }
+      }
+      timeArr[r] = baseMs;
       if (!isFinite(timeArr[r])) invalidDates++;
       colDefs.forEach((def, ci) => {
         let v = row[def.col];
@@ -419,11 +531,15 @@
       depthIndex: -1,
       wellInfo: {},
       indexIsTime: true,
-      qualityHints: { excelNumericDates, invalidDates, emptyHeaders, duplicateMnems, commaDecimals, sheetName },
+      qualityHints: {
+        excelNumericDates, invalidDates, emptyHeaders, duplicateMnems, commaDecimals, sheetName,
+        dateTimeCombined: timeCol >= 0,
+        sheetsWithDate,
+      },
     };
   }
 
-  const api = { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, sanitizeTrackEntry, sanitizeCalculatedDefs, csvCell, parseLAS, parseDMYDateTime, parseNaiveDateTime, excelSerialToLocalMs, dedupeMnems, parseTimeReportXLSX };
+  const api = { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, sanitizeTrackEntry, sanitizeCalculatedDefs, csvCell, parseLAS, parseDMYDateTime, parseNaiveDateTime, excelSerialToLocalMs, dedupeMnems, parseTimeReportXLSX, isDateHeader, isTimeHeader };
   global.PerseusParse = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : globalThis);

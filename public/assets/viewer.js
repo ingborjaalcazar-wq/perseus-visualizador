@@ -1,7 +1,7 @@
 
     (function(){
       // Fase 5: parseo/validación compartidos (parse-core.js), también en Worker y tests.
-      const PERSEUS_VERSION = '1.5.1';
+      const PERSEUS_VERSION = '1.6.0';
       const { escapeHTML, validColor, validScale, sanitizeTemplate, sanitizeTemplates, csvCell } = window.PerseusParse;
       const U = window.PerseusUtils;
       // Colores dinámicos por elemento sin style= (CSP sin unsafe-inline):
@@ -67,9 +67,10 @@
 
       function updateFooterClock() {
          const clockEl = document.getElementById('lasCurrentTime');
-         if (clockEl) clockEl.textContent = new Date().toLocaleDateString('es-MX', { dateStyle: 'medium' });
+         if (clockEl) clockEl.textContent = new Date().toLocaleString('es-MX',
+           { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
       }
-      updateFooterClock(); setInterval(updateFooterClock, 60000);
+      updateFooterClock(); setInterval(updateFooterClock, 20000);
 
       // ESTADO GLOBAL
       const PALETTE_DARK = ['#4fd6c9','#e0b23e','#e05a5a','#5a9ee0','#8ce05a','#c07de0','#e08a4f','#5ae0a8','#e0d75a','#7d9de0'];
@@ -107,6 +108,7 @@
         const top = undoStack.peek();
         b.disabled = !top;
         b.textContent = top ? 'Deshacer: ' + top.label : 'Deshacer';
+        b.title = top ? 'Deshacer: ' + top.label + ' (Ctrl+Z)' : 'Deshacer el último cambio de vista/configuración (Ctrl+Z)';
       }
       function pushUndo(label) {
         if (!lasWells.length) return;
@@ -121,20 +123,49 @@
               monitorCurves: w.monitorCurves || [], markers: w.markers || [],
               annotations: w.annotations || [], selection: w.selection || null,
               rangeTop: w.rangeTop, rangeBottom: w.rangeBottom,
+              calculatedDefs: w.curves.filter((c) => c.calculated).map((c) => c.calculated),
             }))),
           });
         } catch (_) { /* instantánea imposible: no bloquear la acción */ }
         refreshUndoBtn();
       }
+      function clearUndo() { undoStack.clear(); refreshUndoBtn(); }
       function doUndo() {
-        const snap = undoStack.pop();
-        refreshUndoBtn();
+        const snap = undoStack.peek();
         if (!snap) { showNotice('Nada que deshacer.'); return; }
         if (snap.wells.length !== lasWells.length) {
-          showNotice('No se puede deshacer «' + snap.label + '»: desde entonces se cargó o borró un pozo.');
+          // No consumir un Ctrl+Z por instantánea vieja: la pila entera
+          // quedó obsoleta al cargar/borrar pozos y se limpia de una vez.
+          clearUndo();
+          showNotice('No se puede deshacer «' + snap.label + '»: desde entonces se cargó o borró un pozo. Historial de deshacer limpio.');
           return;
         }
-        snap.wells.forEach((cfg, i) => { Object.assign(lasWells[i], cfg); });
+        undoStack.pop();
+        refreshUndoBtn();
+        snap.wells.forEach((cfg, i) => {
+          const well = lasWells[i];
+          const savedStyles = JSON.parse(JSON.stringify({
+            colors: cfg.colors || {}, curveScales: cfg.curveScales || {}, curveStyles: cfg.curveStyles || {},
+          }));
+          Object.assign(well, cfg);
+          // Calculadas: deshacer también retira las creadas después de
+          // la instantánea (p. ej. por una plantilla) y restaura las
+          // que hubiera, recalculadas sobre los datos actuales.
+          const desired = (cfg.calculatedDefs || []).map((d) => U.sanitizeCalculatedDef(d)).filter(Boolean);
+          const desiredMnems = new Set(desired.map((d) => d.mnem));
+          well.curves.filter((c) => c.calculated && !desiredMnems.has(c.mnem))
+            .map((c) => c.mnem).forEach((m) => deleteCalculatedCurve(well, m));
+          well.pendingCalculatedDefs = [];
+          desired.forEach((def) => {
+            try { upsertCalculatedCurve(well, def); }
+            catch (_) { well.pendingCalculatedDefs.push(def); }
+          });
+          recalcCalculatedCurves(well);
+          // upsert/delete de calculadas toca estilos: manda la instantánea.
+          well.colors = savedStyles.colors;
+          well.curveScales = savedStyles.curveScales;
+          well.curveStyles = savedStyles.curveStyles;
+        });
         currentTemplateName = snap.currentTemplateName;
         currentTemplateRef = snap.currentTemplateRef;
         if (templateSelect) templateSelect.value = templateValue(currentTemplateRef);
@@ -170,10 +201,9 @@
       // min/max se reportan en coordenadas de pantalla.
       function entryStatsInRange(r, v1, v2) {
         const off = alignOffsetOf(r);
-        const j1 = findNearestIndexIn(v1 - off, r.indexData);
-        const j2 = findNearestIndexIn(v2 - off, r.indexData);
-        const stats = U.selectionStats(r.indexData, r.curve.data,
-          Math.min(j1, j2), Math.max(j1, j2), r.style.multiplier || 1, r.style.offset || 0);
+        // Solo muestras dentro del tramo: la vecina fuera del borde no entra.
+        const stats = U.selectionStatsInRange(r.indexData, r.curve.data,
+          v1 - off, v2 - off, r.style.multiplier || 1, r.style.offset || 0);
         if (off) {
           if (isFinite(stats.minAt)) stats.minAt += off;
           if (isFinite(stats.maxAt)) stats.maxAt += off;
@@ -230,21 +260,48 @@
       }
       
       // Validación de plantillas: en parse-core.js (lista blanca).
-      function loadCustomTemplates() {
-         try {
-            return sanitizeTemplates(JSON.parse(localStorage.getItem('las_templates') || '{}'));
-         } catch (_) {
-            return {};
-         }
+      // Plantillas locales POR USUARIO (PC de sala compartida: otro
+      // monitorista no las ve ni las borra). Migración: las viejas
+      // globales 'las_templates' pasan al primer usuario que entra
+      // tras la actualización y la clave global se borra.
+      let customTemplatesOwner = '';
+      function customTemplatesKey(user) {
+        return user ? 'las_templates:' + String(user).toLowerCase() : null;
+      }
+      function loadCustomTemplatesFor(user) {
+        const key = customTemplatesKey(user);
+        if (!key || customTemplatesOwner === String(user).toLowerCase()) return;
+        customTemplatesOwner = String(user).toLowerCase();
+        try {
+          const own = localStorage.getItem(key);
+          if (own != null) {
+            customTemplates = sanitizeTemplates(JSON.parse(own || '{}'));
+          } else {
+            const legacy = localStorage.getItem('las_templates');
+            customTemplates = legacy ? sanitizeTemplates(JSON.parse(legacy || '{}')) : {};
+            if (legacy) {
+              localStorage.setItem(key, JSON.stringify(customTemplates));
+              localStorage.removeItem('las_templates');
+            }
+          }
+        } catch (_) {
+          customTemplates = {};
+        }
+        if (typeof renderTemplateOptions === 'function') renderTemplateOptions();
       }
       function saveCustomTemplates() {
-         try {
-            localStorage.setItem('las_templates', JSON.stringify(customTemplates));
-            return true;
-         } catch (_) {
-            showNotice('No se pudieron guardar las plantillas en este navegador.');
-            return false;
-         }
+        const key = customTemplatesKey(currentUsername);
+        if (!key) {
+          showNotice('Espera a que cargue tu sesión para guardar plantillas locales.');
+          return false;
+        }
+        try {
+          localStorage.setItem(key, JSON.stringify(customTemplates));
+          return true;
+        } catch (_) {
+          showNotice('No se pudieron guardar las plantillas en este navegador.');
+          return false;
+        }
       }
       let noticeTimer = null;
       function showNotice(text) {
@@ -256,7 +313,7 @@
          noticeTimer = setTimeout(() => { n.style.display = 'none'; }, 5000);
       }
 
-      let customTemplates = loadCustomTemplates();
+      let customTemplates = {}; // se cargan por usuario al conocer la sesión
       let currentTemplateName = null;
       // Fase D: plantillas en servidor (personales/compartidas), recientes
       // y plantilla habitual. Si el servidor no responde, las locales
@@ -645,7 +702,13 @@
               });
           }
           PALETTE = nextPalette;
-          if (themeBtn) themeBtn.setAttribute('aria-label', light ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro');
+          if (themeBtn) {
+              themeBtn.setAttribute('aria-label', light ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro');
+              themeBtn.title = light ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro';
+              themeBtn.innerHTML = light
+                ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>'
+                : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></svg>';
+          }
           if (stateDepth) { renderCurveList(); renderTracks('depth'); }
           if (stateTime) { renderCurveList(); renderTracks('time'); }
       }
@@ -694,7 +757,7 @@
           }
           if (e.target.closest && e.target.closest('.las-annotate-selection')) {
               const domain = lastStatsDomain; const state = getState(domain);
-              if (state && state.selection) openAnnotation(domain, Math.min(state.selection.start, state.selection.end), (lastStatsRows[0] || {}).mnem || '', state.selection.trackIndex, null);
+              if (state && state.selection) openAnnotation(domain, Math.min(state.selection.start, state.selection.end), (lastStatsRows[0] || {}).curveMnem || (lastStatsRows[0] || {}).mnem || '', state.selection.trackIndex, null);
               return;
           }
           if (e.target.closest && e.target.closest('.las-zoom-selection')) {
@@ -814,36 +877,23 @@
       function closeMenus() {
         document.querySelectorAll('.las-menu.open').forEach((m) => {
           m.classList.remove('open', 'menu-up');
-          m.style.top = ''; m.style.left = ''; m.style.maxHeight = '';
+          m.style.top = ''; m.style.left = ''; m.style.maxHeight = ''; m.style.width = '';
         });
         document.querySelectorAll('.las-menu-btn').forEach((b) => b.setAttribute('aria-expanded', 'false'));
       }
       // Menú dentro de la ventana: tope con scroll, volteo y clamp.
       function placeMenu(menu, btn) {
         menu.classList.remove('menu-up');
-        menu.style.top = ''; menu.style.left = ''; menu.style.maxHeight = '';
+        menu.style.top = ''; menu.style.left = ''; menu.style.maxHeight = ''; menu.style.width = '';
         const vh = window.innerHeight, vw = window.innerWidth;
         const btnRect = btn.getBoundingClientRect();
-        if (vw <= 1020) {
-          const top = Math.max(8, Math.min(btnRect.bottom + 6, vh - 120));
-          menu.style.top = top + 'px';
-          menu.style.maxHeight = Math.max(120, vh - top - 10) + 'px';
-          return;
-        }
-        let rect = menu.getBoundingClientRect();
-        if (rect.bottom > vh - 8 && btnRect.top > vh - btnRect.bottom) {
-          menu.classList.add('menu-up');
-          rect = menu.getBoundingClientRect();
-        }
-        if (rect.bottom > vh - 8 || rect.top < 8) {
-          const avail = menu.classList.contains('menu-up')
-            ? btnRect.top - 14 : vh - btnRect.bottom - 14;
-          menu.style.maxHeight = Math.max(120, Math.min(vh - 16, avail)) + 'px';
-          rect = menu.getBoundingClientRect();
-        }
-        if (rect.right > vw - 8) menu.style.left = (-(rect.right - (vw - 8))) + 'px';
-        rect = menu.getBoundingClientRect();
-        if (rect.left < 8) menu.style.left = ((parseFloat(menu.style.left) || 0) + (8 - rect.left)) + 'px';
+        // Menú fijo siempre: la barra desplazable (overflow-x) no lo recorta.
+        const width = Math.min(320, vw - 16);
+        const top = Math.max(8, Math.min(btnRect.bottom + 6, vh - 120));
+        menu.style.width = width + 'px';
+        menu.style.left = Math.max(8, Math.min(btnRect.left, vw - width - 8)) + 'px';
+        menu.style.top = top + 'px';
+        menu.style.maxHeight = Math.max(120, vh - top - 10) + 'px';
       }
       document.querySelectorAll('.las-menu-btn').forEach((btn) => {
         btn.addEventListener('click', (e) => {
@@ -863,7 +913,66 @@
         else if (e.target.closest('.las-menu-item')) closeMenus();
       });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
+      function closeWellMenus() {
+        document.querySelectorAll('.las-well-menu-wrap.open').forEach((w) => {
+          w.classList.remove('open', 'open-up');
+          const b = w.querySelector('.las-well-menu-btn');
+          if (b) b.setAttribute('aria-expanded', 'false');
+        });
+      }
+      function closeExpandedHeaders(except) {
+        document.querySelectorAll('.las-th-lines.expanded').forEach((lines) => {
+          if (except && lines === except) return;
+          lines.classList.remove('expanded');
+          const header = lines.closest('.las-track-header');
+          const btn = header && header.querySelector('.las-th-expand');
+          if (btn) {
+            btn.setAttribute('aria-expanded', 'false');
+            btn.textContent = btn.textContent.replace('▴', '▾');
+          }
+        });
+      }
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest || !e.target.closest('.las-well-menu-wrap')) closeWellMenus();
+        if (!e.target.closest || (!e.target.closest('.las-th-lines.expanded') && !e.target.closest('.las-th-expand'))) closeExpandedHeaders(null);
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        closeWellMenus(); closeExpandedHeaders(null);
+        // En tablet/celular los paneles son cajones: Esc los cierra.
+        const modalOpen = Array.from(document.querySelectorAll('.las-modal-overlay'))
+          .some((m) => m.style.display === 'flex');
+        if (!modalOpen && window.innerWidth <= 1020 && !document.body.classList.contains('presentation')) {
+          if (sidebar && !sidebar.classList.contains('collapsed')) setPanelHidden(sidebar, true, 'perseus_hide_sidebar');
+          if (lasBox && !lasBox.classList.contains('collapsed')) setPanelHidden(lasBox, true, 'perseus_hide_monitor');
+        }
+      });
       window.addEventListener('resize', closeMenus);
+      // Barra de acciones desplazable: desvanecido + barra visible solo
+      // si de verdad hay acciones fuera de vista y no se llegó al final.
+      (function initActionsScrollHint() {
+        const actions = document.querySelector('.las-actions');
+        if (!actions) return;
+        const sync = () => {
+          const overflow = actions.scrollWidth > actions.clientWidth + 4;
+          const atEnd = actions.scrollLeft + actions.clientWidth >= actions.scrollWidth - 4;
+          actions.classList.toggle('has-overflow', overflow && !atEnd);
+        };
+        actions.addEventListener('scroll', () => { sync(); closeMenus(); }, { passive: true });
+        window.addEventListener('resize', sync);
+        sync();
+        setTimeout(sync, 300);
+      })();
+      // Si cambia el tipo de puntero (tablet con/sin ratón), las
+      // cabeceras se repintan con su alto de fila correcto.
+      if (window.matchMedia) {
+        const coarseMq = window.matchMedia('(pointer: coarse)');
+        const onCoarseChange = () => {
+          if (stateDepth) renderTracks('depth');
+          if (stateTime) renderTracks('time');
+        };
+        if (coarseMq.addEventListener) coarseMq.addEventListener('change', onCoarseChange);
+      }
       // Modo presentación: vista limpia para sala, Esc o botón para salir.
       let presentationBarCache = '';
       function updatePresentationBar() {
@@ -902,6 +1011,10 @@
         document.body.classList.toggle('presentation', Boolean(on));
         if (on) { updatePresentationBar(); refreshDataAge(); followLatestIfEnabled(); requestWakeLock(); }
         else releaseWakeLock();
+        // La cabecera de pista cambia de alto de fila en presentación:
+        // se repinta para que no quede aire ni recorte (antes 128px fijos).
+        if (stateDepth) renderTracks('depth');
+        if (stateTime) renderTracks('time');
         window.dispatchEvent(new Event('resize'));
       }
       if (el('lasGoLatestBtn')) el('lasGoLatestBtn').addEventListener('click', () => {
@@ -941,17 +1054,34 @@
       const MAX_FILES = 10;
       // Primer minuto sin modal bloqueante: el resumen es un panel
       // cerrable que no tapa la gráfica ni exige «Entendido».
+      let summaryTimer = null;
+      function armSummaryAutoClose() {
+          clearTimeout(summaryTimer);
+          summaryTimer = setTimeout(() => {
+            const panel = el('lasSummaryPanel');
+            if (panel) panel.classList.remove('open');
+          }, 25000);
+      }
       function showLoadSummary(lines) {
           const panel = el('lasSummaryPanel');
           const body = el('lasSummaryBody');
           if (!panel || !body) { showNotice(lines.join(' ')); return; }
           body.innerHTML = '<ul>' + lines.map(l => '<li>' + escapeHTML(l) + '</li>').join('') + '</ul>';
           panel.classList.add('open');
+          armSummaryAutoClose();
       }
       if (el('lasSummaryClose')) el('lasSummaryClose').addEventListener('click', () => {
+        clearTimeout(summaryTimer);
         const panel = el('lasSummaryPanel');
         if (panel) panel.classList.remove('open');
       });
+      const summaryPanelEl = el('lasSummaryPanel');
+      if (summaryPanelEl) {
+        summaryPanelEl.addEventListener('pointerenter', () => clearTimeout(summaryTimer));
+        summaryPanelEl.addEventListener('pointerleave', armSummaryAutoClose);
+        summaryPanelEl.addEventListener('focusin', () => clearTimeout(summaryTimer));
+        summaryPanelEl.addEventListener('focusout', armSummaryAutoClose);
+      }
       /* Parseo en Web Worker (Fase 5): la UI no se congela con archivos
          grandes. SheetJS solo se descarga si llega un Excel (dentro del
          worker, o en el respaldo). Cancelar = terminar el worker.
@@ -1229,7 +1359,8 @@
         const t = e.target;
         const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
         if (typing) return;
-        if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) {
+        // Ctrl+Shift+Z sería rehacer (no existe): no debe deshacer.
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
           e.preventDefault(); doUndo();
         }
       });
@@ -1306,7 +1437,8 @@
         if (scope === 'all') {
           curves = state.curves.filter((c) => c !== state.depth).map((c) => {
             const st = state.curveStyles[c.mnem] || {};
-            return { mnem: c.mnem, label: c.mnem, unit: st.customUnit || c.unit || '', data: c.data, multiplier: st.multiplier || 1, offset: st.offset || 0 };
+            return { mnem: c.mnem, label: c.mnem, unit: st.customUnit || c.unit || '', data: c.data, multiplier: st.multiplier || 1, offset: st.offset || 0,
+              smoothing: Boolean(st.smoothing), smoothingWindow: st.smoothingWindow };
           });
           // La comparación visible viaja también en «todas», con identidad.
           visibleEntries(state, domain).filter((r) => r.isCompare).forEach((r) => {
@@ -1315,7 +1447,8 @@
               unit: r.style.customUnit || r.curve.unit || '',
               data: r.curve.data,
               indexData: align ? Float64Array.from(r.indexData, (x) => x + align) : r.indexData,
-              multiplier: r.style.multiplier || 1, offset: r.style.offset || 0 });
+              multiplier: r.style.multiplier || 1, offset: r.style.offset || 0,
+              smoothing: Boolean(r.style.smoothing), smoothingWindow: r.style.smoothingWindow });
           });
         } else {
           curves = visibleEntries(state, domain).map((r) => {
@@ -1326,6 +1459,7 @@
               data: r.curve.data,
               indexData: r.isCompare ? (align ? Float64Array.from(r.indexData, (x) => x + align) : r.indexData) : undefined,
               multiplier: r.style.multiplier || 1, offset: r.style.offset || 0,
+              smoothing: Boolean(r.style.smoothing), smoothingWindow: r.style.smoothingWindow,
             };
           });
         }
@@ -1363,13 +1497,9 @@
         }
         const legend = U.legendEntries(visibleEntries(state, domain).map((r) => {
           const st = r.style;
-          const mult = isFinite(Number(st.multiplier)) && Number(st.multiplier) !== 0 ? Number(st.multiplier) : 1;
-          const off = isFinite(Number(st.offset)) ? Number(st.offset) : 0;
-          // Leyenda en valores convertidos (factor/desfase aplicados);
-          // Min/Max personalizados ya viven en la escala convertida.
-          let lMin = st.customMin !== undefined && !isNaN(st.customMin) ? st.customMin : r.curve.min * mult + off;
-          let lMax = st.customMax !== undefined && !isNaN(st.customMax) ? st.customMax : r.curve.max * mult + off;
-          if (lMin > lMax) { const t = lMin; lMin = lMax; lMax = t; }
+          // Leyenda en valores convertidos (factor/desfase aplicados).
+          const lScale = U.convertedScale(r.curve, st);
+          const lMin = lScale.min, lMax = lScale.max;
           return { mnem: r.label + (r.style.lineType === 'dashed' ? ' (discontinua)' : '') + (st.smoothing ? ' (suavizada)' : '') +
             (alignOffsetOf(r) ? ' (' + alignNote(r, state) + ')' : ''),
             unit: st.customUnit || r.curve.unit || '', color: validColor(r.color),
@@ -1388,8 +1518,32 @@
         const scale = 2;
         const W = 1600;
         const headerH = 118;
-        const legendRows = Math.max(1, Math.ceil(legend.length / 3));
-        const legendH = 34 + legendRows * 30;
+        // Leyenda sin truncar: columnas según el ancho real de la
+        // etiqueta más larga (comparaciones con pozo+curva+escala) y
+        // ajuste a varias líneas si ni una columna basta.
+        const measureCtx = document.createElement('canvas').getContext('2d');
+        measureCtx.font = '18px system-ui, sans-serif';
+        const wrapLabel = (label, maxW) => {
+          const words = String(label).split(' ');
+          const lines = []; let cur = '';
+          words.forEach((w) => {
+            const next = cur ? cur + ' ' + w : w;
+            if (measureCtx.measureText(next).width > maxW && cur) { lines.push(cur); cur = w; }
+            else cur = next;
+          });
+          if (cur) lines.push(cur);
+          return lines.length ? lines : [''];
+        };
+        const maxLabelW = legend.reduce((m, e) => Math.max(m, measureCtx.measureText(e.label).width), 0);
+        const legendCols = Math.max(1, Math.min(3, Math.floor((W - 64) / Math.max(380, maxLabelW + 42))));
+        const legendColW = Math.floor((W - 64) / legendCols);
+        const legendCells = legend.map((entry) => ({ entry, lines: wrapLabel(entry.label, legendColW - 42) }));
+        const legendRowHeights = [];
+        for (let i = 0; i < legendCells.length; i += legendCols) {
+          legendRowHeights.push(Math.max(...legendCells.slice(i, i + legendCols).map((c) => c.lines.length)) * 24 + 6);
+        }
+        if (!legendRowHeights.length) legendRowHeights.push(30);
+        const legendH = 34 + legendRowHeights.reduce((a, b) => a + b, 0);
         const chartH = 860;
         const eventsH = events.length ? 40 + Math.min(events.length, 8) * 26 + (events.length > 8 ? 26 : 0) : 0;
         const H = headerH + legendH + chartH + eventsH + 24;
@@ -1403,16 +1557,18 @@
         ctx.fillText(header[0], 32, 22);
         ctx.fillStyle = light ? '#334155' : '#c9ccd4'; ctx.font = '19px system-ui, sans-serif';
         ctx.fillText(header[1] || '', 32, 64, W - 64);
-        // Leyenda
-        let lx = 32, ly = headerH + 8;
+        // Leyenda (etiquetas completas, ajustadas a líneas)
         ctx.font = '18px system-ui, sans-serif';
-        legend.forEach((entry, i) => {
-          if (i > 0 && i % 3 === 0) { lx = 32; ly += 30; }
-          ctx.fillStyle = validColor(entry.color); ctx.fillRect(lx, ly + 4, 22, 10);
-          ctx.fillStyle = light ? '#171a21' : '#e9e9ec';
-          ctx.fillText(entry.label, lx + 30, ly, 470);
-          lx += 520;
-        });
+        let ly = headerH + 8;
+        for (let row = 0; row < legendRowHeights.length; row++) {
+          legendCells.slice(row * legendCols, (row + 1) * legendCols).forEach((cell, col) => {
+            const lx = 32 + col * legendColW;
+            ctx.fillStyle = validColor(cell.entry.color); ctx.fillRect(lx, ly + 4, 22, 10);
+            ctx.fillStyle = light ? '#171a21' : '#e9e9ec';
+            cell.lines.forEach((line, li) => ctx.fillText(line, lx + 30, ly + li * 24));
+          });
+          ly += legendRowHeights[row];
+        }
         // Gráfica: eje + pistas actuales, proporcionales a su ancho.
         const chartY = headerH + legendH;
         const axisW = 110;
@@ -1461,9 +1617,9 @@
         }
         return { canvas, state, domain };
       }
-      function exportPng() {
-        const domain = preferredDomain();
-        const out = composeReportCanvas(domain);
+      function exportPng(domain, rangeMode) {
+        domain = domain || preferredDomain();
+        const out = composeReportCanvas(domain, rangeMode);
         if (!out) { showNotice('Carga datos primero para exportar la imagen.'); return; }
         const fname = U.safeFilename(wellDisplayName(out.state, 0) + '-' + domain + '-tramo', 'perseus-tramo') + '.png';
         out.canvas.toBlob((blob) => {
@@ -1472,10 +1628,33 @@
           showNotice('Imagen PNG descargada con encabezado y leyenda.');
         }, 'image/png');
       }
-      if (el('lasExportPngBtn')) el('lasExportPngBtn').addEventListener('click', exportPng);
-      if (el('lasPrintBtn')) el('lasPrintBtn').addEventListener('click', () => {
-        const out = composeReportCanvas(preferredDomain());
-        if (!out) { showNotice('Carga datos primero para imprimir.'); return; }
+      function openPngModal() {
+        if (!stateDepth && !stateTime) { showNotice('Carga datos primero para exportar la imagen.'); return; }
+        const sel = el('lasPngDomain');
+        sel.querySelector('option[value="depth"]').disabled = !stateDepth;
+        sel.querySelector('option[value="time"]').disabled = !stateTime;
+        sel.value = preferredDomain();
+        const syncRange = () => {
+          const st = exportDomainState(sel.value);
+          const hasSel = Boolean(st && st.selection && st.selection.start !== st.selection.end);
+          el('lasPngRange').querySelector('option[value="selection"]').disabled = !hasSel;
+          el('lasPngRange').value = hasSel ? 'selection' : 'visible';
+          el('lasPngMsg').textContent = hasSel ? '' : 'Sin selección medida en ese dominio: se exporta el rango visible.';
+        };
+        sel.onchange = syncRange;
+        syncRange();
+        openModal('lasPngModal');
+      }
+      if (el('lasExportPngBtn')) el('lasExportPngBtn').addEventListener('click', openPngModal);
+      if (el('lasPrintBtn')) el('lasPrintBtn').addEventListener('click', openPngModal);
+      if (el('lasPngDownloadBtn')) el('lasPngDownloadBtn').addEventListener('click', () => {
+        closeModal('lasPngModal');
+        exportPng(el('lasPngDomain').value, el('lasPngRange').value);
+      });
+      if (el('lasPngPrintBtn')) el('lasPngPrintBtn').addEventListener('click', () => {
+        const out = composeReportCanvas(el('lasPngDomain').value, el('lasPngRange').value);
+        if (!out) { el('lasPngMsg').textContent = 'Carga datos primero para imprimir.'; return; }
+        closeModal('lasPngModal');
         const area = el('lasPrintArea');
         area.innerHTML = '';
         const img = document.createElement('img');
@@ -1603,15 +1782,22 @@
       }
       function buildReviewSnapshot() {
         const wells = {};
+        const seenKeys = {};
         lasWells.forEach((w, i) => {
-          const key = (w.indexIsTime ? 'time' : 'depth') + '|' + wellDisplayName(w, i) + '|' + (w.fileName || '');
+          // Homónimos (mismo nombre y archivo cargados dos veces) no se
+          // pisan: la segunda copia lleva sufijo de orden en la clave.
+          const baseKey = (w.indexIsTime ? 'time' : 'depth') + '|' + wellDisplayName(w, i) + '|' + (w.fileName || '');
+          const occurrence = (seenKeys[baseKey] || 0) + 1;
+          seenKeys[baseKey] = occurrence;
+          const key = occurrence > 1 ? baseKey + '|' + occurrence : baseKey;
           const curves = {};
           w.curves.filter((c) => c !== w.depth).forEach((c) => {
             const st = w.curveStyles[c.mnem] || {};
             curves[c.mnem] = { last: lastFiniteValue(w, c), unit: st.customUnit || c.unit || '' };
           });
           wells[key] = {
-            label: wellDisplayName(w, i) + ' (' + (w.indexIsTime ? 'Tiempo' : 'Profundidad') + ')',
+            label: wellDisplayName(w, i) + (occurrence > 1 ? ' (copia ' + occurrence + ')' : '') +
+              ' (' + (w.indexIsTime ? 'Tiempo' : 'Profundidad') + ')',
             rows: w.depth.data.length, fullMin: w.fullMin, fullMax: w.fullMax,
             indexIsTime: !!w.indexIsTime, curves,
           };
@@ -1679,6 +1865,7 @@
           return '<div class="las-threshold-curve"><div class="las-threshold-head"><b>' + escapeHTML(r.label) +
             (unit ? ' (' + escapeHTML(unit) + ')' : '') + '</b><span>Umbral ' + escapeHTML(thrTxt) +
             (alignOffsetOf(r) ? ' · ' + escapeHTML(alignNote(r, state)) : '') + '</span></div>' +
+            '<div class="pxv-help-note">' + (crossings.total || crossings.length) + ' cruce(s) en el rango; tras un hueco de datos no se inventa el cruce.</div>' +
             '<div class="las-threshold-actions">' +
             (crossings.length ? '<button type="button" class="las-demo-btn" data-thr-go="' + crossings[0].x + '">Ir al primer cruce (' + escapeHTML(at(crossings[0].x)) + ')</button>' : '') +
             (extremes.n ? '<button type="button" class="las-demo-btn" data-thr-go="' + extremes.maxAt + '">Ir al máximo ' + U.fmtNum(extremes.max) + ' (' + escapeHTML(at(extremes.maxAt)) + ')</button>' +
@@ -1689,7 +1876,7 @@
                   '<li><button type="button" class="las-crossing-btn" data-thr-go="' + c.x + '">' +
                   escapeHTML(at(c.x)) + '</button> ' + escapeHTML(c.direction) + ' (' + U.fmtNum(c.level) +
                   (unit ? ' ' + escapeHTML(unit) : '') + '): ' + U.fmtNum(c.from) + ' → ' + U.fmtNum(c.to) + '</li>').join('') + '</ul>' +
-                (crossings.length > 20 ? '<p class="pxv-help-note">… y ' + (crossings.length - 20) + ' cruce(s) más en el rango.</p>' : '')
+                ((crossings.total || crossings.length) > 20 ? '<p class="pxv-help-note">… y ' + ((crossings.total || crossings.length) - 20) + ' cruce(s) más en el rango (total ' + (crossings.total || crossings.length) + ').</p>' : '')
               : '<p class="pxv-help-note">Sin cruces en el rango elegido.</p>') +
             '</div>';
         }).join('');
@@ -1749,6 +1936,10 @@
         if (!text) { el('lasAnnotationMsg').textContent = 'Escribe la nota del evento.'; return; }
         const well = lasWells[annotationDraft.wellIdx] || exportDomainState(annotationDraft.domain);
         if (!well) return;
+        if (!annotationDraft.id && U.sanitizeAnnotations(well.annotations || []).length >= 500) {
+          el('lasAnnotationMsg').textContent = 'Este pozo ya tiene 500 anotaciones (el máximo). Borra una en Eventos antes de añadir otra; esta NO se guardó.';
+          return;
+        }
         pushUndo(annotationDraft.id ? 'editar anotación' : 'anotar evento');
         if (!Array.isArray(well.annotations)) well.annotations = [];
         const category = el('lasAnnotationCategory').value;
@@ -1763,6 +1954,12 @@
             wellName: wellDisplayName(well, annotationDraft.wellIdx),
           };
           well.annotations = U.sanitizeAnnotations(well.annotations.concat([ann]));
+          if (!well.annotations.some((a) => a.id === ann.id)) {
+            showNotice('La anotación NO se guardó: se alcanzó el máximo de 500 por pozo.');
+            annotationDraft = null;
+            closeModal('lasAnnotationModal');
+            return;
+          }
           if (ann.mnem) {
             if (!Array.isArray(well.markers)) well.markers = [];
             well.markers.push({ val: ann.val, mnem: ann.mnem, color: validColor(well.colors[ann.mnem]), trackIndex: annotationDraft.trackIndex, annotationId: ann.id });
@@ -2318,7 +2515,15 @@
           wells: lasWells.map((w) => serializeWell(w, withData)),
         };
       }
-      async function saveWorkspaceNow(ownerOverride) {
+      // Guarda de concurrencia: las escrituras van en serie; una
+      // escritura vieja y lenta nunca pisa a una nueva ya terminada.
+      let workspaceSaveChain = Promise.resolve();
+      function saveWorkspaceNow(ownerOverride) {
+        const run = workspaceSaveChain.then(() => saveWorkspaceNowInner(ownerOverride));
+        workspaceSaveChain = run.catch(() => {});
+        return run;
+      }
+      async function saveWorkspaceNowInner(ownerOverride) {
         const owner = ownerOverride || currentUsername;
         const key = owner ? 'ws:' + owner.toLowerCase() : null;
         if (!key) return;
@@ -2357,6 +2562,12 @@
           }
         }
       }
+      // La PWA lo llama antes de recargar por nueva versión: fuerza el
+      // autoguardado pendiente y espera a que termine (con tope en pwa.js).
+      window.__perseusFlushAutosave = function () {
+        clearTimeout(workspaceSaveTimer);
+        return saveWorkspaceNow();
+      };
       function scheduleWorkspaceSave() {
         // Editar invalida el «guardado ok» al momento: cerrar antes de
         // que el autoguardado corra avisa en vez de perder en silencio.
@@ -2481,6 +2692,7 @@
         if (ti >= 0) switchWell(ti);
         if (di >= 0) switchWell(di);
         if (ti < 0 && di < 0 && lasWells.length) switchWell(0);
+        clearUndo();
         workspaceSavedOk = true;
         workspaceOwner = currentUsername;
         workspaceSignature = currentWorkspaceSignature();
@@ -2511,6 +2723,8 @@
         pendingRestore = null;
         restoreOffered = false;
         pendingConfigTemplate = null;
+        customTemplates = {}; customTemplatesOwner = '';
+        if (typeof renderTemplateOptions === 'function') renderTemplateOptions();
         undoStack.clear(); refreshUndoBtn();
         habitualAppliedDomains.clear();
         currentTemplateName = null; currentTemplateRef = null;
@@ -2535,6 +2749,7 @@
               }
           });
           f.textContent = parts.join(' · ');
+          f.title = f.textContent;
       }
       (function initSessionBar() {
           const banner = el('lasSessionBanner');
@@ -2567,7 +2782,7 @@
                         showNotice('Sesión de otro usuario (' + _newUser + '): se guardó el espacio de ' + _prevUser + ' y se limpió la pantalla.');
                       }
                       currentUsername = _newUser; currentUserRole = data.user.role || '';
-                      if (_prevUser !== currentUsername) { loadUserPrefs(); renderCurveList(); updateEventsCount(); loadServerTemplates(); loadRecents(); loadTemplatePrefs(); }
+                      if (_prevUser !== currentUsername) { loadCustomTemplatesFor(currentUsername); loadUserPrefs(); renderCurveList(); updateEventsCount(); loadServerTemplates(); loadRecents(); loadTemplatePrefs(); }
                       maybeOfferRestore();
                       setUserName(data.user.display_name || data.user.username || '');
                       if (data.user.must_change_password) { location.href = '/?cambiar=1'; return; }
@@ -2587,6 +2802,25 @@
           }
           checkSession();
           setInterval(checkSession, 5 * 60 * 1000);
+          // Uso real renueva la sesión: puntero/teclado/rueda/táctil en
+          // el visor, o presentación de sala visible (pantalla en uso
+          // aunque nadie toque nada). Sin uso, la inactividad de 24 h
+          // sigue caducando: /status por sí solo no renueva.
+          let lastActivityPing = 0;
+          let activitySeen = false;
+          ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => {
+            document.addEventListener(ev, () => { activitySeen = true; }, { passive: true });
+          });
+          setInterval(() => {
+            const presenting = document.body.classList.contains('presentation')
+              && document.visibilityState === 'visible';
+            if (!activitySeen && !presenting) return;
+            if (Date.now() - lastActivityPing < 10 * 60 * 1000) return;
+            lastActivityPing = Date.now();
+            activitySeen = false;
+            fetch('/api/auth/activity', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+              .catch(() => { /* sin red: el aviso de expiración sigue su curso */ });
+          }, 60 * 1000);
           if (el('lasSessionRenewBtn')) el('lasSessionRenewBtn').addEventListener('click', () => {
               el('lasRenewUser').value = currentUsername;
               el('lasRenewMsg').textContent = '';
@@ -2761,7 +2995,9 @@
           cb.type = 'checkbox'; cb.value = c.mnem;
           cb.checked = (checkedVars || []).includes(c.mnem);
           label.appendChild(cb);
-          label.appendChild(document.createTextNode(' ' + c.mnem + (c.calculated ? ' (calculada)' : '')));
+          const ref = U.formulaRef(c.mnem);
+          label.appendChild(document.createTextNode(' ' + c.mnem + (c.calculated ? ' (calculada)' : '')
+            + (ref !== c.mnem ? ' → en la fórmula: ' + ref : '')));
           wrap.appendChild(label);
         });
         renderCalcExisting(domain);
@@ -2833,6 +3069,7 @@
           const dependents = U.calculatedDependents(defs, mnem);
           if (!confirm('¿Borrar la curva calculada «' + mnem + '»?' +
             (dependents.length ? ' Las dependientes ' + dependents.join(', ') + ' quedarán sin datos hasta corregir su fórmula.' : ''))) return;
+          pushUndo('borrar curva calculada ' + mnem);
           if (deleteCalculatedCurve(state, mnem)) {
             if (dependents.length) recalcCalculatedCurves(state); // una pasada: dependientes quedan en hueco, no con datos viejos
             renderCalcVars(domain, []);
@@ -2856,6 +3093,19 @@
           vars,
         };
         try {
+          // Validar TODO antes de renombrar: si la fórmula falla, la
+          // calculada conserva su nombre y sus dependientes intactos.
+          const cleanDef = U.sanitizeCalculatedDef(def);
+          if (!cleanDef) throw new Error('Definición no válida: nombre simple (letras, dígitos, _), fórmula y al menos una curva marcada. Las curvas con espacios o guion se escriben entre corchetes, p. ej. [PRESION DE BOMBA (psi)].');
+          const compiledCheck = U.compileFormula(cleanDef.formula, cleanDef.vars);
+          compiledCheck.vars.forEach((v) => {
+            if (!curveByMnem(v, state)) throw new Error('La curva «' + v + '» no existe en este pozo.');
+          });
+          if (editingCalcMnem && editingCalcMnem !== def.mnem
+            && curveByMnem(def.mnem, state)) {
+            throw new Error('Ya existe una curva llamada «' + def.mnem + '». Elige otro nombre.');
+          }
+          pushUndo(editingCalcMnem ? 'editar curva calculada' : 'crear curva calculada');
           if (editingCalcMnem && editingCalcMnem !== def.mnem) {
             renameCalculatedCurve(state, editingCalcMnem, def.mnem);
           }
@@ -3152,11 +3402,16 @@
          entries.forEach((entry, ei) => {
             const r = resolveEntry(entry, state, domain); if(!r) return;
             const s = r.style; const c = r.curve;
-            let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+            // Sin Min/Max personalizados el campo va vacío (escala
+            // automática convertida en el placeholder): guardar sin
+            // tocar no fija la escala ni congela un valor crudo.
+            const cScale = U.convertedScale(c, s);
+            const cMin = cScale.customMin ? cScale.min : '';
+            const cMax = cScale.customMax ? cScale.max : '';
             const sm = U.sanitizeSmoothing(s, state.indexIsTime);
-            html += `<tr data-entry-idx="${ei}"><td class="pxv-j-7">${escapeHTML(r.label)}${c.calculated ? ' ƒx' : ''}</td><td class="pxv-j-8"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''} aria-label="Ver ${escapeHTML(r.label)}"></td><td><input type="color" class="las-native-color cfg-color pxv-j-9" value="${U.colorToHex(r.color)}"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Discontinua</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${r.scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${r.scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><select class="cfg-unit-preset" aria-label="Preset de unidades de ${escapeHTML(r.label)}">${presetOptions}</select></td><td><input type="number" class="cfg-factor pxv-j-10" value="${s.multiplier || 1}" step="any"></td><td><input type="number" class="cfg-offset pxv-j-10" value="${s.offset || 0}" step="any"></td><td><input type="number" class="cfg-thr-min" value="${s.thresholdMin == null ? '' : s.thresholdMin}" step="any" placeholder="—" aria-label="Umbral mínimo de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-thr-max" value="${s.thresholdMax == null ? '' : s.thresholdMax}" step="any" placeholder="—" aria-label="Umbral máximo de ${escapeHTML(r.label)}"></td><td class="pxv-j-8"><input type="checkbox" class="cfg-smoothing" ${sm.smoothing ? 'checked' : ''} aria-label="Suavizado visual de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-smoothing-window" value="${sm.smoothingWindow || winDefault}" step="any" min="${state.indexIsTime ? 1 : 0.1}" max="${state.indexIsTime ? 3600 : 500}" aria-label="Ventana de suavizado en ${winUnit}"></td><td><button type="button" class="las-demo-btn cfg-autoscale" data-entry-idx="${ei}" title="Escala P1–P99 del rango visible">P1–P99</button></td></tr>`;
+            html += `<tr data-entry-idx="${ei}"><td class="pxv-j-7">${escapeHTML(r.label)}${c.calculated ? ' ƒx' : ''}</td><td class="pxv-j-8"><input type="checkbox" class="cfg-visible" ${s.visible !== false ? 'checked' : ''} aria-label="Ver ${escapeHTML(r.label)}"></td><td><input type="color" class="las-native-color cfg-color pxv-j-9" value="${U.colorToHex(r.color)}"></td><td><select class="cfg-linetype"><option value="solid" ${s.lineType === 'solid' ? 'selected' : ''}>Continua</option><option value="dashed" ${s.lineType === 'dashed' ? 'selected' : ''}>Discontinua</option></select></td><td><input type="number" class="cfg-width" step="0.5" min="0.5" max="5" value="${s.lineWidth || 1.5}"></td><td><select class="cfg-scale"><option value="lin" ${r.scale === 'lin' ? 'selected' : ''}>LIN</option><option value="log" ${r.scale === 'log' ? 'selected' : ''}>LOG</option></select></td><td><input type="number" class="cfg-min" value="${cMin}" placeholder="${Number(cScale.min.toFixed(4))}" title="Vacío = escala automática convertida (${fmt(cScale.min)})" step="any"></td><td><input type="number" class="cfg-max" value="${cMax}" placeholder="${Number(cScale.max.toFixed(4))}" title="Vacío = escala automática convertida (${fmt(cScale.max)})" step="any"></td><td><input type="text" class="cfg-unit" value="${escapeHTML(s.customUnit || c.unit || '')}"></td><td><select class="cfg-unit-preset" aria-label="Preset de unidades de ${escapeHTML(r.label)}">${presetOptions}</select></td><td><input type="number" class="cfg-factor pxv-j-10" value="${s.multiplier || 1}" step="any"></td><td><input type="number" class="cfg-offset pxv-j-10" value="${s.offset || 0}" step="any"></td><td><input type="number" class="cfg-thr-min" value="${s.thresholdMin == null ? '' : s.thresholdMin}" step="any" placeholder="—" aria-label="Umbral mínimo de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-thr-max" value="${s.thresholdMax == null ? '' : s.thresholdMax}" step="any" placeholder="—" aria-label="Umbral máximo de ${escapeHTML(r.label)}"></td><td class="pxv-j-8"><input type="checkbox" class="cfg-smoothing" ${sm.smoothing ? 'checked' : ''} aria-label="Suavizado visual de ${escapeHTML(r.label)}"></td><td><input type="number" class="cfg-smoothing-window" value="${sm.smoothingWindow || winDefault}" step="any" min="${state.indexIsTime ? 1 : 0.1}" max="${state.indexIsTime ? 3600 : 500}" aria-label="Ventana de suavizado en ${winUnit}"></td><td><button type="button" class="las-demo-btn cfg-autoscale" data-entry-idx="${ei}" title="Escala P1–P99 del rango visible">P1–P99</button></td></tr>`;
          });
-         html += '</tbody></table>';
+         html += '</tbody></table></div>';
          const compareEntries = entries.map((entry, ei) => ({ entry, ei, r: resolveEntry(entry, state, domain) }))
            .filter((x) => x.r && x.r.isCompare);
          if (compareEntries.length) {
@@ -3176,7 +3431,7 @@
                  '<button type="button" class="las-demo-btn las-align-reset">Restablecer</button></div>';
              }).join('') + '</div>';
          }
-         html += `<p class="pxv-help-note">Umbrales: referencia visual en pista y monitor, no alarma certificada. Déjalos vacíos para no vigilar. Autoescala P1–P99 usa el rango visible y rellena Min/Max; se aplica al guardar.</p><p class="pxv-help-note">Suavizado: promedio móvil centrado SOLO visual, apagado por defecto. La línea suavizada va sobre la original tenue; no cambia datos, estadísticas ni exportación. Ventana en ${state.indexIsTime ? 'segundos (1–3600, defecto 30)' : 'metros (0.1–500, defecto 10)'}.</p><p class="pxv-help-note">Preset de unidades: rellena factor, desfase y unidad destino con el factor exacto; puedes ajustarlos después. Se aplica al guardar y nunca se convierte solo al cargar.</p></div>`; body.innerHTML = html;
+         html += `<p class="pxv-help-note">Umbrales: referencia visual en pista y monitor, no alarma certificada. Déjalos vacíos para no vigilar. Autoescala P1–P99 usa el rango visible y rellena Min/Max; se aplica al guardar.</p><p class="pxv-help-note">Suavizado: promedio móvil centrado SOLO visual, apagado por defecto. La línea suavizada va sobre la original tenue; no cambia datos, estadísticas ni exportación. Ventana en ${state.indexIsTime ? 'segundos (1–3600, defecto 30)' : 'metros (0.1–500, defecto 10)'}.</p><p class="pxv-help-note">Preset de unidades: rellena factor, desfase y unidad destino con el factor exacto; puedes ajustarlos después. Se aplica al guardar y nunca se convierte solo al cargar.</p>`; body.innerHTML = html;
          body.querySelectorAll('.cfg-unit-preset').forEach((sel) => sel.addEventListener('change', () => {
             const preset = U.unitPresetById(sel.value); if (!preset) return;
             const tr = sel.closest('tr');
@@ -3193,7 +3448,7 @@
             tr.querySelector('.cfg-unit').value = adj.unit;
             if (adj.min !== undefined) tr.querySelector('.cfg-min').value = Number(adj.min.toFixed(6));
             if (adj.max !== undefined) tr.querySelector('.cfg-max').value = Number(adj.max.toFixed(6));
-            showNotice('Conversión ' + preset.label + ': ' + preset.note + '. Min/Max ajustados a la nueva escala; se aplica al guardar.');
+            showNotice('Conversión ' + preset.label + ': ' + preset.note + '. Min/Max personalizados ajustados a la nueva escala (vacío sigue en automático convertido); se aplica al guardar.');
          }));
          body.querySelectorAll('.cfg-autoscale').forEach((btn) => btn.addEventListener('click', () => {
             const entry = (state.tracks[ti] || [])[Number(btn.dataset.entryIdx)];
@@ -3268,6 +3523,8 @@
 
       if(el('lasBoxConfigBtn')) el('lasBoxConfigBtn').addEventListener('click', () => {
          const body = el('lasMonitorModalBody'); body.innerHTML = '';
+         const monitorSearch = el('lasMonitorSearch');
+         if (monitorSearch) monitorSearch.value = '';
          ['depth', 'time'].forEach(d => {
              const st = getState(d);
              if(!st || !st.curves) return;
@@ -3279,7 +3536,26 @@
                  body.innerHTML += `<label class="pxv-j-12"><input type="checkbox" data-domain="${d}" value="${escapeHTML(c.mnem)}" ${isChecked ? 'checked' : ''}> ${escapeHTML(c.mnem)}</label>`;
              });
          });
+         if (!body.children.length) body.innerHTML = '<div class="las-box-empty">Carga datos primero para elegir curvas del monitor.</div>';
          openModal('lasMonitorModal');
+      });
+      if (el('lasMonitorSearch')) el('lasMonitorSearch').addEventListener('input', (e) => {
+         const q = e.target.value.toLowerCase().trim();
+         const body = el('lasMonitorModalBody');
+         if (!body) return;
+         body.querySelectorAll('label.pxv-j-12').forEach((label) => {
+           label.style.display = (!q || label.textContent.toLowerCase().includes(q)) ? '' : 'none';
+         });
+         // Encabezado de dominio solo si le queda alguna curva visible.
+         body.querySelectorAll('.pxv-j-11').forEach((head) => {
+           let node = head.nextElementSibling;
+           let anyVisible = false;
+           while (node && !node.classList.contains('pxv-j-11')) {
+             if (node.style.display !== 'none') anyVisible = true;
+             node = node.nextElementSibling;
+           }
+           head.style.display = anyVisible ? '' : 'none';
+         });
       });
 
       if(el('lasMonitorSaveBtn')) el('lasMonitorSaveBtn').addEventListener('click', () => {
@@ -3312,7 +3588,7 @@
           const sourceDepth = parsed.depth.data;
           parsed.curves.forEach(c => {
               if (c === parsed.depth) return; 
-              let mnem = c.mnem; let counter = 1;
+              let mnem = c.mnem; let counter = 2; // convención _2, _3… (como duplicados al parsear)
               while (targetWell.curves.find(tc => tc.mnem === mnem)) {
                   mnem = `${c.mnem}_${counter}`; counter++;
               }
@@ -3338,6 +3614,7 @@
               targetWell.curveScales[c.mnem] = 'lin';
               targetWell.curveStyles[c.mnem] = { visible: true, lineType: 'solid', lineWidth: 1.5, customMin: undefined, customMax: undefined, customUnit: c.unit, multiplier: 1, offset: 0, thresholdMin: null, thresholdMax: null };
           });
+          clearUndo(); // fusionar añade curvas: la vista anterior ya no aplica tal cual
           renderCurveList();
           if(targetWell === stateDepth) updateCanvases('depth');
           if(targetWell === stateTime) updateCanvases('time');
@@ -3385,7 +3662,7 @@
         well.curves = parsed.curves;
         well.depth = parsed.depth;
         well.indexIsTime = !!parsed.indexIsTime;
-        if (parsed.wellInfo && Object.keys(parsed.wellInfo).length) well.wellInfo = parsed.wellInfo;
+        well.wellInfo = parsed.wellInfo || {}; // identidad del archivo nuevo, no la anterior
         well.fileName = fileName;
         well.loadedAt = Date.now();
         well.curves.forEach((c, i) => {
@@ -3427,6 +3704,10 @@
         // (nombre/archivo) y claves de estilo migradas, sin perder
         // desplazamiento ni umbrales de la comparación.
         const newName = wellDisplayName(well, idx);
+        if (newName !== oldName) {
+          (well.annotations || []).forEach((a) => { a.wellName = newName; });
+          lines.push('Nombre del pozo actualizado: «' + oldName + '» → «' + newName + '» (identidad del archivo nuevo).');
+        }
         if (newName !== oldName || fileName !== oldFileName) {
           lasWells.forEach((other, oi) => {
             if (oi === idx || !Array.isArray(other.tracks)) return;
@@ -3450,6 +3731,7 @@
             }));
           });
         }
+        clearUndo(); // la vista vieja no debe reaplicarse sobre datos nuevos
         lines.unshift(fileName + ': pozo «' + newName + '» actualizado conservando pistas, anotaciones, umbrales y vista (sin fusionar).');
         lines.push.apply(lines, diffLines);
         switchWell(idx);
@@ -3562,7 +3844,7 @@
           }
         }
 
-        lasWells.push(newWell); switchWell(lasWells.length - 1);
+        lasWells.push(newWell); clearUndo(); switchWell(lasWells.length - 1);
         return { well: newWell, overflowMnems, quick };
       }
 
@@ -3616,6 +3898,7 @@
           ' Las comparaciones contra este pozo se retiran. Esta acción no se puede deshacer.')) return;
         const { removedCompare } = U.cleanupAfterWellDeletion(lasWells, idx);
         lasWells.splice(idx, 1);
+        clearUndo();
         const adjust = (activeIdx) => activeIdx === idx ? -1 : (activeIdx > idx ? activeIdx - 1 : activeIdx);
         activeDepthIdx = adjust(activeDepthIdx);
         activeTimeIdx = adjust(activeTimeIdx);
@@ -3670,8 +3953,11 @@
         if (quickMnems.length && !globalSearchQuery) {
           const quick = document.createElement('div');
           quick.className = 'las-quick-section';
-          quick.innerHTML = '<div class="las-quick-title">Favoritas y recientes</div><div class="las-quick-row">' +
-            quickMnems.slice(0, 16).map((x) => '<button type="button" class="las-quick-chip" data-quick-mnem="' + escapeHTML(x.mnem) + '" title="Añadir ' + escapeHTML(x.mnem) + ' a una pista">' + escapeHTML(x.label) + '</button>').join('') + '</div>';
+          const quickShown = quickMnems.slice(0, 12);
+          quick.innerHTML = '<div class="las-quick-title">Favoritas y recientes' +
+            (quickMnems.length > quickShown.length ? ' <span class="las-quick-more">+' + (quickMnems.length - quickShown.length) + ' más en el árbol</span>' : '') +
+            '</div><div class="las-quick-row">' +
+            quickShown.map((x) => '<button type="button" class="las-quick-chip" data-quick-mnem="' + escapeHTML(x.mnem) + '" title="Añadir ' + escapeHTML(x.mnem) + ' a una pista">' + escapeHTML(x.label) + '</button>').join('') + '</div>';
           quick.querySelectorAll('[data-quick-mnem]').forEach((btn) => btn.addEventListener('click', () => {
             const m = btn.dataset.quickMnem;
             const state = [stateDepth, stateTime].find((w) => w && curveByMnem(m, w));
@@ -3708,18 +3994,20 @@
 
             const wellEl = document.createElement('div'); wellEl.className = 'las-tree-well';
             const wellHeader = document.createElement('div'); wellHeader.tabIndex = 0; wellHeader.setAttribute('role','button');
-            wellHeader.className = 'las-tree-well-header' + (isActiveWellGroup ? ' active' : '');
-            wellHeader.innerHTML = `<span aria-hidden="true">●</span><span class="pxv-j-14" title="${escapeHTML(wName)}">${escapeHTML(wName)}</span><span class="las-file-toggle pxv-j-15">${isWellExpanded ? '▼' : '▶'}</span>`;
+            wellHeader.className = 'las-tree-well-header' + (isActiveWellGroup ? ' active' : '') + (isWellExpanded ? ' is-expanded' : '');
+            wellHeader.setAttribute('aria-expanded', isWellExpanded ? 'true' : 'false');
+            wellHeader.innerHTML = `<span aria-hidden="true">●</span><span class="pxv-j-14" title="${escapeHTML(wName)}">${escapeHTML(wName)}</span><span class="las-file-toggle pxv-j-15" aria-hidden="true">▸</span>`;
             
             const wellContent = document.createElement('div');
             wellContent.style.cssText = `margin-left:4px; padding-left:6px; border-left:2px solid ${isActiveWellGroup ? 'var(--accent)' : 'var(--line)'}; display:${isWellExpanded ? 'block' : 'none'}; padding-top:4px; padding-bottom:4px;`;
 
-            wellHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); wellHeader.click(); } });
+            wellHeader.addEventListener('keydown', (e) => { if (e.target.closest && e.target.closest('button,input')) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); wellHeader.click(); } });
             wellHeader.addEventListener('click', () => {
                 const isCol = wellContent.style.display === 'none';
                 wellContent.style.display = isCol ? 'block' : 'none';
-                navState.wells[wName] = isCol; 
-                wellHeader.querySelector('.las-file-toggle').textContent = isCol ? '▼' : '▶';
+                navState.wells[wName] = isCol;
+                wellHeader.classList.toggle('is-expanded', isCol);
+                wellHeader.setAttribute('aria-expanded', isCol ? 'true' : 'false');
             });
 
             ['depth', 'time'].forEach(domainType => {
@@ -3733,18 +4021,20 @@
 
                 const domGroup = document.createElement('div');
                 const domHeader = document.createElement('div'); domHeader.tabIndex = 0; domHeader.setAttribute('role','button');
-                domHeader.className = 'las-tree-domain-header';
-                domHeader.innerHTML = `<span class="pxv-j-17">${domainType === 'time' ? 'Tiempo' : 'Profundidad'}</span><span class="las-file-toggle pxv-j-18">${isDomainExpanded ? '▼' : '▶'}</span>`;
+                domHeader.className = 'las-tree-domain-header' + (isDomainExpanded ? ' is-expanded' : '');
+                domHeader.setAttribute('aria-expanded', isDomainExpanded ? 'true' : 'false');
+                domHeader.innerHTML = `<span class="pxv-j-17">${domainType === 'time' ? 'Tiempo' : 'Profundidad'}</span><span class="las-file-toggle pxv-j-18" aria-hidden="true">▸</span>`;
 
                 const domContent = document.createElement('div');
                 domContent.style.cssText = `display:${isDomainExpanded ? 'block' : 'none'};`;
 
-                domHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); domHeader.click(); } });
+                domHeader.addEventListener('keydown', (e) => { if (e.target.closest && e.target.closest('button,input')) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); domHeader.click(); } });
             domHeader.addEventListener('click', () => {
                     const isCol = domContent.style.display === 'none';
                     domContent.style.display = isCol ? 'block' : 'none';
                     navState.domains[domainKey] = isCol;
-                    domHeader.querySelector('.las-file-toggle').textContent = isCol ? '▼' : '▶';
+                    domHeader.classList.toggle('is-expanded', isCol);
+                    domHeader.setAttribute('aria-expanded', isCol ? 'true' : 'false');
                 });
 
                 domainArr.forEach(item => {
@@ -3768,13 +4058,43 @@
 
                         const jobGroup = document.createElement('div');
                         const jobHeader = document.createElement('div'); jobHeader.tabIndex = 0; jobHeader.setAttribute('role','button');
-                        jobHeader.className = 'las-tree-job-header';
-                        jobHeader.innerHTML = `<span aria-hidden="true">▸</span><span class="pxv-j-14" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span>(${curves.length})</span><button type="button" class="las-update-well-btn" title="Actualizar este pozo con un archivo nuevo conservando pistas, anotaciones, umbrales y vista" aria-label="Actualizar pozo ${escapeHTML(wellDisplayName(well, idx))} con archivo nuevo">Actualizar…</button><button type="button" class="las-delete-well-btn" title="Borrar este pozo cargado" aria-label="Borrar pozo ${escapeHTML(wellDisplayName(well, idx))}">Borrar pozo</button><span class="las-file-toggle pxv-j-19">${isJobExpanded ? '▼' : '▶'}</span>`;
+                        jobHeader.className = 'las-tree-job-header' + (isJobExpanded ? ' is-expanded' : '');
+                        jobHeader.setAttribute('aria-expanded', isJobExpanded ? 'true' : 'false');
+                        // Un solo menú «⋯» por pozo: Actualizar/Borrar ya no
+                        // estrangulan el nombre de archivo en cada fila.
+                        jobHeader.innerHTML = `<span class="las-file-toggle pxv-j-19" aria-hidden="true">▸</span><span class="pxv-j-14 las-job-name" title="${escapeHTML(src)}">${escapeHTML(src)}</span><span class="las-job-count">(${curves.length})</span><span class="las-well-menu-wrap"><button type="button" class="las-well-menu-btn" aria-haspopup="menu" aria-expanded="false" title="Acciones del pozo ${escapeHTML(wellDisplayName(well, idx))}" aria-label="Acciones del pozo ${escapeHTML(wellDisplayName(well, idx))}">⋯</button><span class="las-well-menu" role="menu"><button type="button" class="las-well-menu-item las-update-well-btn" role="menuitem" title="Actualizar este pozo con un archivo nuevo conservando pistas, anotaciones, umbrales y vista" aria-label="Actualizar pozo ${escapeHTML(wellDisplayName(well, idx))} con archivo nuevo">Actualizar…</button><button type="button" class="las-well-menu-item las-delete-well-btn" role="menuitem" title="Borrar este pozo cargado" aria-label="Borrar pozo ${escapeHTML(wellDisplayName(well, idx))}">Borrar pozo</button></span></span>`;
+                        const wellMenuWrap = jobHeader.querySelector('.las-well-menu-wrap');
+                        const wellMenuBtn = jobHeader.querySelector('.las-well-menu-btn');
+                        const closeWellMenu = () => {
+                          wellMenuWrap.classList.remove('open', 'open-up');
+                          wellMenuBtn.setAttribute('aria-expanded', 'false');
+                        };
+                        wellMenuBtn.addEventListener('click', (e) => {
+                          e.stopPropagation();
+                          const wasOpen = wellMenuWrap.classList.contains('open');
+                          document.querySelectorAll('.las-well-menu-wrap.open').forEach((w) => {
+                            w.classList.remove('open', 'open-up');
+                            const b = w.querySelector('.las-well-menu-btn');
+                            if (b) b.setAttribute('aria-expanded', 'false');
+                          });
+                          if (wasOpen) return;
+                          // Si no cabe hacia abajo dentro del árbol, abre hacia arriba.
+                          const listRect = curveList.getBoundingClientRect();
+                          const btnRect = wellMenuBtn.getBoundingClientRect();
+                          wellMenuWrap.classList.toggle('open-up', btnRect.bottom + 110 > listRect.bottom && btnRect.top - 110 > listRect.top);
+                          wellMenuWrap.classList.add('open');
+                          wellMenuBtn.setAttribute('aria-expanded', 'true');
+                        });
+                        wellMenuWrap.addEventListener('click', (e) => e.stopPropagation());
+                        wellMenuWrap.addEventListener('keydown', (e) => {
+                          if (e.key === 'Escape') { e.stopPropagation(); closeWellMenu(); wellMenuBtn.focus(); }
+                        });
                         const deleteWellBtn = jobHeader.querySelector('.las-delete-well-btn');
-                        if (deleteWellBtn) deleteWellBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteWell(idx); });
+                        if (deleteWellBtn) deleteWellBtn.addEventListener('click', (e) => { e.stopPropagation(); closeWellMenu(); deleteWell(idx); });
                         const updateWellBtn = jobHeader.querySelector('.las-update-well-btn');
                         if (updateWellBtn) updateWellBtn.addEventListener('click', (e) => {
                           e.stopPropagation();
+                          closeWellMenu();
                           pendingUpdateIdx = idx;
                           showNotice('Elige el archivo nuevo para actualizar «' + wellDisplayName(well, idx) +
                             '» conservando pistas, anotaciones, umbrales y vista.');
@@ -3784,12 +4104,13 @@
                         const jobContent = document.createElement('div');
                         jobContent.style.cssText = `margin-left:6px; padding-left:6px; border-left:1px dashed var(--line); display:${isJobExpanded ? 'block' : 'none'}; margin-top:2px;`;
 
-                        jobHeader.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); jobHeader.click(); } });
+                        jobHeader.addEventListener('keydown', (e) => { if (e.target.closest && e.target.closest('button,input')) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); jobHeader.click(); } });
             jobHeader.addEventListener('click', () => {
                             const isCol = jobContent.style.display === 'none';
                             jobContent.style.display = isCol ? 'block' : 'none';
                             navState.jobs[jobKey] = isCol;
-                            jobHeader.querySelector('.las-file-toggle').textContent = isCol ? '▼' : '▶';
+                            jobHeader.classList.toggle('is-expanded', isCol);
+                            jobHeader.setAttribute('aria-expanded', isCol ? 'true' : 'false');
                         });
 
                         curves.forEach(c => {
@@ -3975,7 +4296,17 @@
           if (visible > maxCurves) maxCurves = visible;
         });
         const headerRows = Math.min(Math.max(maxCurves, 1), HEADER_MAX_ROWS);
-        HEADER_H = 32 + headerRows * 22;
+        // Geometría exacta (Paquete B): padding 3+4 + borde inferior 2 +
+        // título + margen 1 + hueco 1 + filas. La fórmula vieja (32+22n)
+        // quedaba 3px corta: scrollbar fantasma con 1 curva y cuarta fila
+        // recortada. En táctil las filas miden 36px para que la × y el
+        // engrane no invadan filas vecinas ni el título; en presentación
+        // 24px (sin los 128px fijos que dejaban aire con 1 curva).
+        const coarsePointer = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+        const titleRowH = coarsePointer ? 36 : 24;
+        const headerRowH = coarsePointer ? 36
+          : (document.body.classList.contains('presentation') ? 24 : 22);
+        HEADER_H = 11 + titleRowH + headerRows * headerRowH;
         const trackHeaders = [];
 
         const depthCol = document.createElement('div'); depthCol.className = 'las-depth-col'; 
@@ -4061,7 +4392,7 @@
             html += mnems.map((entry, ei) => {
               const r = resolveEntry(entry, state, domain); if (!r) return ''; const s = r.style; if(s.visible === false) return '';
               const c = r.curve;
-              let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+              const cScale = U.convertedScale(c, s); let cMin = cScale.min; let cMax = cScale.max;
               const badge = (r.isCompare ? ' ⇄' : '') + (c.calculated ? ' ƒx' : '') + (s.smoothing ? ' ~' : '');
               const unit = s.customUnit || c.unit || '';
               return `<div class="las-th-line" draggable="true" data-entry-idx="${ei}" title="${escapeHTML(r.label)}${unit ? ' (' + escapeHTML(unit) + ')' : ''} · escala ${fmt(cMin)} a ${fmt(cMax)}${r.isCompare ? ' — comparación, ' + escapeHTML(r.sourceWell.fileName || '') : ''}"><span class="las-th-scale" title="Escala mínima">${fmt(cMin)}</span><span class="las-th-name pxv-th-name" data-key="${escapeHTML(r.key)}" data-px-color="${validColor(r.color)}">${escapeHTML(r.label)}${badge}</span><span class="las-th-live-val pxv-j-29" data-key="${escapeHTML(r.key)}"></span><span class="las-th-scale" title="Escala máxima">${fmt(cMax)}</span><button type="button" class="las-th-remove" data-entry-idx="${ei}" title="Quitar ${escapeHTML(r.label)} de la pista" aria-label="Quitar ${escapeHTML(r.label)} de la pista">×</button></div>`;
@@ -4070,7 +4401,9 @@
             if (expandBtn) expandBtn.addEventListener('click', (e) => {
               e.stopPropagation();
               const lines = header.querySelector('.las-th-lines');
-              const open = lines.classList.toggle('expanded');
+              const willOpen = !lines.classList.contains('expanded');
+              closeExpandedHeaders(lines);
+              const open = willOpen ? (lines.classList.add('expanded'), true) : (lines.classList.remove('expanded'), false);
               expandBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
               expandBtn.textContent = '+' + (visibleCount - HEADER_MAX_ROWS) + (open ? ' ▴' : ' ▾');
             });
@@ -4086,7 +4419,7 @@
               }
           });
           
-          const resizer = document.createElement('div'); resizer.className = 'las-track-resizer'; resizer.title = 'Ajustar tamaño';
+          const resizer = document.createElement('div'); resizer.className = 'las-track-resizer'; resizer.title = 'Arrastrar para ajustar el ancho de la pista'; resizer.setAttribute('aria-hidden', 'true');
           let isTrackResizing = false, trackStartX = 0, trackStartWidth = 0;
           resizer.addEventListener('pointerdown', e => { e.preventDefault(); resizer.setPointerCapture(e.pointerId); isTrackResizing = true; trackStartX = isHorizontal ? e.clientY : e.clientX; trackStartWidth = state.trackWidths[ti] || 240; document.body.style.cursor = isHorizontal ? 'row-resize' : 'col-resize'; });
           resizer.addEventListener('pointermove', e => { 
@@ -4172,10 +4505,10 @@
             hasCards = true;
             st.monitorCurves.forEach(m => {
               const c = curveByMnem(m, st); if (!c) return; const s = st.curveStyles[m] || {}; 
-              let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+              const cScale = U.convertedScale(c, s); let cMin = cScale.min; let cMax = cScale.max;
               let unit = s.customUnit || c.unit;
               const card = document.createElement('div'); card.className = 'las-box-card';
-              card.innerHTML = `<div class="las-gauge-ring" data-px-gcolor="${validColor(st.colors[m])}"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name"><span class="las-box-card-name-text" title="${escapeHTML(m)}">${escapeHTML(m)}</span><span class="las-box-card-domain">${d==='depth'?'Prof.':'Tiempo'}</span></div>${c.desc && c.desc !== m ? `<div class="las-box-card-desc" title="${escapeHTML(c.desc)}">${escapeHTML(c.desc)}</div>` : '<div class="las-box-card-desc"></div>'}<div class="las-box-card-range">${fmt(cMin)} – ${fmt(cMax)}</div><span class="las-threshold-badge las-threshold-reserved" aria-live="polite"></span></div>`;
+              card.innerHTML = `<div class="las-gauge-ring" data-px-gcolor="${validColor(st.colors[m])}"><div class="las-gauge-inner"><div class="las-gauge-val">--</div><div class="las-gauge-unit">${unit ? escapeHTML(unit) : ''}</div></div></div><div class="las-box-card-meta"><div class="las-box-card-name"><span class="las-box-card-name-text" title="${escapeHTML(m)}">${escapeHTML(m)}</span><span class="las-box-card-domain">${d==='depth'?'Prof.':'Tiempo'}</span></div>${c.desc && c.desc !== m ? `<div class="las-box-card-desc" title="${escapeHTML(c.desc)}">${escapeHTML(c.desc)}</div>` : '<div class="las-box-card-desc"></div>'}<div class="las-box-card-range" title="Escala ${fmt(cMin)} a ${fmt(cMax)}">${fmt(cMin)} – ${fmt(cMax)}</div><span class="las-threshold-badge las-threshold-reserved" aria-live="polite"></span></div>`;
               applyPxColors(card); boxBody.appendChild(card); boxCardRefs.push({ mnem: m, domain: d, cardEl: card, metaEl: card.querySelector('.las-box-card-meta'), ringEl: card.querySelector('.las-gauge-ring'), valEl: card.querySelector('.las-gauge-val') });
             });
             updateBoxValues(lastRenderIdx[d], d);
@@ -4193,7 +4526,7 @@
         boxCardRefs.forEach(ref => {
           if(ref.domain !== domain) return;
           const c = curveByMnem(ref.mnem, state); if (!c) return; const s = state.curveStyles[ref.mnem] || {};
-          let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+          const cScale = U.convertedScale(c, s); let cMin = cScale.min; let cMax = cScale.max;
           let v = isNaN(c.data[idx]) ? NaN : c.data[idx] * (s.multiplier || 1) + (s.offset || 0);
           const pct = isNaN(v) ? 0 : Math.max(0, Math.min(100, ((v - cMin) / (cMax - cMin || 1)) * 100));
           if(ref.ringEl) ref.ringEl.style.setProperty('--pct', pct.toFixed(0));
@@ -4209,7 +4542,10 @@
             const badge = ref.metaEl.querySelector('.las-threshold-badge');
             if (badge) {
               badge.textContent = thrState
-                ? '⚠ ' + (thrState === 'alto' ? 'Sobre umbral máximo' : 'Bajo umbral mínimo') + ' (referencia)'
+                ? '⚠ ' + (thrState === 'alto' ? 'Sobre umbral máx.' : 'Bajo umbral mín.')
+                : '';
+              badge.title = thrState
+                ? (thrState === 'alto' ? 'Sobre umbral máximo' : 'Bajo umbral mínimo') + ' (referencia visual, no alarma certificada)'
                 : '';
               badge.classList.toggle('is-visible', !!thrState);
             }
@@ -4248,21 +4584,29 @@
             else ctx.fillRect(0, Math.min(p1, p2), w, Math.abs(p2 - p1));
         }
 
-        ctx.font = (document.body.classList.contains('presentation') ? 15 : 12) + 'px ui-monospace, Consolas, monospace'; ctx.fillStyle = themeColor('--text-dim'); ctx.strokeStyle = themeColor('--line'); 
+        ctx.font = (document.body.classList.contains('presentation') ? 15 : 12) + 'px ui-monospace, Consolas, monospace'; ctx.fillStyle = themeColor('--text-dim'); ctx.strokeStyle = themeColor('--line');
         const span = state.rangeBottom - state.rangeTop; if (span <= 0) return;
-        const step = niceStep(span / 8); if (!step || isNaN(step) || step <= 0) return;
+        // Con zoom alejado / lienzo bajo las etiquetas se encimaban:
+        // el numero de ticks sale del espacio real (28px por etiqueta
+        // en vertical, ~96px en horizontal), no fijo en 8.
+        const axisSize = isHorizontal ? w : h;
+        const maxTicks = Math.max(2, Math.min(8, Math.floor(axisSize / (isHorizontal ? 96 : 28))));
+        const step = niceStep(span / maxTicks); if (!step || isNaN(step) || step <= 0) return;
 
         let d = Math.ceil(state.rangeTop / step) * step;
+        let lastLabelPos = -Infinity;
         for (; d <= state.rangeBottom; d += step) {
-          const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath(); 
+          const pos = depthToPos(d, isHorizontal ? w : h, state); ctx.beginPath();
           const tickLabel = indexTickLabel(d, state);
+          const minGap = isHorizontal ? ctx.measureText(tickLabel).width + 10 : 24;
+          const labelFits = pos - lastLabelPos >= minGap;
           if(isHorizontal) {
             ctx.moveTo(pos, h - 6); ctx.lineTo(pos, h); ctx.stroke(); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
             const half = ctx.measureText(tickLabel).width / 2;
-            ctx.fillText(tickLabel, Math.max(half + 2, Math.min(w - half - 2, pos)), h - 10);
+            if (labelFits) { ctx.fillText(tickLabel, Math.max(half + 2, Math.min(w - half - 2, pos)), h - 10); lastLabelPos = pos; }
           } else {
             ctx.moveTo(w - 6, pos); ctx.lineTo(w, pos); ctx.stroke(); ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-            ctx.fillText(tickLabel, w - 10, Math.max(9, Math.min(h - 9, pos)));
+            if (labelFits) { ctx.fillText(tickLabel, w - 10, Math.max(9, Math.min(h - 9, pos))); lastLabelPos = pos; }
           }
         }
 
@@ -4314,7 +4658,7 @@
           const r = resolveEntry(entry, state, domain); if (!r) return;
           const c = r.curve; const s = r.style; if(s.visible === false) return;
           const scale = r.scale || 'lin'; const depths = r.indexData; const vals = c.data;
-          let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+          const cScale = U.convertedScale(c, s); let cMin = cScale.min; let cMax = cScale.max;
           if (scale === 'log') { if (cMin <= 0) cMin = 0.1; if (cMax <= cMin) cMax = cMin * 10; }
           const range = (cMax - cMin) || 1;
           // Umbrales visuales (referencia): banda fuera de rango + línea.
@@ -4385,7 +4729,7 @@
                     const idx = findNearestIndex(m.val, state); let rawV = c.data[idx]; let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0);
                     if (!isNaN(v)) {
                        const scale = state.curveScales[m.mnem] || 'lin';
-                       let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+                       const cScale = U.convertedScale(c, s); let cMin = cScale.min; let cMax = cScale.max;
                        if (scale === 'log') { if(cMin<=0) cMin=0.1; if(cMax<=cMin) cMax=cMin*10; }
                        const range = (cMax - cMin) || 1; let vPos;
                        if (scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); vPos = t * ((isHorizontal ? h : w) - 16) + 8; } 
@@ -4416,9 +4760,13 @@
             });
         }
         // Anotaciones de evento: línea + categoría/texto corto.
+        const placedAnnotationLabels = [];
         U.sanitizeAnnotations(state.annotations || []).forEach((a) => {
           if (a.val < state.rangeTop || a.val > state.rangeBottom) return;
-          if (a.mnem && !mnems.some((e) => U.entryMnem(e) === a.mnem)) return;
+          // Anotaciones viejas guardadas con etiqueta de comparación
+          // («Pozo — GR») también se dibujan en su pista.
+          if (a.mnem && !mnems.some((e) => U.entryMnem(e) === a.mnem
+            || U.entryLabel(e) === a.mnem || a.mnem.endsWith(' — ' + U.entryMnem(e)))) return;
           const pos = depthToPos(a.val, isHorizontal ? w : h, state);
           ctx.save();
           ctx.strokeStyle = 'rgba(201,130,44,0.95)'; ctx.lineWidth = 1.5; ctx.setLineDash([3, 3]);
@@ -4433,8 +4781,19 @@
             label = label.trimEnd() + '…';
           }
           const tw = Math.min(w - 8, ctx.measureText(label).width + 10);
-          const lx = isHorizontal ? Math.max(2, Math.min(w - tw - 2, pos + 4)) : 4;
-          const ly = isHorizontal ? 4 : Math.max(2, Math.min(h - 24, pos + 4));
+          let lx = isHorizontal ? Math.max(2, Math.min(w - tw - 2, pos + 4)) : 4;
+          let ly = isHorizontal ? 4 : Math.max(2, Math.min(h - 24, pos + 4));
+          // Etiquetas cercanas: escalonar en filas de 23px hasta no
+          // encimar ninguna ya puesta (sin salirse del lienzo).
+          for (let attempt = 0; attempt < 5; attempt++) {
+            const clash = placedAnnotationLabels.some((r) =>
+              lx < r.x + r.w && lx + tw > r.x && ly < r.y + 21 && ly + 21 > r.y);
+            if (!clash) break;
+            if (ly + 23 <= h - 24) ly += 23;
+            else if (ly - 23 >= 2) ly -= 23;
+            else break;
+          }
+          placedAnnotationLabels.push({ x: lx, y: ly, w: tw });
           ctx.fillStyle = themeColor('--panel'); ctx.fillRect(lx, ly, tw, 21);
           ctx.strokeStyle = themeColor('--accent'); ctx.lineWidth = 1; ctx.strokeRect(lx, ly, tw, 21);
           ctx.fillStyle = themeColor('--text'); ctx.fillText(label, lx + 5, ly + 4);
@@ -4469,6 +4828,7 @@
           lastStatsRows = entries.map((r) => {
             const st = r.style;
             return { mnem: r.label + (alignOffsetOf(r) ? ' (' + alignNote(r, state) + ')' : ''),
+              curveMnem: r.mnem,
               unit: st.customUnit || r.curve.unit || '', color: r.color,
               stats: entryStatsInRange(r, v1, v2) };
           });
@@ -4486,7 +4846,7 @@
               note: alignNote(r, state) });
           });
           deltaRows.forEach((d) => {
-            lastStatsRows.push({ mnem: 'Δ ' + d.label + ' − ' + d.mnem, unit: d.unit, color: '#c9822c',
+            lastStatsRows.push({ mnem: 'Δ ' + d.label + ' − ' + d.mnem, unit: d.unit, color: '#c9822c', delta: true,
               stats: { n: 0, nullPct: NaN, min: d.min, max: d.max, minAt: NaN, maxAt: NaN,
                 mean: d.mean, median: NaN, p10: NaN, p90: NaN, std: NaN, slope: NaN } });
           });
@@ -4497,7 +4857,7 @@
               const slope = state.indexIsTime && isFinite(st.slope) ? st.slope * 3600000 : st.slope;
               html += '<tr><td class="td-left pxv-td-bold" data-px-color="' + validColor(r.color) + '">' +
                 escapeHTML(r.mnem) + ' <span class="pxv-j-37">' + escapeHTML(r.unit) + '</span></td>' +
-                '<td>' + st.n + '</td><td>' + U.fmtNum(st.nullPct, 1) + '</td>' +
+                '<td>' + (r.delta ? '—' : st.n) + '</td><td>' + (r.delta ? '—' : U.fmtNum(st.nullPct, 1)) + '</td>' +
                 '<td title="' + escapeHTML(at(st.minAt)) + '">' + U.fmtNum(st.min) + '</td>' +
                 '<td title="' + escapeHTML(at(st.maxAt)) + '">' + U.fmtNum(st.max) + '</td>' +
                 '<td><b>' + U.fmtNum(st.mean) + '</b></td><td>' + U.fmtNum(st.median) + '</td>' +
@@ -4537,7 +4897,13 @@
       document.addEventListener('mousemove', e => {
           if(!isDraggingTooltip) return;
           const maxX = Math.max(4, window.innerWidth - selectionTooltipEl.offsetWidth - 4);
-          const maxY = Math.max(4, window.innerHeight - Math.min(selectionTooltipEl.offsetHeight, 80) - 4);
+          // Si el panel cabe en la ventana queda entero dentro; si es
+          // mas alto que la ventana, al menos su cabecera (56px) queda
+          // alcanzable para cerrarlo o seguir arrastrando.
+          const panelH = selectionTooltipEl.offsetHeight;
+          const maxY = panelH <= window.innerHeight - 8
+            ? Math.max(4, window.innerHeight - panelH - 4)
+            : Math.max(4, window.innerHeight - 56);
           selectionTooltipEl.style.left = Math.max(4, Math.min(maxX, e.clientX - tOffsetX)) + 'px';
           selectionTooltipEl.style.top = Math.max(4, Math.min(maxY, e.clientY - tOffsetY)) + 'px';
       });
@@ -4580,7 +4946,7 @@
              let v = isNaN(rawV) ? NaN : rawV * (s.multiplier || 1) + (s.offset || 0); if(isNaN(v)) return;
 
              const scale = r.scale || 'lin';
-             let cMin = s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min; let cMax = s.customMax !== undefined && !isNaN(s.customMax) ? s.customMax : c.max;
+             const cScale = U.convertedScale(c, s); let cMin = cScale.min; let cMax = cScale.max;
              if(scale === 'log') { if(cMin<=0) cMin=0.1; if(cMax<=cMin) cMax=cMin*10; }
              const range = (cMax - cMin) || 1; let x;
              if(scale === 'log') { const logMin = Math.log10(cMin); const logMax = Math.log10(cMax); const logV = Math.log10(Math.max(cMin, v)); const t = (logV - logMin) / (logMax - logMin || 1); x = t * (valSize - 16) + 8; } 
@@ -4696,12 +5062,16 @@
          let left = e.clientX + 15; 
          let top = e.clientY + 15;
          
-         // Limitar al tamaño de la pantalla
+         // Limitar al tamaño de la pantalla: con 10 curvas y ventana
+         // baja el tooltip entero queda alcanzable (sin scroll con
+         // pointer-events:none, que era inalcanzable).
          if (left + tooltipEl.offsetWidth > window.innerWidth) left = e.clientX - tooltipEl.offsetWidth - 15;
          if (top + tooltipEl.offsetHeight > window.innerHeight) top = e.clientY - tooltipEl.offsetHeight - 15;
+         left = Math.max(4, Math.min(left, window.innerWidth - tooltipEl.offsetWidth - 4));
+         top = Math.max(4, Math.min(top, window.innerHeight - tooltipEl.offsetHeight - 4));
 
-         tooltipEl.style.left = Math.max(4, left) + 'px'; 
-         tooltipEl.style.top = Math.max(4, top) + 'px'; 
+         tooltipEl.style.left = left + 'px';
+         tooltipEl.style.top = top + 'px'; 
       }
 
       function handlePointerUp(e, domain) {
@@ -4716,13 +5086,15 @@
              selectionTooltipEl.innerHTML = generateSelectionStatsHtml(state.selection.trackIndex, domain, state); applyPxColors(selectionTooltipEl);
              selectionTooltipEl.style.display = 'block';
 
-             let left = e.clientX + 20; 
+             let left = e.clientX + 20;
              let top = e.clientY - 20;
              if(left + selectionTooltipEl.offsetWidth > window.innerWidth) left = e.clientX - selectionTooltipEl.offsetWidth - 20;
              if(top + selectionTooltipEl.offsetHeight > window.innerHeight) top = e.clientY - selectionTooltipEl.offsetHeight - 20;
-             
-             selectionTooltipEl.style.left = Math.max(10, left) + 'px';
-             selectionTooltipEl.style.top = Math.max(10, top) + 'px';
+             left = Math.max(4, Math.min(left, window.innerWidth - selectionTooltipEl.offsetWidth - 4));
+             top = Math.max(4, Math.min(top, window.innerHeight - Math.min(selectionTooltipEl.offsetHeight, window.innerHeight - 8) - 4));
+
+             selectionTooltipEl.style.left = left + 'px';
+             selectionTooltipEl.style.top = top + 'px';
          } else {
              state.selection = null;
              // Toque corto sin hover: valores del punto en tooltip y

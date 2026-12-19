@@ -393,7 +393,9 @@ check('favoritos/recientes por usuario', viewerJs.includes('perseus_prefs:') && 
 // Fase D: diseño sin solapes, menús, presentación, plantillas servidor, PWA
 const viewerCss = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'viewer.css'), 'utf8');
 check('título del pozo ya no es absoluto (no se encima)', !viewerCss.includes('.las-central-title { position:absolute'));
-check('barra superior envuelve en ventanas estrechas', viewerCss.includes('.las-topbar { flex-wrap:wrap'));
+check('barra superior en una fila con acciones desplazables (Paquete B)',
+  viewerCss.includes('.las-topbar { flex-wrap:nowrap; }')
+  && viewerCss.includes('.las-actions.has-overflow'));
 check('menús por tarea presentes', ['lasMenuArchivo','lasMenuAnalisis','lasMenuCompartir','lasMenuVista']
   .every((id) => viewerHtml.includes('id="' + id + '"')));
 check('modo presentación con entrar/salir y Esc', viewerHtml.includes('lasPresentationBtn')
@@ -431,10 +433,11 @@ check('panel oculto fuera de foco (visibility) y aria-hidden',
   viewerCss.includes('.las-sidebar.collapsed, .las-box.collapsed { visibility:hidden; }')
   && viewerJs.includes("setAttribute('aria-hidden'"));
 check('cabecera compacta con tope: maximo 4 filas visibles (v1.4.2)',
-  viewerJs.includes('HEADER_MAX_ROWS = 4') && viewerJs.includes('HEADER_H = 32 + headerRows * 22')
+  viewerJs.includes('HEADER_MAX_ROWS = 4')
+  && viewerJs.includes('HEADER_H = 11 + titleRowH + headerRows * headerRowH')
   && !viewerJs.includes('54 + maxCurves * 30') && !viewerJs.includes('h.offsetHeight'));
-check('escenario captura 4/4/4/4/4/10: cabecera 120px, no ~354px',
-  (32 + Math.min(10, 4) * 22) === 120 && (54 + 10 * 30) === 354);
+check('escenario captura 4/4/4/4/4/10: cabecera 123px (+3 del Paquete B), no ~354px',
+  (11 + 24 + Math.min(10, 4) * 22) === 123 && (54 + 10 * 30) === 354);
 check('scroll interno visible tras 4 curvas, con indicador +n',
   viewerJs.includes('las-th-lines') && viewerJs.includes('has-overflow')
   && viewerJs.includes('las-th-expand') && viewerCss.includes('.las-th-lines.has-overflow')
@@ -747,15 +750,16 @@ console.log('\n-- Paquete 2: contraste calculado (WCAG) --');
 }
 console.log('\n-- Paquete 2: geometria y estructura --');
 {
-  // Fila de curva: panel 324 - lista 20 - sangrias 25 = 279; estrella 34,
-  // huecos 10, padding 10, boton ~72 => meta ~153px (>=140).
-  const metaPx = 324 - 20 - 25 - 34 - 10 - 10 - 72;
+  // Fila de curva: panel 324 - lista 20 - sangrias 25 = 279; estrella 40
+  // (su columna, Paquete B), huecos 10, padding 10, boton ~72 => meta 147px.
+  const metaPx = 324 - 20 - 25 - 40 - 10 - 10 - 72;
   check('P2 meta de curva >=140px (antes ~65px)', metaPx >= 140, metaPx + 'px');
-  check('P2 explorador scroll propio + acordeon excluyente + arbol menor abierto',
-    viewerCss.includes('.las-sidebar { overflow-y:auto;')
+  check('P2 explorador un scroll principal + acordeon excluyente + buscador fijo (Paquete B)',
+    viewerCss.includes('.las-sidebar { overflow:hidden; }')
+    && viewerCss.includes('.las-search-box { position:sticky; top:0;')
     && viewerJs.includes('Acordeón excluyente')
-    && viewerCss.includes('.las-sidebar:has(.las-collapsible:not(.collapsed-section)) .las-curve-list { min-height:150px; }')
-    && viewerCss.includes('.las-section-body { max-height:min(320px,38dvh);'));
+    && viewerCss.includes('.las-sidebar:has(.las-collapsible:not(.collapsed-section)) .las-curve-list { min-height:120px; }')
+    && viewerCss.includes('.las-section-body { max-height:min(300px,36dvh);'));
   check('P2 fila dos lineas sin asa, LIN sin caja, inactiva sin opacity',
     !viewerJs.includes('las-drag-handle') && viewerJs.includes('las-curve-desc-row')
     && viewerCss.includes('#las-app .las-scale-btn') && viewerCss.includes('border:none; color:var(--text-dim)')
@@ -798,21 +802,22 @@ console.log('\n-- Paquete 2: geometria y estructura --');
     && viewerJs.includes('las-gauge-val-long') && viewerJs.includes('las-threshold-reserved')
     && viewerCss.includes('.las-threshold-reserved { display:block; min-height:17px;'));
   check('P2 tooltip con tope y estadisticas sin partir numeros',
-    viewerCss.includes('.las-tooltip { max-width:min(360px,92vw); max-height:min(60dvh,420px);')
+    viewerCss.includes('.las-tooltip { max-height:min(85dvh,520px); overflow:hidden; }')
     && viewerJs.includes('sel-table-wrap') && viewerCss.includes('.sel-table td { white-space:nowrap; }'));
-  check('P2 avisos sobre el pie y banner de sesion con tema',
-    viewerCss.includes('.las-notice { top:auto; bottom:56px;')
+  check('P2 avisos en pila inferior sin solapes y banner de sesion superpuesto (Paquete B)',
+    viewerCss.includes('.las-bottom-stack { position:fixed;')
     && viewerCss.includes('.las-session-banner { background:var(--accent-soft);')
-    && viewerCss.includes('.perseus-update-banner { bottom:56px;'));
+    && viewerCss.includes('.las-session-banner { position:fixed; top:10px;'));
   check('P2 configuracion serie y cabecera fijas',
     viewerCss.includes('.las-config-table thead th { position:sticky; top:0;')
     && viewerCss.includes('.las-config-table td:first-child'));
-  check('P2 favoritas sin scroll atrapado y placeholder completo',
-    viewerCss.includes('.las-quick-section { max-height:none; overflow:visible; }')
+  check('P2 favoritas con tope que no empuja el arbol y placeholder completo (Paquete B)',
+    viewerCss.includes('.las-quick-section { max-height:112px; overflow-y:auto;')
     && viewerHtml.includes('placeholder="Buscar curva: torque, presión, ROP…"'));
-  check('P2 presentacion un titulo, valores grandes, monitor visible',
+  check('P2 presentacion un titulo, valores grandes, monitor solo si estaba abierto (Paquete B)',
     viewerCss.includes('body.presentation .las-brand-name, body.presentation #lasPresentationTitle { display:none; }')
-    && viewerCss.includes('body.presentation .las-box { display:flex !important; width:300px;')
+    && viewerCss.includes('body.presentation .las-box:not(.collapsed) { display:flex !important; width:300px;')
+    && viewerCss.includes('body.presentation .las-box.collapsed { display:none !important; }')
     && viewerCss.includes('body.presentation .las-gauge-val { font-size:17px; }'));
   const indexCss = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'index.css'), 'utf8');
   check('P2 acceso/admin compacto sin scroll horizontal estrecho',
@@ -821,8 +826,8 @@ console.log('\n-- Paquete 2: geometria y estructura --');
   check('P2 detalle fino: tactil, foco Cargar, deshabilitado, celular',
     viewerCss.includes('.las-file-btn:focus-within')
     && viewerCss.includes('button:disabled')
-    && viewerCss.includes('.las-sidebar { width:100%; flex:0 1 34dvh;')
-    && viewerCss.includes('.las-view-container { flex:1 1 auto; min-height:0; }'));
+    && viewerCss.includes('width:min(340px,88vw); max-height:none; flex:none;')
+    && viewerCss.includes('.las-view-container { flex:1 1 auto; min-width:0; min-height:0; }'));
 }
 
 
@@ -940,7 +945,7 @@ console.log('\n-- Paquete 3: version consistente en todos los sitios --');
 {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const version = pkg.version;
-  check('version final 1.5.1', version === '1.5.1');
+  check('version final 1.6.0', version === '1.6.0');
   const sites = {
     'public/viewer.html': viewerHtml,
     'public/index.html': indexHtml,
@@ -997,6 +1002,316 @@ console.log('\n-- v1.5.1 zoom alto: linea continua entre muestras --');
   const out5=U.decimateMinMax(idx5,val5,0,N-1,800);
   check('zoom bajo: diezma, conserva picos, sin cortes falsos',
     out5.length<=800*4 && out5.some((pt)=>pt.y===999) && out5.some((pt)=>pt.y===-999) && !out5.some((pt)=>pt.break));
+}
+
+
+/* ---------- Paquete A revisión 4: datos que no engañen ---------- */
+console.log('\n-- Paquete A: LAS/Excel fecha+hora y fechas inválidas --');
+{
+  const lasDmy = core.parseLAS([
+    '~WELL', 'WELL. P1 : x', 'NULL. -999.25 : n', '~CURVE',
+    'DATE. : f', 'ROP .M/H : r', 'WOB .KLB : w', '~ASCII',
+    '01/12/2026 06:00:00 10 100', '01/12/2026 07:30:00 11 101',
+  ].join('\n'));
+  check('A LAS dd/mm/aaaa hh:mm:ss con espacio no desplaza curvas',
+    lasDmy.indexIsTime && new Date(lasDmy.depth.data[0]).getHours() === 6
+    && new Date(lasDmy.depth.data[1]).getMinutes() === 30
+    && lasDmy.curves[1].data[0] === 10 && lasDmy.curves[2].data[1] === 101
+    && lasDmy.qualityHints.dateTimeCombined === true);
+  const lasPair = core.parseLAS([
+    '~WELL', 'WELL. P1 : x', 'NULL. -999.25 : n', '~CURVE',
+    'DATE. : f', 'TIME. : h', 'ROP .M/H : r', '~ASCII',
+    '01/12/2026 06:00:00 10', '02/12/2026 07:30:00 11',
+  ].join('\n'));
+  check('A LAS DATE+TIME dd/mm/aaaa se combinan',
+    lasPair.curves.length === 2 && new Date(lasPair.depth.data[1]).getDate() === 2
+    && new Date(lasPair.depth.data[1]).getHours() === 7 && lasPair.curves[1].data[1] === 11);
+  const lasWrappedDate = core.parseLAS([
+    '~VERSION', 'WRAP. YES :', '~WELL', 'WELL. P1 : x', 'NULL. -999.25 : n', '~CURVE',
+    'DATE. : f', 'ROP .M/H : r', 'WOB .KLB : w', '~ASCII',
+    '01/12/2026 06:00:00 10', '100 01/12/2026', '07:30:00 11 101',
+  ].join('\n'));
+  check('A LAS wrapped fecha con espacio agrupa sin desplazar',
+    lasWrappedDate.depth.data.length === 2 && lasWrappedDate.curves[1].data[1] === 11
+    && lasWrappedDate.curves[2].data[0] === 100);
+  check('A fechas inválidas no se desplazan (31/02, 25:00, 29/02 no bisiesto)',
+    Number.isNaN(core.parseNaiveDateTime('31/02/2026'))
+    && Number.isNaN(core.parseNaiveDateTime('01/12/2026 25:00'))
+    && Number.isNaN(core.parseNaiveDateTime('2026-02-29 06:00'))
+    && !Number.isNaN(core.parseNaiveDateTime('29/02/2028 06:00')));
+  const mkBook = (sheets) => {
+    const wb = XLSX.utils.book_new();
+    sheets.forEach(([name, rows]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), name));
+    return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  };
+  const xlPair = core.parseTimeReportXLSX(mkBook([['Datos', [
+    ['DATE', 'TIME', 'ROP'], ['01/12/2026', '06:00:00', 10], ['01/12/2026', '07:30:00', 11],
+  ]]]), XLSX);
+  check('A Excel DATE+TIME separados no quedan en medianoche ni TIME fantasma',
+    xlPair.curves.length === 1 && xlPair.curves[0].mnem === 'ROP'
+    && new Date(xlPair.depth.data[0]).getHours() === 6
+    && new Date(xlPair.depth.data[1]).getMinutes() === 30
+    && xlPair.qualityHints.dateTimeCombined === true);
+  const xlSerialTime = core.parseTimeReportXLSX(mkBook([['Datos', [
+    ['FECHA', 'HORA', 'ROP'], [46327, 0.25, 10], [46327, 0.5, 11],
+  ]]]), XLSX);
+  check('A Excel DATE serie + TIME fracción de día',
+    new Date(xlSerialTime.depth.data[0]).getHours() === 6
+    && new Date(xlSerialTime.depth.data[1]).getHours() === 12);
+  const xlSummary = core.parseTimeReportXLSX(mkBook([
+    ['Resumen', [['Fecha/Hora', 'Total'], ['01/12/2026 06:00', 1]]],
+    ['Datos', [['DATETIME (local)', 'ROP'],
+      ['01/12/2026 06:00', 10], ['01/12/2026 07:00', 11], ['31/02/2026 07:00', 12]]],
+  ]), XLSX);
+  check('A Excel hoja resumen no manda; encabezados Fecha/Hora y DATETIME (local)',
+    xlSummary.qualityHints.sheetName === 'Datos' && xlSummary.qualityHints.sheetsWithDate === 2
+    && xlSummary.curves[0].mnem === 'ROP' && xlSummary.qualityHints.invalidDates === 1
+    && Number.isNaN(xlSummary.depth.data[2]));
+  const qSummary = U.qualityReport(xlSummary, 'x.xlsx');
+  check('A calidad avisa hoja elegida y fecha inválida sin desplazamiento',
+    qSummary.lines.join(' ').includes('se leyó «Datos»')
+    && qSummary.lines.join(' ').includes('no se desplazaron'));
+}
+console.log('\n-- Paquete A: escala convertida, cruces, mnem y topes --');
+{
+  const sc = U.convertedScale({ min: 0, max: 10000 }, { multiplier: 0.3048, offset: 0 });
+  check('A escala por defecto convertida (factor sin Min/Max)', sc.min === 0 && sc.max === 3048 && !sc.customMin);
+  const scNeg = U.convertedScale({ min: 0, max: 100 }, { multiplier: -0.1, offset: 10 });
+  check('A factor negativo reordena Min/Max convertidos', scNeg.min === 0 && scNeg.max === 10);
+  const scCustom = U.convertedScale({ min: 0, max: 100 }, { multiplier: 2, offset: 0, customMin: 5, customMax: 50 });
+  check('A Min/Max personalizados se respetan en escala convertida',
+    scCustom.min === 5 && scCustom.max === 50 && scCustom.customMin && scCustom.customMax);
+  check('A visor usa convertedScale y guardar config sin tocar no fija Min/Max',
+    viewerJs.includes('U.convertedScale(c, s)') && viewerJs.includes('U.convertedScale(r.curve, st)')
+    && viewerJs.includes("const cMin = cScale.customMin ? cScale.min : '';")
+    && viewerJs.includes('escala automática convertida')
+    && !viewerJs.includes('s.customMin !== undefined && !isNaN(s.customMin) ? s.customMin : c.min'));
+  const gapNulls = U.thresholdCrossings(
+    Float64Array.from([0, 1, 2, 3, 86400]), Float64Array.from([0, 0, NaN, NaN, 100]),
+    { rangeTop: 0, rangeBottom: 90000, thresholdMax: 50 });
+  check('A cruce tras hueco con nulos no se inventa', gapNulls.length === 0 && gapNulls.total === 0);
+  const idxGap = Float64Array.from(Array.from({ length: 100 }, (_, i) => i * 30).concat([86400]));
+  const valGap = Float64Array.from(Array.from({ length: 100 }, () => 0).concat([100]));
+  check('A cruce tras salto de 1 día no se inventa',
+    U.thresholdCrossings(idxGap, valGap, { rangeTop: 0, rangeBottom: 90000, thresholdMax: 50 }).length === 0);
+  const jump = U.thresholdCrossings(Float64Array.from([0, 1]), Float64Array.from([-10, 10]),
+    { rangeTop: 0, rangeBottom: 1, thresholdMin: -5, thresholdMax: 5 });
+  check('A salto bajo→alto: dos cruces con regreso etiquetado',
+    jump.length === 2 && jump[0].direction === 'vuelve sobre el mínimo' && jump[0].x === 0.25
+    && jump[1].direction === 'sube sobre el máximo' && jump[1].x === 0.75 && jump.total === 2);
+  const jumpDown = U.thresholdCrossings(Float64Array.from([0, 1]), Float64Array.from([10, -10]),
+    { rangeTop: 0, rangeBottom: 1, thresholdMin: -5, thresholdMax: 5 });
+  check('A salto alto→bajo: dos cruces con regreso etiquetado',
+    jumpDown.length === 2 && jumpDown[0].direction === 'vuelve bajo el máximo'
+    && jumpDown[1].direction === 'baja bajo el mínimo');
+  const manyIdx = Float64Array.from(Array.from({ length: 301 }, (_, i) => i));
+  const manyVal = Float64Array.from(Array.from({ length: 301 }, (_, i) => (i % 2 ? 10 : 0)));
+  const many = U.thresholdCrossings(manyIdx, manyVal, { rangeTop: 0, rangeBottom: 300, thresholdMax: 5, limit: 100 });
+  check('A cruces: total exacto aunque se guarden 100', many.length === 100 && many.total === 300
+    && viewerJs.includes('crossings.total'));
+  const calc = U.compileFormula('[PRESION DE BOMBA (psi)] / 2 + [2-ROP]',
+    ['PRESION DE BOMBA (psi)', '2-ROP']);
+  const calcOut = U.computeCalculated(Float64Array.from([0, 1]),
+    { 'PRESION DE BOMBA (psi)': { index: Float64Array.from([0, 1]), data: Float64Array.from([100, 200]) },
+      '2-ROP': { index: Float64Array.from([0, 1]), data: Float64Array.from([10, 20]) } }, calc);
+  check('A calculada referencia mnem con espacios/guion/dígito entre corchetes',
+    calcOut.data[0] === 60 && calcOut.data[1] === 120 && U.formulaRef('PRESION DE BOMBA (psi)') === '[PRESION DE BOMBA (psi)]');
+  check('A definición calculada con mnem real sobrevive saneado (visor y plantilla)',
+    Boolean(U.sanitizeCalculatedDef({ mnem: 'X', formula: '[PRESION DE BOMBA (psi)]/2', vars: ['PRESION DE BOMBA (psi)'] }))
+    && core.sanitizeTemplate({ domain: 'time', tracks: [['PRESION DE BOMBA (psi)']],
+      calculatedDefs: [{ mnem: 'X', formula: '[PRESION DE BOMBA (psi)]/2', vars: ['PRESION DE BOMBA (psi)'] }] })
+      .calculatedDefs.length === 1
+    && viewerJs.includes('en la fórmula: ') && viewerHtml.includes('[PRESION DE BOMBA (psi)]'));
+  const longMnem = 'CURVA_' + 'X'.repeat(80);
+  const tplLong = core.sanitizeTemplate({ domain: 'time', tracks: [[longMnem]], monitorCurves: [longMnem] });
+  check('A mnem >64 no se pierde en plantilla', tplLong.tracks[0][0] === longMnem
+    && tplLong.monitorCurves[0] === longMnem && U.entryMnem(longMnem) === longMnem);
+  const tplBig = core.sanitizeTemplate({ domain: 'depth',
+    tracks: Array.from({ length: 24 }, () => Array.from({ length: 40 }, (_, i) => 'C' + i)),
+    trackWidths: Array(24).fill(240), trackNames: Array(24).fill('P'),
+    monitorCurves: Array.from({ length: 100 }, (_, i) => 'M' + i) });
+  check('A topes de plantilla: 8 pistas × 10 series, monitor 24',
+    tplBig.tracks.length === 8 && tplBig.tracks.every((t) => t.length === 10)
+    && tplBig.trackWidths.length === 8 && tplBig.monitorCurves.length === 24);
+}
+console.log('\n-- Paquete A: P2 cortos --');
+{
+  const stRange = U.selectionStatsInRange(Float64Array.from([0, 10, 20, 30]),
+    Float64Array.from([999, 10, 20, 999]), 10, 20, 1, 0);
+  check('A stats solo dentro del tramo (bordes no expanden)',
+    stRange.n === 2 && stRange.total === 2 && stRange.min === 10 && stRange.max === 20);
+  const stSlope = U.selectionStats(Float64Array.from([NaN, 0, 1, 2]),
+    Float64Array.from([5, 0, 10, 20]), 0, 3, 1, 0);
+  check('A pendiente con primera fila de índice nulo', stSlope.slope === 10);
+  const tsv = U.statsTableTSV([{ mnem: 'Δ B − GR', unit: 'api', delta: true,
+    stats: { n: 0, nullPct: NaN, min: 1, max: 2, minAt: NaN, maxAt: NaN, mean: 1.5,
+      median: NaN, p10: NaN, p90: NaN, std: NaN, first: NaN, last: NaN, slope: NaN } }], false);
+  check('A fila Δ en TSV sin n=0', tsv.includes('Δ B − GR\tapi\t—\t—'));
+  const csvSm = U.buildReportCsv({ wellName: 'P', indexIsTime: true,
+    indexData: Float64Array.from([0]), rangeTop: 0, rangeBottom: 0,
+    curves: [{ mnem: 'ROP', label: 'ROP', unit: 'm/h', data: Float64Array.from([10]),
+      multiplier: 1, offset: 0, smoothing: true, smoothingWindow: 30 }] });
+  check('A CSV declara suavizado y que trae valores sin suavizar',
+    csvSm.includes('Suavizado visual activo') && csvSm.includes('SIN suavizar')
+    && viewerJs.includes('smoothing: Boolean(st.smoothing)'));
+  check('A anotación comparación visible y tope 500 honesto',
+    viewerJs.includes('curveMnem: r.mnem') && viewerJs.includes("a.mnem.endsWith(' — ' + U.entryMnem(e))")
+    && viewerJs.includes('ya tiene 500 anotaciones') && viewerJs.includes('esta NO se guardó'));
+  const pwaJs = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'pwa.js'), 'utf8');
+  check('A PWA: primera instalación no recarga y recarga con flush de autoguardado',
+    pwaJs.includes('primera instalación') && pwaJs.includes('__perseusFlushAutosave')
+    && viewerJs.includes('window.__perseusFlushAutosave'));
+  check('A actualizar pozo actualiza nombre/identidad y limpia deshacer',
+    viewerJs.includes('well.wellInfo = parsed.wellInfo || {};')
+    && viewerJs.includes('Nombre del pozo actualizado')
+    && viewerJs.includes('clearUndo(); // la vista vieja'));
+  check('A deshacer: calculadas de plantilla, sin consumir Ctrl+Z, Shift no deshace',
+    viewerJs.includes('calculatedDefs: w.curves.filter((c) => c.calculated)')
+    && viewerJs.includes('deleteCalculatedCurve(well, m)')
+    && viewerJs.includes('Historial de deshacer limpio')
+    && viewerJs.includes('!e.shiftKey') && viewerJs.includes('Validar TODO antes de renombrar'));
+  check('A sesión se renueva con uso real y presentación, /status no renueva',
+    viewerJs.includes("fetch('/api/auth/activity'") && viewerJs.includes("classList.contains('presentation')")
+    && viewerJs.includes('activitySeen'));
+  check('A PNG rango visible/selección y leyenda sin truncar',
+    viewerHtml.includes('id="lasPngModal"') && viewerHtml.includes('Rango visible completo')
+    && viewerJs.includes("exportPng(el('lasPngDomain').value, el('lasPngRange').value)")
+    && viewerJs.includes('wrapLabel') && !viewerJs.includes('ctx.fillText(entry.label, lx + 30, ly, 470)'));
+  check('A fusionar renombra _2 y revisión homónimos no se pisan',
+    viewerJs.includes('let counter = 2;') && viewerJs.includes('seenKeys[baseKey]')
+    && viewerJs.includes('(copia '));
+  check('A plantillas locales por usuario con migración y autoguardado en serie',
+    viewerJs.includes("'las_templates:' + String(user).toLowerCase()")
+    && viewerJs.includes("localStorage.removeItem('las_templates')")
+    && viewerJs.includes('workspaceSaveChain'));
+  check('A etiquetas de auditoría de plantillas legibles',
+    indexJs.includes("template_shared_published:'Plantilla de equipo publicada'")
+    && indexJs.includes('detailTxt(ev.detail)'));
+  const runbook = fs.readFileSync(path.join(ROOT, 'docs', 'RECUPERACION.md'), 'utf8');
+  check('A runbook corregido: otro admin no restablece admin, respaldo solo cuentas, TLS',
+    runbook.includes('NO puede restablecer la contraseña de una')
+    && runbook.includes('respalda SOLO las cuentas')
+    && runbook.includes('no verifica la identidad del servidor'));
+}
+
+console.log('\n-- Paquete B (cuarta revisión): visual sin amontonar --');
+{
+  const indexCssB = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'index.css'), 'utf8');
+  const pwaJsB = fs.readFileSync(path.join(ROOT, 'public', 'assets', 'pwa.js'), 'utf8');
+  const lum = (hex) => {
+    const rgb = [0, 2, 4].map((i) => parseInt(hex.slice(1 + i, 3 + i), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)));
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  };
+  const ratioB = (a, b) => {
+    const [hi, lo] = [Math.max(lum(a), lum(b)), Math.min(lum(a), lum(b))];
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  // Geometría cabecera: padding 3+4 + borde 2 + título 24 + margen 1 +
+  // hueco 1 = 35 + 22/fila. Con 1 curva la lista mide exactamente 22px
+  // (sin scrollbar fantasma) y con 4, 88px (cuarta fila entera).
+  check('B cabecera +3px: 1 curva 57px y 4 curvas 123px, lista exacta',
+    (11 + 24 + 1 * 22) === 57 && (11 + 24 + 4 * 22) === 123
+    && viewerJs.includes('HEADER_H = 11 + titleRowH + headerRows * headerRowH')
+    && viewerJs.includes("document.body.classList.contains('presentation') ? 24 : 22"));
+  check('B presentación sin aire de 128px: 1 curva 59px y repinta al entrar/salir',
+    (11 + 24 + 1 * 24) === 59
+    && viewerCss.includes('body.presentation .las-track-header { height:auto; }')
+    && !viewerCss.slice(viewerCss.indexOf('Paquete B (cuarta')).includes('height:128px')
+    && viewerJs.includes("if (stateDepth) renderTracks('depth');\n        if (stateTime) renderTracks('time');\n        window.dispatchEvent(new Event('resize'));"));
+  check('B táctil sin encimar: filas y botones de cabecera de 36px en coarse',
+    viewerCss.includes('@media (pointer:coarse)')
+    && viewerCss.includes('#las-app .las-th-line { height:36px; min-height:36px;')
+    && viewerCss.includes('#las-app .las-th-remove { width:36px; height:36px;')
+    && viewerJs.includes("window.matchMedia('(pointer: coarse)')")
+    && (11 + 36 + 4 * 36) === 191);
+  check('B menú ⋯ por pozo en vez de Actualizar+Borrar estrangulando el nombre',
+    viewerJs.includes('las-well-menu-btn') && viewerJs.includes('>⋯</button>')
+    && viewerJs.includes('las-well-menu-item las-update-well-btn')
+    && viewerJs.includes('las-well-menu-item las-delete-well-btn')
+    && viewerCss.includes('.las-job-name { flex:1; min-width:0; }')
+    && viewerJs.includes('function closeWellMenus()'));
+  check('B favoritas/recientes con tope (12 chips, 112px) que no empuja el árbol',
+    viewerJs.includes('quickMnems.slice(0, 12)')
+    && viewerCss.includes('.las-quick-section { max-height:112px;')
+    && viewerJs.includes('más en el árbol'));
+  check('B pila inferior única: resumen/aviso/banner apilados sin taparse',
+    viewerHtml.includes('id="lasBottomStack"')
+    && viewerHtml.indexOf('id="lasSummaryPanel"') > viewerHtml.indexOf('id="lasBottomStack"')
+    && viewerHtml.indexOf('id="lasNotice"') > viewerHtml.indexOf('id="lasBottomStack"')
+    && pwaJsB.includes("document.getElementById('lasBottomStack')")
+    && viewerCss.includes('.las-bottom-stack .perseus-update-banner { position:static;'));
+  check('B resumen cerrable y con auto-cierre de 25s (pausa con hover/foco)',
+    viewerJs.includes('armSummaryAutoClose') && viewerJs.includes('}, 25000);')
+    && viewerJs.includes("summaryPanelEl.addEventListener('pointerenter'"));
+  check('B medición 640px: tabla 580 + padding 24 = 604, Pendiente visible',
+    viewerCss.includes('.las-selection-tooltip { width:min(640px,94vw);')
+    && (580 + 24) <= 640 && viewerJs.includes('<th>Pendiente</th>'));
+  check('B tablet vertical: cajones superpuestos, gráfica a todo el alto',
+    viewerCss.includes('.las-sidebar { position:absolute; top:0; bottom:0; left:0; z-index:70;')
+    && viewerCss.includes('.las-box { position:absolute; top:0; bottom:0; right:0; z-index:70;')
+    && viewerCss.includes('transform:translateX(-105%)')
+    && viewerCss.includes('transform:translateX(105%)')
+    && viewerJs.includes('los paneles son cajones: Esc los cierra'));
+  check('B alineación fuera del scroll de la tabla de configuración',
+    viewerJs.includes("html += '</tbody></table></div>';")
+    && viewerJs.indexOf("'</tbody></table></div>'") < viewerJs.indexOf('las-align-box')
+    && viewerCss.includes('#lasConfigModal .las-config-table input[type="number"] { width:96px; }'));
+  check('B badge Inactivo y Desactivar en claro AA (>=4.5:1 calculado)',
+    indexCssB.includes('html[data-theme="light"] .badge.off { background:#fde8e8; color:#8f1d1d; }')
+    && indexCssB.includes('html[data-theme="light"] button.danger')
+    && ratioB('#8f1d1d', '#fde8e8') >= 4.5 && ratioB('#b42318', '#ffffff') >= 4.5,
+    ratioB('#8f1d1d', '#fde8e8').toFixed(2) + ':1 / ' + ratioB('#b42318', '#ffffff').toFixed(2) + ':1');
+  check('B pista de acciones desplazables en celular/barra estrecha',
+    viewerCss.includes('.las-actions.has-overflow')
+    && viewerJs.includes('initActionsScrollHint')
+    && viewerCss.includes('.las-actions::-webkit-scrollbar { height:6px; }'));
+  check('B barra 1021-1240 en una fila y etiqueta Deshacer sin envolver',
+    viewerCss.includes('@media (max-width:1240px)')
+    && viewerCss.includes('.las-menu-item { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }')
+    && viewerJs.includes("b.title = top ? 'Deshacer: '"));
+  check('B buscador fijo, estrella en su columna, triángulo rota, descripción alineada',
+    viewerCss.includes('.las-search-box { position:sticky; top:0;')
+    && viewerCss.includes('#las-app .las-curve-row { grid-template-columns:40px minmax(0,1fr) auto; }')
+    && viewerCss.includes('.is-expanded > .las-file-toggle { transform:rotate(90deg); }')
+    && viewerCss.includes('.las-curve-desc-row { padding-left:28px; }')
+    && !viewerJs.includes("? '▼' : '▶'"));
+  check('B pista mínima: nombre >=48px con escalas/valor con tope',
+    viewerCss.includes('grid-template-columns:auto minmax(48px,1fr) auto auto 28px;')
+    && viewerCss.includes('#las-app .las-th-scale { max-width:54px;'));
+  check('B desplegable +n cierra al pulsar fuera o Esc',
+    viewerJs.includes('function closeExpandedHeaders(except)')
+    && viewerJs.includes("closest('.las-th-lines.expanded')"));
+  check('B etiquetas de anotaciones cercanas escalonadas y eje sin solapar',
+    viewerJs.includes('placedAnnotationLabels')
+    && viewerJs.includes('const maxTicks = Math.max(2, Math.min(8,')
+    && viewerJs.includes('const labelFits = pos - lastLabelPos >= minGap;'));
+  check('B resizer visible táctil y monitor sin crecer/saltar',
+    viewerCss.includes('.las-track-resizer { width:20px; right:-10px; touch-action:none;')
+    && viewerJs.includes('Sobre umbral máx.')
+    && viewerCss.includes('.las-box-card { height:108px; min-height:108px; }')
+    && viewerCss.includes('.las-box-live { height:54px; min-height:54px;'));
+  check('B tooltip 10 curvas alcanzable y medición no desaparece al arrastrar',
+    viewerJs.includes('window.innerHeight - tooltipEl.offsetHeight - 4')
+    && viewerJs.includes('window.innerHeight - 56')
+    && viewerCss.includes('.las-tooltip { max-height:min(85dvh,520px); overflow:hidden; }'));
+  check('B paquete de turno en rejilla celular, ayuda con secciones y buscador de monitor',
+    viewerCss.includes('#lasShiftModal .las-modal-footer { display:grid; grid-template-columns:1fr 1fr; }')
+    && viewerHtml.includes('las-help-body') && viewerHtml.includes('<h3>Formatos de archivo</h3>')
+    && viewerHtml.includes('id="lasMonitorSearch"')
+    && viewerJs.includes("el('lasMonitorSearch').addEventListener('input'"));
+  check('B presentación no fuerza Monitor, banner sin salto, pie con hora, splash claro',
+    viewerCss.includes('body.presentation .las-box.collapsed { display:none !important; }')
+    && viewerCss.includes('.las-session-banner { position:fixed; top:10px;')
+    && viewerCss.includes('.las-footer { height:34px; flex-wrap:nowrap;')
+    && viewerJs.includes("hour: '2-digit', minute: '2-digit'")
+    && viewerCss.includes('html[data-theme="light"] .las-splash { background:#eef0f4;')
+    && ratioB('#8a4b0f', '#eef0f4') >= 4.5);
+  check('B filas de usuario móvil con etiquetas y tema con destino',
+    indexJs.includes('data-label="Usuario"') && indexJs.includes('data-label="Acciones"')
+    && indexCssB.includes('td[data-label]::before { content:attr(data-label);')
+    && indexJs.includes('function syncThemeBtn()')
+    && viewerJs.includes('Cambiar a tema oscuro'));
 }
 
 console.log('\n-- PostgreSQL (migración/auditoría) --');

@@ -1,5 +1,61 @@
 # Cambios
 
+## 1.6.0 — Cuarta revisión, Paquetes A y B (19 dic 2026)
+
+Paquete A — Datos que no engañen:
+
+- **Fechas que ya no desplazan ni falsifican el eje**: LAS con
+  `dd/mm/aaaa hh:mm:ss` con espacio une fecha y hora sin desplazar
+  curvas; Excel con DATE y TIME en columnas separadas se combina en
+  un solo índice; encabezados de fecha tolerantes y hoja con más datos
+  si varias traen DATE, con aviso. Fechas inválidas (`31/02`, `25:00`)
+  quedan como hueco contado y avisado, nunca desplazadas a otro día.
+- **Escala convertida coherente**: con factor/desfase sin Min/Max, la
+  escala por defecto se calcula sobre valores convertidos en dibujo,
+  cabecera, monitor, configuración y leyenda; factor negativo
+  reordena Min/Max; guardar configuración sin tocar no fija la
+  escala cruda.
+- **Contraseña temporal bloquea la API**: hasta cambiarla, admin,
+  plantillas, recientes y prefs responden 403; solo quedan status,
+  logout y cambio de contraseña.
+- **Cruces de umbral honestos**: tras un hueco de datos no se inventa
+  el cruce; salto directo bajo→alto emite ambos cruces con el regreso
+  bien etiquetado y el conteo «y N más» es exacto.
+- **Calculadas con mnem reales**: sintaxis entre corchetes
+  `[PRESION DE BOMBA (psi)]` para mnem con espacios, guion o dígito
+  inicial; mnem largos ya no desaparecen en plantillas; topes de
+  plantilla razonables y anotación que excede el límite avisa que no
+  se guardó.
+- Anotación de comparación visible en gráfica, PWA que guarda antes
+  de recargar por versión nueva, actualizar pozo actualiza su nombre,
+  deshacer sin huecos conocidos, sesión que se renueva con uso real,
+  estadísticas solo dentro del tramo, PNG con rango visible o
+  selección a elegir y leyenda sin truncar, CSV que declara el
+  suavizado, plantillas locales por usuario con migración, etiquetas
+  de auditoría legibles y runbook de recuperación corregido.
+
+Paquete B — Visual sin amontonar:
+
+- Cabecera de pista con altura exacta (+3 px): sin scrollbar fantasma
+  ni última fila recortada; en táctil filas de 36 px para que × y
+  engrane no se encimen; presentación según contenido.
+- Menú «⋯» por pozo en el árbol (Actualizar/Borrar) sin estrangular
+  el nombre de archivo; favoritas/recientes con tope; buscador fijo y
+  un solo scroll en el explorador.
+- Resumen de carga, aviso y banner de actualización apilados sin
+  taparse; resumen con auto-cierre; medición a 640 px sin scroll
+  horizontal permanente.
+- Tablet/celular: explorador y monitor como cajones superpuestos
+  cerrables, gráfica a todo el alto; barra en una fila con pista de
+  acciones desplazables.
+- Badge «Inactivo» y «Desactivar» legibles en tema claro (AA),
+  monitor estable sin tarjetas que saltan, tooltip alcanzable,
+  alineación de pista fuera del scroll de la tabla y splash que
+  respeta el tema claro.
+
+Sin aplicar: Paquete C (rendimiento 1 Hz), D (turno 7 pozos) y E
+(operación/respaldo completo).
+
 ## 1.5.1 — Zoom alto sin punteado (16 dic 2026)
 
 - **Curvas continuas con mucho zoom**: el diezmado min/max por píxel

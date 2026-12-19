@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Perseus - Análisis de Parámetros Operativos</title>
-  <script src="/assets/theme.js?v=1.5.1"></script>
-  <link rel="stylesheet" href="/assets/viewer.css?v=1.5.1">
+  <script src="/assets/theme.js?v=1.6.0"></script>
+  <link rel="stylesheet" href="/assets/viewer.css?v=1.6.0">
   <link rel="manifest" href="/manifest.webmanifest">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
@@ -122,7 +122,6 @@
       <button type="button" id="lasSessionRenewBtn">Renovar sesión</button>
       <button type="button" id="lasSessionBannerClose">Entendido</button>
     </div>
-    <div id="lasNotice" class="las-notice" aria-live="polite"></div>
     <div class="las-body">
       <div class="las-sidebar" id="lasSidebar">
         <div class="las-sidebar-head">
@@ -266,7 +265,7 @@
     <div class="las-footer">
       <div id="lasFooterStatus" aria-live="polite">Sin datos cargados.</div>
       <div id="lasCurrentTime"></div>
-      <div id="lasVersion">Perseus v1.5.1</div>
+      <div id="lasVersion">Perseus v1.6.0</div>
     </div>
     
     <div id="lasConfigModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasModalTitle">
@@ -289,6 +288,7 @@
           <span>Seleccionar curvas para el monitor</span>
           <button class="las-icon-btn las-modal-close" data-close="lasMonitorModal" aria-label="Cerrar">×</button>
         </div>
+        <div class="las-monitor-search"><input type="text" id="lasMonitorSearch" class="pxv-input" placeholder="Buscar curva del monitor: ROP, torque, presión…" aria-label="Buscar curva para el monitor"></div>
         <div class="las-modal-body las-scrollbar pxv-18" id="lasMonitorModalBody">
         </div>
         <div class="las-modal-footer">
@@ -302,16 +302,24 @@
     <div id="lasHelpModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasHelpTitle">
       <div class="las-modal pxv-19"><div class="las-modal-header"><span id="lasHelpTitle">Ayuda y formatos</span>
       <button class="las-icon-btn las-modal-close" data-close="lasHelpModal" aria-label="Cerrar ayuda">×</button></div>
-      <div class="las-modal-body pxv-20">
+      <div class="las-modal-body pxv-20 las-help-body">
+        <h3>Formatos de archivo</h3>
         <p><b>LAS:</b> secciones ~WELL, ~CURVE y ~ASCII. La primera curva es profundidad (m) o tiempo; también se acepta fecha y hora en columnas separadas (DATE + TIME) y modo wrapped (WRAP YES). Valor nulo típico -999.25 (si NULL viene como N/A se usa ese centinela y se avisa).</p>
         <p><b>Excel (.xlsx/.xls):</b> una columna <b>DATE</b> con dd/mm/aaaa hh:mm, fecha ISO o número de serie de Excel (se lee en hora local, igual que en texto) y una columna numérica por curva, p. ej. <b>ROP (M/H)</b>, <b>WOB (KLB)</b>.</p>
+        <h3>Cargar y actualizar pozos</h3>
         <p>Máximo 50 MB por archivo y 10 archivos por carga. Puedes arrastrar archivos a la ventana. Por defecto cada archivo carga como pozo separado, listo para «Comparar» sin fusionar. Solo si marcas «Fusionar en el pozo activo» en Archivo se interpolan las curvas nuevas sobre el índice del pozo activo y se renombran duplicados con sufijo; el resumen de carga lo detalla. Un pozo cargado se borra con «Borrar pozo» en el explorador.</p>
         <p>Tu espacio de trabajo (pozos, pistas y plantilla aplicada) se autoguarda en este navegador, separado por usuario, y al volver se te ofrece restaurarlo o descartarlo. Los archivos se procesan en segundo plano sin congelar la pantalla y puedes cancelar una carga.</p>
+        <h3>Medir, anotar y exportar</h3>
         <p><b>Medir y documentar:</b> arrastra sobre una pista (o pulsa «Medir tramo») para ver estadísticas del tramo y copiarlas; clic derecho o «Anotar evento» crea una anotación con texto que queda en tu autoguardado y se exporta desde «Eventos». «Imagen PNG» e «Imprimir / PDF» exportan el tramo con encabezado y leyenda; «Exportar CSV» exporta valores convertidos como en pantalla.</p>
+        <h3>Encontrar curvas y vigilar umbrales</h3>
         <p><b>Encontrar y vigilar:</b> el buscador entiende sinónimos (torque, presión de bomba, ritmo…), la estrella marca favoritas y las recientes salen arriba del explorador. En la configuración de pista puedes poner umbrales mínimo/máximo por curva (referencia visual, no alarma certificada) y aplicar autoescala por percentiles.</p>
+        <h3>Comparar pozos y curvas calculadas</h3>
         <p><b>Comparar y calcular:</b> en el explorador, una curva de otro pozo del mismo dominio tiene botón «Comparar»: se superpone en la misma pista con línea discontinua y su identidad (pozo — curva), sin fusionar archivos. «Curva calculada» crea una curva con fórmula segura entre curvas del pozo. En la configuración de pista: <b>Suavizado</b> sí/no por curva (apagado por defecto, promedio móvil centrado solo visual, no cambia datos ni exportación) y conversión de unidades con presets de un clic.</p>
+        <h3>Plantillas, equipo y campo</h3>
         <p><b>Equipo y campo:</b> tus plantillas pueden guardarse en tu cuenta en el servidor y el administrador puede publicar una plantilla de equipo para todos; las locales de este navegador se pueden subir a tu cuenta. Marca una plantilla como habitual y activa «Aplicar mi plantilla habitual al cargar» si quieres que se aplique sola al cargar. En «Vista» tienes el modo presentación para pantalla de sala (Esc para salir). Perseus se puede instalar como app (PWA) y abrir sin red con tu espacio autoguardado tras haber entrado en línea.</p>
+        <h3>Utilidades de turno</h3>
         <p><b>Turno (v1.5.0):</b> «Actualizar pozo activo…» en Archivo (o «Actualizar…» junto a cada pozo en el explorador) reemplaza los datos conservando pistas, anotaciones, umbrales y vista, y avisa filas/rango/curvas nuevas o desaparecidas; si cargas un archivo que coincide con un pozo ya cargado se te pregunta si actualizarlo o cargarlo separado para Comparar. El resumen de carga ya no bloquea la gráfica y la vista inicial usa tus favoritas o la plantilla de equipo si existen. En la configuración de pista, cada comparación tiene desplazamiento de alineación (m o min) que se aplica en gráfica, tooltip, medición, CSV y PNG, con delta en la medición. «Paquete de turno…» en Compartir genera PNG + texto copiable y enlace de WhatsApp (la imagen se adjunta a mano). En Análisis, «Cruces de umbral y revisión» lista cruces, salta a extremos y compara contra tu marca de revisión local. Deshacer (Ctrl+Z) revierte cambios de vista/configuración, no cargas ni borrados de pozo. En presentación la pantalla se mantiene despierta si el navegador lo permite, sigue el último dato y muestra su antigüedad. En tablet, mantén pulsada una curva para anotar, toca para ver valores y usa «Medir tramo» arrastrando.</p>
+        <h3>Atajos</h3>
         <p>Atajos: scroll para mover, Ctrl+scroll o pinch para zoom, +/− zoom, F pantalla completa, arrastrar para medir, clic derecho para anotar. Cada curva tiene botón Añadir/Quitar como alternativa a arrastrar.</p>
         <p><a class="pxv-21" href="/ejemplo.las">Descargar LAS de ejemplo</a></p>
       </div><div class="las-modal-footer"><button class="las-demo-btn las-modal-close" data-close="lasHelpModal">Cerrar</button></div></div>
@@ -327,10 +335,13 @@
       </div><div class="las-modal-footer"><button type="button" class="las-demo-btn las-modal-close" data-close="lasRenewModal">Cancelar</button>
       <button type="submit" class="las-file-btn" id="lasRenewSubmit">Renovar</button></div></form></div>
     </div>
+    <div id="lasBottomStack" class="las-bottom-stack">
     <div id="lasSummaryPanel" class="las-summary-panel" role="status" aria-live="polite" aria-label="Resumen de carga">
       <div class="las-summary-head"><span>Resumen de carga</span>
       <button type="button" class="las-panel-close-btn" id="lasSummaryClose" aria-label="Cerrar resumen de carga">×</button></div>
       <div class="las-summary-body las-scrollbar" id="lasSummaryBody"></div>
+    </div>
+    <div id="lasNotice" class="las-notice" aria-live="polite"></div>
     </div>
     <div id="lasLoadingModal" class="las-modal-overlay pxv-27">
       <div class="las-modal pxv-28">
@@ -383,6 +394,20 @@
       <div class="las-modal-footer"><button type="button" class="las-demo-btn" id="lasEventsExportBtn">Exportar CSV</button>
       <button type="button" class="las-file-btn las-modal-close" data-close="lasEventsModal">Cerrar</button></div></div>
     </div>
+    <div id="lasPngModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasPngTitle">
+      <div class="las-modal pxv-dialog"><div class="las-modal-header"><span id="lasPngTitle">Imagen del tramo</span>
+      <button class="las-icon-btn las-modal-close" data-close="lasPngModal" aria-label="Cerrar">×</button></div>
+      <div class="las-modal-body">
+        <label for="lasPngDomain">Dominio</label>
+        <select id="lasPngDomain" class="pxv-input"><option value="depth">Profundidad</option><option value="time">Tiempo</option></select>
+        <label for="lasPngRange">Rango de la imagen</label>
+        <select id="lasPngRange" class="pxv-input"><option value="visible">Rango visible completo</option><option value="selection">Selección medida</option></select>
+        <p class="pxv-help-note">Con selección medida puedes exportar solo ese tramo o todo el rango visible; el encabezado anuncia el rango real de la imagen.</p>
+        <div id="lasPngMsg" aria-live="polite"></div>
+      </div><div class="las-modal-footer"><button type="button" class="las-demo-btn las-modal-close" data-close="lasPngModal">Cancelar</button>
+      <button type="button" class="las-demo-btn" id="lasPngPrintBtn">Imprimir / PDF</button>
+      <button type="button" class="las-file-btn" id="lasPngDownloadBtn">Descargar PNG</button></div></div>
+    </div>
     <div id="lasPrintModal" class="las-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="lasPrintTitle">
       <div class="las-modal pxv-dialog-wide"><div class="las-modal-header"><span id="lasPrintTitle">Vista imprimible / PDF</span>
       <button class="las-icon-btn las-modal-close" data-close="lasPrintModal" aria-label="Cerrar">×</button></div>
@@ -415,7 +440,7 @@
       <div class="las-modal pxv-dialog-wide"><div class="las-modal-header"><span id="lasCalcTitle">Curva calculada</span>
       <button class="las-icon-btn las-modal-close" data-close="lasCalcModal" aria-label="Cerrar">×</button></div>
       <form id="lasCalcForm"><div class="las-modal-body">
-        <p class="pxv-help-note">Crea una curva nueva con una fórmula segura entre curvas del mismo pozo y dominio: números, curvas elegidas, + − * / ^ y paréntesis. División por cero = hueco. Sin código arbitrario. Los presets son editables: valida fórmula, constantes y unidades antes de usarlos en un reporte.</p>
+        <p class="pxv-help-note">Crea una curva nueva con una fórmula segura entre curvas del mismo pozo y dominio: números, curvas elegidas, + − * / ^ y paréntesis. Una curva con espacios, guion o dígito inicial se escribe entre corchetes con su nombre exacto, p. ej. [PRESION DE BOMBA (psi)] / 2. División por cero = hueco. Sin código arbitrario. Los presets son editables: valida fórmula, constantes y unidades antes de usarlos en un reporte.</p>
         <label for="lasCalcDomain">Dominio</label>
         <select id="lasCalcDomain" class="pxv-input"><option value="depth">Profundidad</option><option value="time">Tiempo</option></select>
         <label for="lasCalcName">Nombre (mnemotécnico)</label>
@@ -426,7 +451,7 @@
         <select id="lasCalcPreset" class="pxv-input"><option value="">Sin preset, fórmula libre</option></select>
         <p id="lasCalcPresetNote" class="pxv-help-note"></p>
         <label for="lasCalcFormula">Fórmula</label>
-        <textarea id="lasCalcFormula" class="pxv-input" rows="3" maxlength="500" required placeholder="Ej. ROP / WOB"></textarea>
+        <textarea id="lasCalcFormula" class="pxv-input" rows="3" maxlength="1000" required placeholder="Ej. ROP / WOB o [PRESION DE BOMBA (psi)] / 2"></textarea>
         <div class="pxv-help-note">Curvas que usa la fórmula (marca las que aparecen en ella):</div>
         <div id="lasCalcVars" class="las-calc-vars"></div>
         <div id="lasCalcExisting"></div>
@@ -478,10 +503,10 @@
       <button type="button" class="las-demo-btn las-modal-close" data-close="lasRestoreModal">Ahora no</button>
       <button type="button" class="las-file-btn" id="lasRestoreBtn">Restaurar</button></div></div>
     </div>
-  <script defer src="/assets/parse-core.js?v=1.5.1"></script>
-  <script defer src="/assets/client-errors.js?v=1.5.1"></script>
-  <script defer src="/assets/viewer-utils.js?v=1.5.1"></script>
-  <script defer src="/assets/viewer.js?v=1.5.1"></script>
-  <script defer src="/assets/pwa.js?v=1.5.1"></script>
+  <script defer src="/assets/parse-core.js?v=1.6.0"></script>
+  <script defer src="/assets/client-errors.js?v=1.6.0"></script>
+  <script defer src="/assets/viewer-utils.js?v=1.6.0"></script>
+  <script defer src="/assets/viewer.js?v=1.6.0"></script>
+  <script defer src="/assets/pwa.js?v=1.6.0"></script>
 </body>
 </html>

@@ -136,3 +136,20 @@ td:last-child { min-width:208px; }
   .perseus-update-banner { bottom:16px; }
   tbody tr { grid-template-columns:1fr; }
 }
+
+/* ===== Paquete B (cuarta revisión): admin claro AA y móvil con etiquetas ===== */
+/* Badge «Inactivo» y botón «Desactivar» legibles en claro (AA >= 4.5:1):
+   antes 2,05:1 y 3,91:1. */
+html[data-theme="light"] .badge { background:#e8ecf3; color:#2b3444; }
+html[data-theme="light"] .badge.off { background:#fde8e8; color:#8f1d1d; }
+html[data-theme="light"] button.danger { background:transparent; color:#b42318; border:1px solid #b42318; }
+html[data-theme="light"] button.danger:hover { background:#fde8e8; }
+.badge.off { font-weight:700; }
+/* Filas de usuario en móvil/tablet con etiqueta de columna. */
+@media (max-width:900px) {
+  td[data-label]::before { content:attr(data-label); display:block;
+    font-size:10.5px; font-weight:800; letter-spacing:.05em; text-transform:uppercase;
+    color:#9a9aa2; margin-bottom:1px; }
+  html[data-theme="light"] td[data-label]::before { color:#475569; }
+  td[data-label="Acciones"]::before { margin-bottom:4px; flex-basis:100%; }
+}

@@ -82,14 +82,14 @@
     if (!Array.isArray(list)) return [];
     const out = [];
     list.forEach((m) => {
-      const s = safeStr(m, 64).trim();
+      const s = safeStr(m, 200).trim();
       if (s && !out.includes(s)) out.push(s);
     });
     return out.slice(0, max || 100);
   }
   function pushRecent(list, mnem, max) {
     const clean = sanitizeMnemList(list, max || 20).filter((m) => m !== mnem);
-    if (mnem) clean.unshift(String(mnem).slice(0, 64));
+    if (mnem) clean.unshift(String(mnem).slice(0, 200));
     return clean.slice(0, max || 20);
   }
 
@@ -113,7 +113,10 @@
     let first = NaN, last = NaN, firstAt = NaN, lastAt = NaN;
     // Regresión lineal valor vs índice para la pendiente.
     let sx = 0, sy = 0, sxx = 0, sxy = 0, nReg = 0;
-    const x0 = indexData[i1];
+    // x0 = primer índice finito del tramo: si la primera fila trae
+    // índice nulo, la pendiente no debe morir en «—».
+    let x0 = NaN;
+    for (let k = i1; k <= i2; k++) { if (isFinite(indexData[k])) { x0 = indexData[k]; break; } }
     for (let k = i1; k <= i2; k++) {
       const raw = values[k];
       if (raw == null || isNaN(raw) || !isFinite(raw)) continue;
@@ -150,6 +153,28 @@
       first, last, firstAt, lastAt, slope,
     };
   }
+  // Estadísticas SOLO de muestras dentro de [lo, hi] del índice (sin
+  // expandir a la muestra vecina fuera del tramo medido). total =
+  // filas cuyo índice cae en el tramo; n = valores válidos.
+  function selectionStatsInRange(indexData, values, lo, hi, multiplier, offset) {
+    const a = Math.min(lo, hi), b = Math.max(lo, hi);
+    const idx = []; const vals = [];
+    const n = Math.min((indexData || []).length, (values || []).length);
+    for (let i = 0; i < n; i++) {
+      const x = indexData[i];
+      if (!isFinite(x) || x < a || x > b) continue;
+      idx.push(x); vals.push(values[i]);
+    }
+    if (!idx.length) {
+      return { n: 0, total: 0, nullPct: 0, min: NaN, max: NaN, minAt: NaN, maxAt: NaN,
+        mean: NaN, median: NaN, p10: NaN, p90: NaN, std: NaN, first: NaN, last: NaN, slope: NaN };
+    }
+    // Ordenar por índice para primero/último y pendiente coherentes
+    // aunque el archivo venga descendente.
+    const order = idx.map((_, i) => i).sort((x, y) => idx[x] - idx[y]);
+    return selectionStats(order.map((i) => idx[i]), order.map((i) => vals[i]),
+      0, idx.length - 1, multiplier, offset);
+  }
   function fmtNum(v, digits) {
     if (v == null || isNaN(v) || !isFinite(v)) return '—';
     const d = digits == null ? 2 : digits;
@@ -166,7 +191,8 @@
       const at = (v) => indexIsTime ? formatDateTime(v) : fmtNum(v);
       const slope = indexIsTime && isFinite(s.slope) ? s.slope * 3600000 : s.slope;
       lines.push([
-        r.mnem, r.unit || '', s.n, fmtNum(s.nullPct, 1), fmtNum(s.min), at(s.minAt),
+        // Fila Δ (comparación − propio): no tiene n propio; «—», no 0.
+        r.mnem, r.unit || '', r.delta ? '—' : s.n, r.delta ? '—' : fmtNum(s.nullPct, 1), fmtNum(s.min), at(s.minAt),
         fmtNum(s.max), at(s.maxAt), fmtNum(s.mean), fmtNum(s.median), fmtNum(s.p10),
         fmtNum(s.p90), fmtNum(s.std), fmtNum(s.first), fmtNum(s.last),
         isFinite(slope) ? fmtNum(slope, 4) : '—',
@@ -189,6 +215,23 @@
     if (t.thresholdMax != null && value > t.thresholdMax) return 'alto';
     if (t.thresholdMin != null && value < t.thresholdMin) return 'bajo';
     return null;
+  }
+
+  // Escala efectiva en valores CONVERTIDOS (factor/desfase): Min/Max
+  // personalizados ya viven en escala convertida; sin ellos, el rango
+  // crudo de la curva se convierte (con factor negativo, Min/Max se
+  // invierten y hay que reordenarlos). Una sola fuente para dibujo,
+  // cabecera, monitor, configuración, tooltip y leyenda PNG.
+  function convertedScale(curve, style) {
+    const st = style && typeof style === 'object' ? style : {};
+    const mult = isFinite(Number(st.multiplier)) && Number(st.multiplier) !== 0 ? Number(st.multiplier) : 1;
+    const off = isFinite(Number(st.offset)) ? Number(st.offset) : 0;
+    const hasMin = st.customMin !== undefined && st.customMin !== null && st.customMin !== '' && isFinite(Number(st.customMin));
+    const hasMax = st.customMax !== undefined && st.customMax !== null && st.customMax !== '' && isFinite(Number(st.customMax));
+    let min = hasMin ? Number(st.customMin) : (curve ? curve.min * mult + off : 0);
+    let max = hasMax ? Number(st.customMax) : (curve ? curve.max * mult + off : 1);
+    if (isFinite(min) && isFinite(max) && min > max) { const t = min; min = max; max = t; }
+    return { min, max, customMin: hasMin, customMax: hasMax };
   }
 
   /* ---------- Autoescala por percentiles ---------- */
@@ -225,7 +268,7 @@
         id: safeStr(a.id, 64) || ('ev-' + i + '-' + Math.round(val)),
         val,
         domain: a.domain === 'time' ? 'time' : 'depth',
-        mnem: safeStr(a.mnem, 64),
+        mnem: safeStr(a.mnem, 200),
         category: ANNOTATION_CATEGORIES.includes(a.category) ? a.category : 'Evento',
         text: safeStr(a.text, 500),
         createdAt: safeStr(a.createdAt, 40),
@@ -267,6 +310,12 @@
       ? formatDateTime(input.rangeTop) + ' a ' + formatDateTime(input.rangeBottom)
       : fmtNum(input.rangeTop) + ' m a ' + fmtNum(input.rangeBottom) + ' m'));
     lines.push('# Valores convertidos con factor/desfase de pantalla (no crudos).');
+    const smoothed = curves.filter((c) => c.smoothing);
+    if (smoothed.length) {
+      lines.push('# Suavizado visual activo en pantalla en: ' +
+        smoothed.map((c) => (c.label || c.mnem) + (c.smoothingWindow ? ' (ventana ' + c.smoothingWindow + (input.indexIsTime ? ' s' : ' m') + ')' : '')).join(', ') +
+        '. Este CSV trae los valores SIN suavizar.');
+    }
     if (curves.some((c) => c.indexData && c.indexData !== input.indexData)) {
       lines.push('# Las series de comparación se interpolan sobre el índice principal; su identidad va en el encabezado.');
     }
@@ -346,18 +395,25 @@
       lines.push('Calidad: ' + hints.excelNumericDates + ' fechas venían como número de serie de Excel y se convirtieron a fecha/hora local (misma hora que en texto).');
     }
     if (hints.wrapped) lines.push('Calidad: LAS en modo wrapped (WRAP YES), leído agrupando los valores por filas completas.');
-    if (hints.dateTimeCombined) lines.push('Calidad: fecha y hora venían en columnas separadas y se combinaron en un solo índice de tiempo.');
+    if (hints.dateTimeCombined) lines.push('Calidad: fecha y hora venían separadas (columnas o espacio) y se combinaron en un solo índice de tiempo.');
+    if (hints.sheetsWithDate > 1) {
+      warnings++;
+      lines.push('Calidad: ' + hints.sheetsWithDate + ' hojas traían columna de fecha; se leyó «' +
+        (hints.sheetName || '') + '» (la de más filas de datos). Si no es la hoja de datos, revisa el archivo.');
+    } else if (hints.sheetName) {
+      lines.push('Calidad: hoja leída «' + hints.sheetName + '».');
+    }
     if (hints.nullDefaulted) { warnings++; lines.push('Calidad: el LAS declara NULL no numérico (p. ej. N/A); se usó -999.25 como valor nulo.'); }
     if (hints.duplicateMnems && hints.duplicateMnems.length) {
       warnings++;
       lines.push('Calidad: mnemotécnicos duplicados desambiguados para poder usarlos todos: ' + hints.duplicateMnems.join(', ') + '.');
     }
     if (hints.emptyHeaders) { warnings++; lines.push('Calidad: ' + hints.emptyHeaders + ' columna(s) sin encabezado en Excel; se nombraron ColN.'); }
-    if (hints.invalidDates) { warnings++; lines.push('Calidad: ' + hints.invalidDates + ' filas con fecha no reconocida (quedan como hueco).'); }
+    if (hints.invalidDates) { warnings++; lines.push('Calidad: ' + hints.invalidDates + ' filas con fecha u hora inválida o no reconocida (quedan como hueco; no se desplazaron a otro día).'); }
     if (hints.commaDecimals) lines.push('Calidad: ' + hints.commaDecimals + ' valores con coma decimal (12,5) se leyeron como número.');
     if (hints.incompleteRows) { warnings++; lines.push('Calidad: ' + hints.incompleteRows + ' filas LAS con menos valores que curvas (faltantes = hueco).'); }
     if (hints.extraTokenRows) { warnings++; lines.push('Calidad: ' + hints.extraTokenRows + ' filas LAS con valores de más (se ignoró el excedente); revisa si el archivo es wrapped sin declarar WRAP YES.'); }
-    if (hints.invalidIndexRows) { warnings++; lines.push('Calidad: ' + hints.invalidIndexRows + ' filas con índice no reconocido (quedan como hueco).'); }
+    if (hints.invalidIndexRows) { warnings++; lines.push('Calidad: ' + hints.invalidIndexRows + ' filas con índice inválido o no reconocido (quedan como hueco; una fecha imposible no se desplaza a otro día).'); }
     if (!parsed.indexIsTime) {
       const unit = normalizeText(parsed.depth && parsed.depth.unit);
       const maxIdx = idxMax; // calculado en bucle: aplicar max sobre 130 mil filas desbordaba la pila
@@ -413,9 +469,9 @@
   }
   function legendEntries(curves) {
     return (curves || []).map((c) => ({
-      mnem: safeStr(c.mnem, 64),
+      mnem: safeStr(c.mnem, 200),
       color: typeof c.color === 'string' ? c.color : '#4fd6c9',
-      label: safeStr(c.mnem, 64) + (c.unit ? ' (' + safeStr(c.unit, 32) + ')' : '') +
+      label: safeStr(c.mnem, 200) + (c.unit ? ' (' + safeStr(c.unit, 32) + ')' : '') +
         '  ' + fmtNum(c.min) + ' a ' + fmtNum(c.max) + '  ' + String(c.scale || 'lin').toUpperCase(),
     }));
   }
@@ -427,11 +483,11 @@
      misma curva en otro pozo/archivo del mismo dominio, sin fusionar. */
   function sanitizeTrackEntry(entry) {
     if (typeof entry === 'string') {
-      const m = entry.slice(0, 64).trim();
+      const m = entry.slice(0, 200).trim();
       return m || null;
     }
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
-    const mnem = safeStr(entry.mnem, 64).trim();
+    const mnem = safeStr(entry.mnem, 200).trim();
     if (!mnem) return null;
     if (!entry.compare) return mnem;
     const out = {
@@ -666,9 +722,17 @@
       formula: '(WOB*1000)/(3.14159*8.5*8.5/4) + (120*3.14159*RPM*TORQ)/((3.14159*8.5*8.5/4)*ROP)',
       note: 'Preset EDITABLE para validar por ti: supone WOB en klb, TORQ en ft·lbf, RPM en rev/min, ROP en ft/h y barrena de 8.5 in; resultado en psi aprox. Cambia el diámetro y las curvas a los tuyos antes de usarlo.' },
   ];
+  // Cómo se referencia una curva en la fórmula: identificador simple
+  // tal cual; mnem con espacios/guion/dígito inicial entre corchetes,
+  // p. ej. [PRESION DE BOMBA (psi)] o [2-ROP]. Sin eval: el parser
+  // solo acepta ese token como variable declarada.
+  function formulaRef(mnem) {
+    const m = String(mnem == null ? '' : mnem);
+    return /^[A-Za-z_][A-Za-z0-9_]*$/.test(m) ? m : '[' + m + ']';
+  }
   function tokenizeFormula(expr) {
     const s = String(expr || '');
-    if (s.length > 500) throw new Error('La fórmula es demasiado larga (máximo 500 caracteres).');
+    if (s.length > 1000) throw new Error('La fórmula es demasiado larga (máximo 1000 caracteres).');
     const tokens = [];
     let i = 0;
     while (i < s.length) {
@@ -688,7 +752,18 @@
         i += m[0].length;
         continue;
       }
-      throw new Error('Carácter no permitido en la fórmula: «' + ch + '». Solo curvas, números, + − * / ^ y paréntesis.');
+      if (ch === '[') {
+        const close = s.indexOf(']', i + 1);
+        if (close === -1) throw new Error('Falta cerrar el corchete de una curva en la fórmula, cerca de «' + s.slice(i, i + 24) + '». Escribe el mnem exacto entre corchetes, p. ej. [PRESION DE BOMBA (psi)].');
+        const name = s.slice(i + 1, close);
+        if (!name.trim() || name.length > 200 || /[\[\r\n]/.test(name)) {
+          throw new Error('Nombre de curva no válido entre corchetes: «[' + name.slice(0, 40) + ']».');
+        }
+        tokens.push({ type: 'var', value: name });
+        i = close + 1;
+        continue;
+      }
+      throw new Error('Carácter no permitido en la fórmula: «' + ch + '». Solo curvas (entre corchetes si el mnem trae espacios o guion), números, + − * / ^ y paréntesis.');
     }
     return tokens;
   }
@@ -736,7 +811,7 @@
       if (t.type === 'var') {
         pos++;
         if (!allowed.has(t.value)) {
-          throw new Error('«' + t.value + '» no es una curva elegida. Elige las curvas de la fórmula o corrige el nombre.');
+          throw new Error('«' + t.value + '» no es una curva elegida. Marca la curva en la lista o corrige el nombre (con espacios/guion va entre corchetes: ' + formulaRef(t.value) + ').');
         }
         vars.add(t.value);
         return { type: 'var', value: t.value };
@@ -918,10 +993,11 @@
   function sanitizeCalculatedDef(def) {
     if (!def || typeof def !== 'object' || Array.isArray(def)) return null;
     const mnem = safeStr(def.mnem, 64).trim();
-    const formula = safeStr(def.formula, 500).trim();
+    const formula = safeStr(def.formula, 1000).trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(mnem) || !formula) return null;
     const vars = Array.isArray(def.vars)
-      ? def.vars.filter((v) => typeof v === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(v)).slice(0, 20)
+      ? def.vars.filter((v) => typeof v === 'string' && v.trim().length >= 1 && v.length <= 200
+          && !/[\[\]\r\n]/.test(v)).map((v) => v.trim()).slice(0, 20)
       : [];
     if (!vars.length || vars.includes(mnem)) return null;
     try { compileFormula(formula, vars); } catch (_) { return null; }
@@ -1160,6 +1236,7 @@
     const align = isFinite(Number(o.alignOffset)) ? Number(o.alignOffset) : 0;
     const limit = Math.max(1, Math.min(500, Math.floor(Number(o.limit) || 100)));
     const out = [];
+    out.total = 0; // total exacto en el rango, aunque se guarden `limit`
     if (thr.thresholdMin == null && thr.thresholdMax == null) return out;
     const pairs = [];
     const n = Math.min((indexData || []).length, (values || []).length);
@@ -1167,29 +1244,62 @@
       const x = indexData[i] + align;
       const raw = values[i];
       if (!isFinite(x) || raw == null || !isFinite(raw)) continue;
-      pairs.push({ x, v: raw * mult + off });
+      pairs.push({ x, v: raw * mult + off, i });
     }
-    pairs.sort((a, b) => a.x - b.x);
+    pairs.sort((a, b) => a.x - b.x || a.i - b.i);
+    // Hueco real: muestras nulas/inválidas entre dos válidas, o salto
+    // de índice >20× el paso mediano (mismo criterio que el dibujo).
+    // Tras un hueco NO se inventa el cruce interpolando en el vacío.
+    const steps = [];
+    for (let i = 1; i < pairs.length; i++) {
+      const d = pairs[i].x - pairs[i - 1].x;
+      if (d > 0) steps.push(d);
+    }
+    steps.sort((a, b) => a - b);
+    const medianStep = steps.length ? percentile(steps, 50) : NaN;
+    const maxGap = isFinite(Number(o.maxGap)) && Number(o.maxGap) > 0
+      ? Number(o.maxGap)
+      : (isFinite(medianStep) && medianStep > 0 ? medianStep * 20 : Infinity);
     const stateOf = (v) => (thr.thresholdMax != null && v > thr.thresholdMax) ? 'alto'
       : (thr.thresholdMin != null && v < thr.thresholdMin) ? 'bajo' : 'dentro';
-    for (let i = 1; i < pairs.length && out.length < limit; i++) {
+    // Niveles que se atraviesan entre dos estados, en orden de paso:
+    // salto directo bajo→alto cruza primero el mínimo (regresa a la
+    // banda) y después el máximo; alto→bajo, al revés. Etiquetar un
+    // solo cruce ahí engaña sobre cuándo volvió y cuándo salió.
+    const levelsBetween = (sa, sb) => {
+      if (sa === sb) return [];
+      if (sa === 'bajo' && sb === 'alto') {
+        return [{ level: thr.thresholdMin, direction: 'vuelve sobre el mínimo' },
+                { level: thr.thresholdMax, direction: 'sube sobre el máximo' }];
+      }
+      if (sa === 'alto' && sb === 'bajo') {
+        return [{ level: thr.thresholdMax, direction: 'vuelve bajo el máximo' },
+                { level: thr.thresholdMin, direction: 'baja bajo el mínimo' }];
+      }
+      if (sb === 'alto') return [{ level: thr.thresholdMax, direction: 'sube sobre el máximo' }];
+      if (sb === 'bajo') return [{ level: thr.thresholdMin, direction: 'baja bajo el mínimo' }];
+      return [sa === 'alto'
+        ? { level: thr.thresholdMax, direction: 'vuelve bajo el máximo' }
+        : { level: thr.thresholdMin, direction: 'vuelve sobre el mínimo' }];
+    };
+    for (let i = 1; i < pairs.length; i++) {
       const a = pairs[i - 1], b = pairs[i];
       if (b.x < lo || a.x > hi) continue;
+      // ¿Hubo hueco entre a y b? Índices originales no consecutivos
+      // (nulos en medio) o salto de índice enorme.
+      if (Math.abs(b.i - a.i) > 1) continue;
+      if (b.x - a.x > maxGap) continue;
       const sa = stateOf(a.v), sb = stateOf(b.v);
-      if (sa === sb) continue;
-      const level = (sb === 'alto' || sa === 'alto') ? thr.thresholdMax : thr.thresholdMin;
-      let x = b.x;
-      if (level != null && b.v !== a.v) {
-        const t = (level - a.v) / (b.v - a.v);
-        if (isFinite(t) && t >= 0 && t <= 1) x = a.x + t * (b.x - a.x);
-      }
-      if (x < lo || x > hi) continue;
-      out.push({
-        x, level,
-        direction: sb === 'alto' ? 'sube sobre el máximo'
-          : sb === 'bajo' ? 'baja bajo el mínimo'
-          : sa === 'alto' ? 'vuelve bajo el máximo' : 'vuelve sobre el mínimo',
-        from: a.v, to: b.v,
+      levelsBetween(sa, sb).forEach(({ level, direction }) => {
+        if (level == null) return;
+        let x = b.x;
+        if (b.v !== a.v) {
+          const t = (level - a.v) / (b.v - a.v);
+          if (isFinite(t) && t >= 0 && t <= 1) x = a.x + t * (b.x - a.x);
+        }
+        if (x < lo || x > hi) return;
+        out.total++;
+        if (out.length < limit) out.push({ x, level, direction, from: a.v, to: b.v });
       });
     }
     return out;
@@ -1320,7 +1430,7 @@
   const api = {
     normalizeText, formatDateTime, safeFilename, SYNONYMS, expandQuery, curveMatches,
     sanitizeMnemList, pushRecent, percentile, selectionStats, statsTableTSV, fmtNum,
-    sanitizeThresholds, thresholdState, percentileScale, ANNOTATION_CATEGORIES,
+    sanitizeThresholds, thresholdState, percentileScale, convertedScale, selectionStatsInRange, formulaRef, ANNOTATION_CATEGORIES,
     sanitizeAnnotations, annotationsCsv, buildReportCsv, qualityReport,
     reportHeader, legendEntries, csvCell,
     sanitizeTrackEntry, entryMnem, isCompareEntry, entryKey, entryLabel,
